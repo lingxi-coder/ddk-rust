@@ -2,9 +2,9 @@
 set -euo pipefail
 
 sample_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-project_dir="$(cd "$sample_dir/../.." && pwd -P)"
-mediapipe_dir="$(cd "$project_dir/../mediapipe" && pwd -P)"
-build_dir="${DATA_GRAPH_ANDROID_BUILD_DIR:-$project_dir/target/android}"
+repo_dir="$(cd "$sample_dir/.." && pwd -P)"
+mediapipe_dir="$(cd "$repo_dir/mediapipe" && pwd -P)"
+build_dir="${DATA_GRAPH_ANDROID_BUILD_DIR:-$sample_dir/target/android}"
 mkdir -p "$build_dir"
 build_dir="$(cd "$build_dir" && pwd -P)"
 workspace="$build_dir/workspace"
@@ -87,7 +87,7 @@ EOF
   )
 fi
 mv -f "$workspace/MODULE.bazel.in" "$workspace/MODULE.bazel"
-ln -sfn "$project_dir/native/data_mediapipe" "$workspace/data_mediapipe"
+ln -sfn "$repo_dir/data-mediapipe/native/data_mediapipe" "$workspace/data_mediapipe"
 for entry in "$sample_dir/app"/*; do
   ln -sfn "$entry" "$app_package/${entry##*/}"
 done

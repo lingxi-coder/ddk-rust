@@ -11,8 +11,9 @@ CameraX → SurfaceTexture ─┬─ camera texture ─────────�
 
 The sample uses the sibling `mediapipe` checkout's Android JNI framework,
 `ExternalTextureConverter`, and `FrameProcessor`. The
-[SSD Lite detector](../../native/data_mediapipe/vision/ssd_detector.pbtxt) reads the model input shape
-and chooses a horizontal or vertical split to fit the oriented camera frame.
+[SSD Lite detector](../data-mediapipe/native/data_mediapipe/vision/ssd_detector.pbtxt)
+reads the model input shape and chooses a horizontal or vertical split to fit
+the oriented camera frame.
 The two pixel-aligned cells overlap by 15% along the split axis. GPU
 preprocessing crops and normalizes each cell at the model input size. The
 bundled SSD Lite model takes one 320×320 RGB image per invocation, so both
@@ -48,13 +49,14 @@ viewport for the camera and annotations. [Preview calculator](app/tiled_preview_
 - Install Android SDK Platform 35 or later, Build Tools 35 or later, and NDK r28.
   Set `ANDROID_HOME` and `ANDROID_NDK_HOME` if the tools are outside the defaults in
   [build.sh](build.sh).
-- Keep `data-graph` and `mediapipe` next to `data-mediapipe`.
+- Keep `data-graph`, `data-mediapipe`, and the `mediapipe` checkout next to
+  `data-android-sample`.
 
-From the `data-mediapipe` directory, run:
+From the `data-android-sample` directory, run:
 
 ```sh
 rustup target add aarch64-linux-android --toolchain 1.95.0
-./examples/android/build.sh
+./build.sh
 adb install -r target/android/data-graph-camera.apk
 adb shell am start -n org.lingxi.datagraph.camera/.MainActivity
 ```
@@ -64,7 +66,8 @@ point the camera at a person or a common object, and look for two cyan cell
 outlines and the tracked boxes on the preview. Going to the background
 releases the session. Returning to the app opens it again.
 
-Select a [vision preset](../../native/data_mediapipe/vision/README.md) when starting the app.
+Select a [vision preset](../data-mediapipe/native/data_mediapipe/vision/README.md)
+when starting the app.
 
 | Intent extra | Values |
 | --- | --- |
@@ -97,7 +100,7 @@ emulator used for testing.
 
 ## YOLO26 inference with LiteRT
 
-The [YOLO26 detector](../../native/data_mediapipe/vision/yolo26_detector.pbtxt)
+The [YOLO26 detector](../data-mediapipe/native/data_mediapipe/vision/yolo26_detector.pbtxt)
 accepts float32 NHWC `[N, 640, 640, 3]`. A single full-frame cell uses `N=1`.
 The default SAHI layout packs two cells into one invocation with `N=2`.
 The portable head returns `[N, 84, 8400]`. The compact head returns float32
@@ -142,7 +145,7 @@ Android API 26 so the native graph can use AHardwareBuffer.
 DATA_GRAPH_YOLO26_MODEL=/absolute/path/yolo26n_batch2.tflite \
 DATA_GRAPH_YOLO26_SINGLE_MODEL=/absolute/path/yolo26n_batch1.tflite \
 DATA_GRAPH_NPU_LIB_DIR=/absolute/path/qualcomm-v75 \
-./examples/android/build.sh
+./build.sh
 adb install -r target/android/data-graph-camera-yolo26.apk
 adb shell am start -n org.lingxi.datagraph.camera/.MainActivity
 ```
@@ -165,7 +168,7 @@ matching Qualcomm runtime. Keep the original model and its label file for GPU
 and CPU execution.
 
 ```sh
-python3 examples/android/compact_yolo26_head.py \
+python3 compact_yolo26_head.py \
   --schema /absolute/path/to/litert/tflite/converter/schema/schema.fbs \
   /absolute/path/yolo26n_batch1.tflite /absolute/path/yolo26n_batch1_compact.tflite
 ```
@@ -189,7 +192,7 @@ DATA_GRAPH_YOLO26_SINGLE_MODEL=/absolute/path/yolo26n_batch1.tflite \
 DATA_GRAPH_SM8650_MODEL=/absolute/path/yolo26n_batch2_sm8650.tflite \
 DATA_GRAPH_SM8650_SINGLE_MODEL=/absolute/path/yolo26n_batch1_sm8650.tflite \
 DATA_GRAPH_NPU_LIB_DIR=/absolute/path/qualcomm-v75 \
-./examples/android/build.sh
+./build.sh
 adb install -r target/android/data-graph-camera-yolo26-sm8650.apk
 ```
 

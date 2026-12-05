@@ -104,7 +104,7 @@ collected output limits. Internal graph queues follow MediaPipe's scheduler.
 
 ## Android camera sample
 
-The [Android sample](examples/android/README.md) starts a live MediaPipe
+The [Android sample](../data-android-sample/README.md) starts a live MediaPipe
 session from a Data Graph node. It uses CameraX and renders annotated frames
 to a `SurfaceView`.
 

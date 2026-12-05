@@ -5,7 +5,7 @@ set -euo pipefail
 opencv_source="$(cd "$1" && pwd -P)"
 variant_dir="$2"
 sample_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-opencv_rules="$sample_dir/../../../mediapipe/third_party/opencv_android.BUILD"
+opencv_rules="$sample_dir/../mediapipe/third_party/opencv_android.BUILD"
 version_header="$opencv_source/modules/core/include/opencv2/core/version.hpp"
 if ! grep -Eq '^#define CV_VERSION_MAJOR +4$' "$version_header" ||
    ! grep -Eq '^#define CV_VERSION_MINOR +12$' "$version_header" ||
