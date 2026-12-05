@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "input_video"
+output_stream: "output_video"
+output_stream: "vision_results"
+
+node {
+  calculator: "FlowLimiterCalculator"
+  input_stream: "input_video"
+  input_stream: "FINISHED:vision_results"
+  input_stream_info { tag_index: "FINISHED" back_edge: true }
+  output_stream: "detect_frame"
+  options {
+    [mediapipe.FlowLimiterCalculatorOptions.ext] {
+      max_in_flight: 1
+      max_in_queue: 1
+    }
+  }
+}
+
+node {
+  calculator: "FlowLimiterCalculator"
+  input_stream: "input_video"
+  input_stream: "FINISHED:output_video"
+  input_stream_info { tag_index: "FINISHED" back_edge: true }
+  output_stream: "preview_frame"
+  options {
+    [mediapipe.FlowLimiterCalculatorOptions.ext] {
+      max_in_flight: 1
+      max_in_queue: 1
+    }
+  }
+}
+
+node {
+  name: "vision"
+  calculator: "DataGraphSsdLiteSahiDetectBotsort"
+  input_stream: "IMAGE:detect_frame"
+  output_stream: "TRACKS:vision_results"
+  output_stream: "FRAME_SIZE:frame_size"
+  output_stream: "TILES:cells"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {
+      gpu_input: true
+    }
+  }
+}
+
+node {
+  calculator: "DetectionLabelIdToTextCalculator"
+  input_stream: "vision_results"
+  output_stream: "labeled_tracks"
+  options {
+    [mediapipe.DetectionLabelIdToTextCalculatorOptions.ext] {
+      label_map_path: "ssd_detector_labels.txt"
+    }
+  }
+}
+
+node {
+  calculator: "DetectionsToRenderDataCalculator"
+  input_stream: "DETECTIONS:labeled_tracks"
+  output_stream: "RENDER_DATA:track_annotations"
+  node_options {
+    [type.googleapis.com/mediapipe.DetectionsToRenderDataCalculatorOptions] {
+      thickness: 2.0
+      color { r: 255 g: 0 b: 0 }
+    }
+  }
+}
+
+node {
+  calculator: "RectToRenderDataCalculator"
+  input_stream: "NORM_RECTS:cells"
+  output_stream: "RENDER_DATA:cell_annotations"
+  options {
+    [mediapipe.RectToRenderDataCalculatorOptions.ext] {
+      thickness: 1.5
+      color { r: 0 g: 224 b: 255 }
+      reuse_normalized_rects: true
+    }
+  }
+}
+
+node {
+  calculator: "LatestDetectionAnnotationsCalculator"
+  input_stream: "PREVIEW:preview_frame"
+  input_stream: "FRAME_SIZE:frame_size"
+  input_stream: "CELLS:cell_annotations"
+  input_stream: "TRACKS:track_annotations"
+  output_stream: "CELLS:preview_cells"
+  output_stream: "TRACKS:preview_tracks"
+  input_stream_handler {
+    input_stream_handler: "SyncSetInputStreamHandler"
+    options {
+      [mediapipe.SyncSetInputStreamHandlerOptions.ext] {
+        sync_set { tag_index: "FRAME_SIZE" tag_index: "CELLS" tag_index: "TRACKS" }
+      }
+    }
+  }
+}
+
+node {
+  calculator: "AnnotationOverlayCalculator"
+  input_stream: "IMAGE_GPU:preview_frame"
+  input_stream: "preview_cells"
+  input_stream: "preview_tracks"
+  output_stream: "IMAGE_GPU:output_video"
+  options {
+    [mediapipe.AnnotationOverlayCalculatorOptions.ext] {
+      gpu_scale_factor: 0.5
+    }
+  }
+}

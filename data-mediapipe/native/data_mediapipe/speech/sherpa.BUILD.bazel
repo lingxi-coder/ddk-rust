@@ -1,0 +1,23 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+config_setting(
+    name = "android",
+    constraint_values = ["@platforms//os:android"],
+)
+
+cc_import(
+    name = "native",
+    shared_library = select({
+        ":android": "android/libsherpa-onnx-c-api.so",
+        "//conditions:default": "macos/libsherpa-onnx-c-api.dylib",
+    }),
+)
+
+cc_library(
+    name = "c_api",
+    hdrs = ["include/sherpa-onnx/c-api/c-api.h"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+    deps = [":native"],
+)

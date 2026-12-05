@@ -1,0 +1,131 @@
+# Modified for Data Graph from ADK-Rust fa30cd6e under Apache-2.0.
+[workspace]
+members = [".", "crates/data-graph-actions", "crates/data-graph-macros"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+tokio = { version = "1.53.3", default-features = false }
+async-trait = "0.1"
+futures = "0.3"
+async-stream = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde-saphyr = { version = "2.1", default-features = false, features = ["serialize", "deserialize"] }
+jsonschema = { version = "0.47", default-features = false }
+thiserror = "2.0"
+uuid = { version = "1.23", features = ["v4", "serde"] }
+chrono = { version = "0.4.44", features = ["serde"] }
+regex = "1.10"
+tracing = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "multipart", "query", "form"] }
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
+
+[package]
+name = "data-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Stateful data workflows and durable graph execution"
+readme = "README.md"
+autotests = false
+
+[dependencies]
+async-trait.workspace = true
+async-stream.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "fs", "io-util", "macros", "rt"] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# Interrupt answers are checked against the pause's `response_schema` on resume.
+jsonschema = { workspace = true }
+
+# Optional SQLite and PostgreSQL checkpointers
+sqlx = { workspace = true, features = ["runtime-tokio"], optional = true }
+
+# Optional shared-database checkpointers.
+mongodb = { version = "3", optional = true }
+neo4rs = { version = "0.8", optional = true }
+firestore = { version = "0.48", optional = true }
+# Already a dependency of `firestore`; named directly for the emulator token source.
+gcloud-sdk = { version = "0.29", optional = true, default-features = false }
+# Interrupt ids are a digest of the pause.
+sha2 = { workspace = true }
+
+# Optional node caching dependencies
+blake3 = { version = "1", optional = true }
+fred = { version = "10", optional = true }
+
+# Optional delta checkpoint dependency
+similar = { version = "3", optional = true }
+
+# Optional functional API dependencies
+tokio-util = { version = "0.7", features = ["rt"], optional = true }
+data-graph-macros = { path = "crates/data-graph-macros", version = "0.1.0", optional = true }
+
+# Optional action node dependencies
+data-graph-actions = { path = "crates/data-graph-actions", version = "0.1.0", optional = true }
+regex = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+url = { version = "2", optional = true }
+tokio-cron-scheduler = { version = "0.15", optional = true }
+
+# Optional YAML/JSON workflow definitions
+schemars = { version = "1.0", optional = true }
+serde-saphyr = { workspace = true, optional = true }
+
+[features]
+default = []
+sqlite = ["dep:sqlx", "sqlx/sqlite"]
+# Checkpointers for shared databases; each passes the `conformance` suite.
+postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/chrono", "sqlx/tls-rustls-aws-lc-rs"]
+redis = ["dep:fred", "fred/i-scripts"]
+mongodb = ["dep:mongodb"]
+neo4j = ["dep:neo4rs"]
+firestore = ["dep:firestore", "dep:gcloud-sdk"]
+node-cache = ["dep:blake3"]
+redis-cache = ["node-cache", "dep:fred"]
+delta-checkpoint = ["dep:similar"]
+time-travel = []
+functional = ["dep:tokio-util", "dep:data-graph-macros"]
+# The Checkpointer conformance suite (`data_graph::conformance`) for backend tests.
+conformance = []
+
+# Action node feature flags
+action = ["dep:data-graph-actions", "dep:regex"]
+action-trigger = ["action", "dep:tokio-cron-scheduler"]
+# Network actions use the graph's outbound address policy.
+action-http = ["action", "dep:reqwest", "dep:url", "tokio/net"]
+action-db = ["action"]
+action-email = ["action"]
+action-rss = ["action-http"]
+action-full = ["action", "action-trigger", "action-http", "action-db", "action-email", "action-rss"]
+
+# YAML and JSON workflow definitions.
+yaml = ["action", "dep:schemars", "dep:serde-saphyr"]
+
+full = ["sqlite", "action-full", "yaml"]
+
+[dev-dependencies]
+data-graph = { path = ".", features = ["conformance"] }
+data-graph-actions = { path = "crates/data-graph-actions" }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "test-util", "net", "io-util"] }
+proptest = "1.5"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[package.metadata.docs.rs]
+all-features = true

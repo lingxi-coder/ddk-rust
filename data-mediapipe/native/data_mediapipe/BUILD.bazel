@@ -1,0 +1,85 @@
+load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])
+
+proto_library(
+    name = "runner_proto",
+    srcs = ["runner.proto"],
+)
+
+cc_proto_library(
+    name = "runner_cc_proto",
+    deps = [":runner_proto"],
+)
+
+cc_library(
+    name = "packets",
+    srcs = ["packets.cc"],
+    hdrs = ["packets.h"],
+    deps = [
+        ":runner_cc_proto",
+        "//mediapipe/framework:packet",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+    ],
+)
+
+PACKET_CALCULATORS = [
+    "//mediapipe/calculators/core:packet_presence_calculator",
+    "//mediapipe/calculators/core:pass_through_calculator",
+]
+
+cc_library(
+    name = "cancellation",
+    hdrs = ["cancellation.h"],
+    visibility = ["//data_mediapipe/speech:__pkg__"],
+    deps = ["//mediapipe/framework:graph_service"],
+)
+
+cc_library(
+    name = "session",
+    srcs = ["session.cc"],
+    hdrs = ["session.h"],
+    alwayslink = 1,
+    visibility = ["//data_mediapipe/speech:__pkg__"],
+    deps = [
+        ":cancellation",
+        ":packets",
+        ":runner_cc_proto",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework:output_stream_poller",
+        "//mediapipe/framework/port:parse_text_proto",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_protobuf//:json_util",
+    ],
+)
+
+cc_binary(
+    name = "libdata_mediapipe_session.so",
+    linkshared = True,
+    deps = PACKET_CALCULATORS + [":session"],
+)
+
+cc_binary(
+    name = "runner",
+    srcs = ["runner.cc"],
+    data = [":libdata_mediapipe_session.so"],
+    deps = PACKET_CALCULATORS + [
+        ":packets",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework/port:file_helpers",
+        "//mediapipe/framework/port:parse_text_proto",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_protobuf//:json_util",
+    ],
+)

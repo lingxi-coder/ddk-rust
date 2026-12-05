@@ -1,0 +1,20 @@
+# Modified for Data Graph from ADK-Rust fa30cd6e under Apache-2.0.
+[package]
+name = "data-graph-actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Configuration and interpolation for graph action nodes"
+
+readme = "README.md"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex = { workspace = true }
+
+[dev-dependencies]
+proptest = "1.5"
+serde_json.workspace = true

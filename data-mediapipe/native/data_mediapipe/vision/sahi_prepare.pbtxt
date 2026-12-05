@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "IMAGE:image"
+
+output_stream: "TENSORS:tensors"
+output_stream: "BATCH_INFO:batch_info"
+output_stream: "TILES:tiles"
+output_stream: "FRAME_SIZE:frame_size"
+output_stream: "REFRESH:refresh"
+
+output_side_packet: "MODEL:model"
+
+graph_options {
+  [type.googleapis.com/mediapipe.DataGraphVisionOptions] {}
+}
+
+node {
+  calculator: "DataGraphPrepareTiles"
+  input_stream: "IMAGE:image"
+  output_stream: "TENSORS:tensors"
+  output_stream: "BATCH_INFO:batch_info"
+  output_stream: "TILES:tiles"
+  output_stream: "FRAME_SIZE:frame_size"
+  output_stream: "REFRESH:refresh"
+  output_side_packet: "MODEL:model"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {}
+  }
+  option_value: "inference:options/inference"
+  option_value: "gpu_input:options/gpu_input"
+  option_value: "tile_grid:options/tile_grid"
+  option_value: "adaptive_overlap:options/adaptive_overlap"
+  option_value: "expected_batch_size:options/expected_batch_size"
+  option_value: "output_range_min:options/output_range_min"
+  option_value: "output_range_max:options/output_range_max"
+}

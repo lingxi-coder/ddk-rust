@@ -1,0 +1,11 @@
+input_stream: "audio"
+num_threads: 1
+input_side_packet: "model"
+output_stream: "transcript"
+
+node {
+  calculator: "DataMediaPipeSenseVoiceCalculator"
+  input_stream: "AUDIO:audio"
+  input_side_packet: "MODEL:model"
+  output_stream: "TRANSCRIPT:transcript"
+}

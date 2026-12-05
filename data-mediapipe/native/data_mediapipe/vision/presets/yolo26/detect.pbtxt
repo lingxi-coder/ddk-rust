@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "IMAGE:image"
+
+output_stream: "DETECTIONS:detections"
+output_stream: "TILES:tiles"
+output_stream: "FRAME_SIZE:frame_size"
+output_stream: "REFRESH:refresh"
+output_stream: "OBSERVED_ROIS:observed_rois"
+
+graph_options {
+  [type.googleapis.com/mediapipe.DataGraphVisionOptions] {}
+}
+
+node {
+  calculator: "DataGraphYolo26Detector"
+  input_stream: "IMAGE:image"
+  output_stream: "DETECTIONS:detections"
+  output_stream: "TILES:tiles"
+  output_stream: "FRAME_SIZE:frame_size"
+  output_stream: "REFRESH:refresh"
+  output_stream: "OBSERVED_ROIS:observed_rois"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {
+      tile_grid { rows: 1 cols: 1 }
+      expected_batch_size: 1
+      inference { model_path: "yolo26n_batch1.tflite" }
+    }
+  }
+  option_value: "gpu_input:options/gpu_input"
+  option_value: "inference:options/inference"
+}

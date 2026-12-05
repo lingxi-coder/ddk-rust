@@ -1,0 +1,46 @@
+# Modified for Data Graph from ADK-Rust fa30cd6e under Apache-2.0.
+# yaml-language-server: $schema=../../schemas/workflow.schema.json
+version: 1
+name: refund_desk
+description: Classify a customer message, hold refunds for a person's approval, and reply.
+
+nodes:
+  classify: { function: classify_request }
+
+  approve:
+    interrupt:
+      message: "Refund requested: {{input}} -- approve it?"
+      response_schema:
+        type: object
+        properties:
+          approved: { type: boolean }
+        required: [approved]
+    output_key: approval
+
+  refund_reply: { set: { reply: "Your refund is approved." } }
+  decline_reply: { set: { reply: "Your refund was declined." } }
+  answer: { set: { reply: "We open at nine." } }
+
+  close:
+    set:
+      status: "closed: {{category}}"
+
+edges:
+  - [START, classify]
+  - from: classify
+    routes:
+      - when: { field: category, op: matches, value: "(?i)refund" }
+        to: approve
+    default: answer
+  - from: approve
+    routes:
+      - when: { field: approval.approved, op: eq, value: true }
+        to: refund_reply
+    default: decline_reply
+  - from: refund_reply
+    to: close
+  - from: decline_reply
+    to: close
+  - from: answer
+    to: close
+  - [close, END]

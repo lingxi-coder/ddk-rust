@@ -1,0 +1,19 @@
+[package]
+name = "data-audio-adk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+adk-core = { git = "https://github.com/zavora-ai/adk-rust.git", rev = "fa30cd6e3ff788f26bfee27dc318189d9487b2df" }
+data-audio = { path = "../..", default-features = false }
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+serde_json = "1"
+
+[dev-dependencies]
+futures = "0.3"
+tokio = { version = "1.53.3", features = ["rt", "macros"] }

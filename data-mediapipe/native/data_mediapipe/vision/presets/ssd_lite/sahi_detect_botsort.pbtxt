@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "IMAGE:image"
+
+output_stream: "DETECTIONS:detections"
+output_stream: "TILES:tiles"
+output_stream: "FRAME_SIZE:frame_size"
+output_stream: "REFRESH:refresh"
+output_stream: "OBSERVED_ROIS:observed_rois"
+output_stream: "TRACKS:tracks"
+
+graph_options {
+  [type.googleapis.com/mediapipe.DataGraphVisionOptions] {}
+}
+
+node {
+  calculator: "DataGraphSsdLiteDetector"
+  input_stream: "IMAGE:image"
+  output_stream: "DETECTIONS:detections"
+  output_stream: "TILES:tiles"
+  output_stream: "FRAME_SIZE:frame_size"
+  output_stream: "REFRESH:refresh"
+  output_stream: "OBSERVED_ROIS:observed_rois"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {}
+  }
+  option_value: "gpu_input:options/gpu_input"
+  option_value: "inference:options/inference"
+  option_value: "tile_grid:options/tile_grid"
+  option_value: "adaptive_overlap:options/adaptive_overlap"
+}
+
+node {
+  calculator: "DataGraphTrackBotsort"
+  input_stream: "FRAME_SIZE:frame_size"
+  input_stream: "DETECTIONS:detections"
+  input_stream: "REFRESH:refresh"
+  input_stream: "OBSERVED_ROIS:observed_rois"
+  output_stream: "TRACKS:tracks"
+}

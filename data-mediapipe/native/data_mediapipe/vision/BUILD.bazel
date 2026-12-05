@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//mediapipe/framework/port:build_config.bzl", "mediapipe_proto_library")
+load("//mediapipe/framework/tool:mediapipe_graph.bzl", "mediapipe_simple_subgraph")
+
+package(default_visibility = ["//visibility:public"])
+
+mediapipe_proto_library(
+    name = "vision_graph_options_proto",
+    srcs = ["vision_graph_options.proto"],
+    deps = [
+        "//mediapipe/calculators/tensor:inference_calculator_proto",
+        "//mediapipe/calculators/util:tile_grid_calculator_proto",
+        "//mediapipe/framework:calculator_options_proto",
+        "//mediapipe/framework:calculator_proto",
+    ],
+)
+
+cc_library(
+    name = "vision_calculators",
+    srcs = ["vision_calculators.cc"],
+    alwayslink = 1,
+    deps = [
+        ":vision_graph_options_cc_proto",
+        ":vision_graph_options_options_lib",
+        "//mediapipe/calculators/tensor:streaming_tiles_to_tensor_batch_calculator",
+        "//mediapipe/calculators/tensor:streaming_tiles_to_tensor_batch_calculator_cc_proto",
+        "//mediapipe/calculators/util:tile_grid_calculator",
+        "//mediapipe/calculators/util:tile_spec_to_tile_plan_calculator",
+        "//mediapipe/calculators/util:tile_spec_to_tile_plan_calculator_cc_proto",
+        "//mediapipe/framework:subgraph",
+        "//mediapipe/framework/api2:builder",
+        "//mediapipe/framework/api2:node",
+        "//mediapipe/framework/api2:packet",
+        "//mediapipe/framework/formats:detection_cc_proto",
+        "//mediapipe/framework/formats:image_frame",
+        "//mediapipe/framework/formats:inference_metadata_cc_proto",
+        "//mediapipe/framework/formats:rect_cc_proto",
+        "//mediapipe/gpu:gpu_buffer",
+        "//mediapipe/graphs/tracking/subgraphs:object_tracking_cpu",
+        "//mediapipe/util/tflite:tflite_model_loader",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@litert//tflite/schema:schema_fbs",
+    ] + select({
+        "//mediapipe/gpu:disable_gpu": [],
+        "//conditions:default": ["//mediapipe/graphs/tracking/subgraphs:object_tracking_gpu"],
+    }),
+)
+
+mediapipe_simple_subgraph(
+    name = "sahi_prepare",
+    graph = "sahi_prepare.pbtxt",
+    register_as = "DataGraphSahiPrepare",
+    deps = [":vision_calculators"],
+)
+
+mediapipe_simple_subgraph(
+    name = "sahi_merge",
+    graph = "sahi_merge.pbtxt",
+    register_as = "DataGraphSahiMerge",
+    deps = [
+        "//mediapipe/calculators/util:merge_tile_box_detections_accumulator_calculator",
+        "//mediapipe/calculators/util:non_max_suppression_calculator",
+        "//mediapipe/calculators/util:non_max_suppression_calculator_options_lib",
+    ],
+)
+
+mediapipe_simple_subgraph(
+    name = "track_botsort",
+    graph = "track_botsort.pbtxt",
+    register_as = "DataGraphTrackBotsort",
+    deps = [
+        "//mediapipe/calculators/video:botsort_tracking_calculator",
+        "//mediapipe/calculators/video:botsort_tracking_calculator_options_lib",
+    ],
+)
+
+mediapipe_simple_subgraph(
+    name = "track_boxtracker",
+    graph = "track_boxtracker.pbtxt",
+    register_as = "DataGraphTrackBoxtracker",
+    deps = [
+        ":vision_calculators",
+        "//mediapipe/calculators/util:detection_label_id_codec_calculator",
+        "//mediapipe/calculators/util:detections_tick_gate_calculator",
+    ],
+)
+
+mediapipe_simple_subgraph(
+    name = "ssd_detector",
+    graph = "ssd_detector.pbtxt",
+    register_as = "DataGraphSsdLiteDetector",
+    deps = [
+        ":sahi_merge",
+        ":sahi_prepare",
+        "//mediapipe/calculators/tensor:inference_calculator_cpu",
+        "//mediapipe/calculators/tensor:tensors_to_detections_calculator",
+        "//mediapipe/calculators/tflite:ssd_anchors_calculator",
+    ],
+)
+
+mediapipe_simple_subgraph(
+    name = "yolo26_detector",
+    graph = "yolo26_detector.pbtxt",
+    register_as = "DataGraphYolo26Detector",
+    deps = [
+        ":sahi_prepare",
+        "//mediapipe/calculators/tensor:inference_calculator_litert",
+        "//mediapipe/calculators/tensor:inference_calculator_options_lib",
+        "//mediapipe/calculators/tensor:yolo_tensors_to_detections_calculator",
+        "//mediapipe/calculators/util:merge_tile_box_detections_accumulator_calculator",
+        "//mediapipe/calculators/util:non_max_suppression_calculator",
+        "//mediapipe/calculators/util:non_max_suppression_calculator_options_lib",
+    ],
+)
+
+PRESETS = {
+    "detect": ("Detect", []),
+    "detect_botsort": ("DetectBotsort", [":track_botsort"]),
+    "detect_boxtracker": ("DetectBoxtracker", [":track_boxtracker"]),
+    "sahi_detect": ("SahiDetect", []),
+    "sahi_detect_botsort": ("SahiDetectBotsort", [":track_botsort"]),
+    "sahi_detect_boxtracker": ("SahiDetectBoxtracker", [":track_boxtracker"]),
+}
+
+MODELS = {
+    "ssd_lite": ("SsdLite", ":ssd_detector"),
+    "yolo26": ("Yolo26", ":yolo26_detector"),
+}
+
+[
+    mediapipe_simple_subgraph(
+        name = model + "_" + preset,
+        graph = "presets/" + model + "/" + preset + ".pbtxt",
+        register_as = "DataGraph" + model_class + preset_class,
+        deps = [detector] + trackers,
+    )
+    for model, (model_class, detector) in MODELS.items()
+    for preset, (preset_class, trackers) in PRESETS.items()
+]
+
+[
+    cc_library(
+        name = model + "_presets",
+        deps = [":" + model + "_" + preset for preset in PRESETS],
+    )
+    for model in MODELS
+]
+
+cc_library(
+    name = "presets",
+    deps = [
+        ":sahi_merge",
+        ":sahi_prepare",
+        ":ssd_lite_presets",
+        ":yolo26_presets",
+    ],
+)
+
+cc_test(
+    name = "vision_graph_test",
+    srcs = ["vision_graph_test.cc"],
+    data = [
+        "sahi_merge.pbtxt",
+        "sahi_prepare.pbtxt",
+        "track_botsort.pbtxt",
+        "track_boxtracker.pbtxt",
+        "//mediapipe/models:ssdlite_object_detection.tflite",
+    ] + glob(["presets/**/*.pbtxt"]),
+    deps = [
+        ":presets",
+        ":vision_graph_options_cc_proto",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework/formats:detection_cc_proto",
+        "//mediapipe/framework/formats:image_frame",
+        "//mediapipe/framework/formats:rect_cc_proto",
+        "//mediapipe/framework/formats:tiling_types",
+        "//mediapipe/framework/port:file_helpers",
+        "//mediapipe/framework/port:gtest_main",
+        "//mediapipe/framework/port:parse_text_proto",
+        "//mediapipe/framework/port:status_matchers",
+        "//mediapipe/util:tiling_matrix_utils",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)

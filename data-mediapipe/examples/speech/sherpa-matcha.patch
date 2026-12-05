@@ -1,0 +1,496 @@
+--- a/sherpa-onnx/csrc/offline-tts-matcha-impl.h
++++ b/sherpa-onnx/csrc/offline-tts-matcha-impl.h
+@@ -6,4 +6,5 @@
+ 
+ #include <algorithm>
++#include <future>
+ #include <memory>
+ #include <sstream>
+@@ -32,4 +33,5 @@
+         model_(std::make_unique<OfflineTtsMatchaModel>(config.model)) {
+     const auto &meta_data = model_->GetMetaData();
++    std::future<std::unique_ptr<Vocoder>> vocoder;
+     if (meta_data.need_vocoder) {
+       if (config.model.matcha.vocoder.empty()) {
+@@ -44,5 +46,9 @@
+       }
+ 
+-      vocoder_ = Vocoder::Create(config.model);
++      // Model initialization and the frontend's dictionary load are independent.
++      vocoder = std::async(std::launch::async, [&config, recover = recoverable_speech] {
++        recoverable_speech = recover;
++        return Vocoder::Create(config.model);
++      });
+     } else if (!config.model.matcha.vocoder.empty()) {
+       SHERPA_ONNX_LOGE(
+@@ -100,4 +106,11 @@
+                                    config.model.debug);
+ 
++    if (vocoder.valid()) {
++      vocoder_ = vocoder.get();
++      if (!vocoder_) {
++        SHERPA_ONNX_LOGE("Failed to initialize the Matcha vocoder");
++        SHERPA_ONNX_EXIT(-1);
++      }
++    }
+     if (vocoder_ && vocoder_->SampleRate() != meta_data.sample_rate) {
+       SHERPA_ONNX_LOGE(
+@@ -237,52 +250,8 @@
+    *    exceeds this many codepoints. Splits at space boundaries.
+    */
+-  GeneratedAudio Generate(
+-      const std::string &_text, const GenerationConfig &gen_config,
+-      GeneratedAudioCallback callback = nullptr) const override {
++  std::vector<std::vector<int64_t>> PrepareSpeechBatches(
++      const std::string &_text, const GenerationConfig &gen_config) const override {
+     bool debug = gen_config.GetExtraInt("debug", config_.model.debug);
+-
+-    if (debug) {
+-      SHERPA_ONNX_LOGE("%s", gen_config.ToString().c_str());
+-    }
+-
+-    int64_t sid = gen_config.sid;
+-    float speed = gen_config.speed;
+-    if (speed <= 0) {
+-      SHERPA_ONNX_LOGE("Speed must be > 0. Given: %f", speed);
+-      return {};
+-    }
+-
+     const auto &meta_data = model_->GetMetaData();
+-    int32_t num_speakers = meta_data.num_speakers;
+-
+-    if (num_speakers == 0 && sid != 0) {
+-#if __OHOS__
+-      SHERPA_ONNX_LOGE(
+-          "This is a single-speaker model and supports only sid 0. Given sid: "
+-          "%{public}d. sid is ignored",
+-          static_cast<int32_t>(sid));
+-#else
+-      SHERPA_ONNX_LOGE(
+-          "This is a single-speaker model and supports only sid 0. Given sid: "
+-          "%d. sid is ignored",
+-          static_cast<int32_t>(sid));
+-#endif
+-    }
+-
+-    if (num_speakers != 0 && (sid >= num_speakers || sid < 0)) {
+-#if __OHOS__
+-      SHERPA_ONNX_LOGE(
+-          "This model contains only %{public}d speakers. sid should be in the "
+-          "range [%{public}d, %{public}d]. Given: %{public}d. Use sid=0",
+-          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
+-#else
+-      SHERPA_ONNX_LOGE(
+-          "This model contains only %d speakers. sid should be in the range "
+-          "[%d, %d]. Given: %d. Use sid=0",
+-          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
+-#endif
+-      sid = 0;
+-    }
+-
+     std::string text = _text;
+     if (!text.empty()) {
+@@ -609,4 +578,65 @@
+       }
+     }
++
++    return x;
++  }
++
++  GeneratedAudio SynthesizeSpeechBatch(
++      std::vector<int64_t> batch, const GenerationConfig &config) const override {
++    std::vector<std::vector<int64_t>> input;
++    input.push_back(std::move(batch));
++    return Process(input, config.sid, config.speed, config.silence_scale);
++  }
++
++  GeneratedAudio Generate(
++      const std::string &_text, const GenerationConfig &gen_config,
++      GeneratedAudioCallback callback = nullptr) const override {
++    bool debug = gen_config.GetExtraInt("debug", config_.model.debug);
++
++    if (debug) {
++      SHERPA_ONNX_LOGE("%s", gen_config.ToString().c_str());
++    }
++
++    int64_t sid = gen_config.sid;
++    float speed = gen_config.speed;
++    if (speed <= 0) {
++      SHERPA_ONNX_LOGE("Speed must be > 0. Given: %f", speed);
++      return {};
++    }
++
++    const auto &meta_data = model_->GetMetaData();
++    int32_t num_speakers = meta_data.num_speakers;
++
++    if (num_speakers == 0 && sid != 0) {
++#if __OHOS__
++      SHERPA_ONNX_LOGE(
++          "This is a single-speaker model and supports only sid 0. Given sid: "
++          "%{public}d. sid is ignored",
++          static_cast<int32_t>(sid));
++#else
++      SHERPA_ONNX_LOGE(
++          "This is a single-speaker model and supports only sid 0. Given sid: "
++          "%d. sid is ignored",
++          static_cast<int32_t>(sid));
++#endif
++    }
++
++    if (num_speakers != 0 && (sid >= num_speakers || sid < 0)) {
++#if __OHOS__
++      SHERPA_ONNX_LOGE(
++          "This model contains only %{public}d speakers. sid should be in the "
++          "range [%{public}d, %{public}d]. Given: %{public}d. Use sid=0",
++          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
++#else
++      SHERPA_ONNX_LOGE(
++          "This model contains only %d speakers. sid should be in the range "
++          "[%d, %d]. Given: %d. Use sid=0",
++          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
++#endif
++      sid = 0;
++    }
++
++    auto x = PrepareSpeechBatches(_text, gen_config);
++    if (x.empty()) return {};
+ 
+     int32_t x_size = static_cast<int32_t>(x.size());
+@@ -1129,30 +1159,19 @@
+ 
+   void LoadLexicon(std::istream &is, bool debug) {
+-    auto entries = ParseLexiconFile(is, &max_lexicon_phrase_len_);
+-    for (auto &e : entries) {
+-      // Detect format: if phonemes contain multi-byte IPA chars or multi-char
+-      // strings, store as token strings. Otherwise store as IPA codepoints.
+-      bool has_multi_char = false;
+-      for (const auto &p : e.phonemes) {
+-        std::u32string u32 = Utf8ToUtf32(p);
+-        if (u32.size() != 1) {
+-          has_multi_char = true;
+-          break;
+-        }
+-      }
+-
+-      if (has_multi_char) {
+-        // Token strings (e.g., pinyin: "zhong1", "guo2")
+-        lexicon_str_[e.key] = std::move(e.phonemes);
++    int32_t max_words = 0;
++    auto entries = ParseLexiconFile(is, &max_words);
++    max_lexicon_phrase_len_ = std::max(max_lexicon_phrase_len_, max_words);
++    for (auto &entry : entries) {
++      std::vector<int32_t> codepoints;
++      codepoints.reserve(entry.phonemes.size());
++      for (const auto &phone : entry.phonemes) {
++        auto decoded = Utf8ToUtf32(phone);
++        if (decoded.size() != 1) break;
++        codepoints.push_back(static_cast<int32_t>(decoded.front()));
++      }
++      if (codepoints.size() == entry.phonemes.size()) {
++        lexicon_[std::move(entry.key)] = std::move(codepoints);
+       } else {
+-        // IPA codepoints
+-        std::vector<int32_t> codepoints;
+-        for (const auto &p : e.phonemes) {
+-          std::u32string u32 = Utf8ToUtf32(p);
+-          for (char32_t cp : u32) {
+-            codepoints.push_back(static_cast<int32_t>(cp));
+-          }
+-        }
+-        lexicon_[e.key] = std::move(codepoints);
++        lexicon_str_[std::move(entry.key)] = std::move(entry.phonemes);
+       }
+     }
+--- a/sherpa-onnx/csrc/offline-tts-matcha-model.cc
++++ b/sherpa-onnx/csrc/offline-tts-matcha-model.cc
+@@ -20,4 +20,5 @@
+ #endif
+ 
++#include "sherpa-onnx/csrc/data-mediapipe-speech-run.h"
+ #include "sherpa-onnx/csrc/file-utils.h"
+ #include "sherpa-onnx/csrc/macros.h"
+@@ -117,5 +118,5 @@
+ 
+     auto out =
+-        sess_->Run({}, input_names_ptr_.data(), inputs.data(), inputs.size(),
++        RunSpeechModel(*sess_, input_names_ptr_.data(), inputs.data(), inputs.size(),
+                    output_names_ptr_.data(), output_names_ptr_.size());
+ 
+--- a/sherpa-onnx/csrc/vocos-vocoder.cc
++++ b/sherpa-onnx/csrc/vocos-vocoder.cc
+@@ -20,4 +20,5 @@
+ 
+ #include "kaldi-native-fbank/csrc/istft.h"
++#include "sherpa-onnx/csrc/data-mediapipe-speech-run.h"
+ #include "sherpa-onnx/csrc/file-utils.h"
+ #include "sherpa-onnx/csrc/macros.h"
+@@ -63,4 +64,11 @@
+   }
+ 
++  Impl(const OfflineTtsModelConfig &config, Ort::Env env,
++       std::unique_ptr<Ort::Session> session)
++      : config_(config), env_(std::move(env)), sess_opts_(nullptr),
++        sess_(std::move(session)) {
++    Init(nullptr, 0);
++  }
++
+   template <typename Manager>
+   explicit Impl(Manager *mgr, const OfflineTtsModelConfig &config)
+@@ -82,5 +90,5 @@
+ 
+   std::vector<float> Run(Ort::Value mel) const {
+-    auto out = sess_->Run({}, input_names_ptr_.data(), &mel, 1,
++    auto out = RunSpeechModel(*sess_, input_names_ptr_.data(), &mel, 1,
+                           output_names_ptr_.data(), output_names_ptr_.size());
+ 
+@@ -211,4 +219,8 @@
+     : impl_(std::make_unique<Impl>(config)) {}
+ 
++VocosVocoder::VocosVocoder(const OfflineTtsModelConfig &config, Ort::Env env,
++               std::unique_ptr<Ort::Session> session)
++    : impl_(std::make_unique<Impl>(config, std::move(env), std::move(session))) {}
++
+ template <typename Manager>
+ VocosVocoder::VocosVocoder(Manager *mgr, const OfflineTtsModelConfig &config)
+--- a/sherpa-onnx/csrc/hifigan-vocoder.cc
++++ b/sherpa-onnx/csrc/hifigan-vocoder.cc
+@@ -19,4 +19,5 @@
+ #endif
+ 
++#include "sherpa-onnx/csrc/data-mediapipe-speech-run.h"
+ #include "sherpa-onnx/csrc/file-utils.h"
+ #include "sherpa-onnx/csrc/macros.h"
+@@ -39,4 +40,9 @@
+   }
+ 
++  Impl(Ort::Env env, std::unique_ptr<Ort::Session> session)
++      : env_(std::move(env)), sess_opts_(nullptr), sess_(std::move(session)) {
++    Init(nullptr, 0);
++  }
++
+   template <typename Manager>
+   explicit Impl(Manager *mgr, int32_t num_threads, const std::string &provider,
+@@ -50,5 +56,5 @@
+ 
+   std::vector<float> Run(Ort::Value mel) const {
+-    auto out = sess_->Run({}, input_names_ptr_.data(), &mel, 1,
++    auto out = RunSpeechModel(*sess_, input_names_ptr_.data(), &mel, 1,
+                           output_names_ptr_.data(), output_names_ptr_.size());
+ 
+@@ -107,4 +113,7 @@
+     : impl_(std::make_unique<Impl>(num_threads, provider, model)) {}
+ 
++HifiganVocoder::HifiganVocoder(Ort::Env env, std::unique_ptr<Ort::Session> session)
++    : impl_(std::make_unique<Impl>(std::move(env), std::move(session))) {}
++
+ template <typename Manager>
+ HifiganVocoder::HifiganVocoder(Manager *mgr, int32_t num_threads,
+--- a/sherpa-onnx/csrc/vocoder.cc
++++ b/sherpa-onnx/csrc/vocoder.cc
+@@ -6,4 +6,5 @@
+ 
+ #include <memory>
++#include <utility>
+ #include <vector>
+ 
+@@ -35,17 +36,6 @@
+ };
+ 
+-}  // namespace
+-
+-static ModelType GetModelType(const std::string &model_path, bool debug) {
+-  Ort::Env env = ORT_LOGGING_LEVEL_ERROR;
+-  Ort::SessionOptions sess_opts;
+-  sess_opts.SetIntraOpNumThreads(1);
+-  sess_opts.SetInterOpNumThreads(1);
+-
+-  auto sess = std::make_unique<Ort::Session>(
+-      env, SHERPA_ONNX_TO_ORT_PATH(model_path), sess_opts);
+-
+-
+-  Ort::ModelMetadata meta_data = sess->GetModelMetadata();
++ModelType GetModelType(const Ort::Session &session, bool debug) {
++  Ort::ModelMetadata meta_data = session.GetModelMetadata();
+   if (debug) {
+     std::ostringstream os;
+@@ -79,69 +69,33 @@
+ }
+ 
+-static ModelType GetModelType(char *model_data, size_t model_data_length,
+-                              bool debug) {
+-  Ort::Env env = ORT_LOGGING_LEVEL_ERROR;
+-  Ort::SessionOptions sess_opts;
+-  sess_opts.SetIntraOpNumThreads(1);
+-  sess_opts.SetInterOpNumThreads(1);
+-
+-  auto sess = std::make_unique<Ort::Session>(env, model_data, model_data_length,
+-                                             sess_opts);
+-
+-  Ort::ModelMetadata meta_data = sess->GetModelMetadata();
+-  if (debug) {
+-    std::ostringstream os;
+-    PrintModelMetadata(os, meta_data);
+-#if __OHOS__
+-    SHERPA_ONNX_LOGE("%{public}s", os.str().c_str());
+-#else
+-    SHERPA_ONNX_LOGE("%s", os.str().c_str());
+-#endif
+-  }
+-
+-  Ort::AllocatorWithDefaultOptions allocator;
+-  auto model_type =
+-      LookupCustomModelMetaData(meta_data, "model_type", allocator);
+-  if (model_type.empty()) {
+-    SHERPA_ONNX_LOGE(
+-        "No model_type in the metadata!\n"
+-        "Please make sure you are using the vocoder from "
+-        "https://github.com/k2-fsa/sherpa-onnx/releases/tag/vocoder-models");
+-    return ModelType::kUnknown;
+-  }
+-
+-  if (model_type == "hifigan") {
+-    return ModelType::kHifigan;
+-  } else if (model_type == "vocos" || model_type == "matcha-tts vocos") {
+-    return ModelType::kVocoos;
+-  } else {
+-    SHERPA_ONNX_LOGE("Unsupported model_type: %s", model_type.c_str());
+-    return ModelType::kUnknown;
+-  }
+-}
+-
+-std::unique_ptr<Vocoder> Vocoder::Create(const OfflineTtsModelConfig &config) {
+-  auto model_type = ModelType::kUnknown;
+-  if (!config.matcha.vocoder.empty()) {
+-    model_type = GetModelType(config.matcha.vocoder, config.debug);
+-  } else if (!config.zipvoice.vocoder.empty()) {
+-    model_type = GetModelType(config.zipvoice.vocoder, config.debug);
+-  } else {
+-    SHERPA_ONNX_LOGE("No vocoder model provided in the config!");
+-    SHERPA_ONNX_EXIT(-1);
+-  }
+-
+-  switch (model_type) {
++std::unique_ptr<Vocoder> CreateVocoder(const OfflineTtsModelConfig &config,
++                                      Ort::Env env,
++                                      std::unique_ptr<Ort::Session> session) {
++  switch (GetModelType(*session, config.debug)) {
+     case ModelType::kHifigan:
+-      return std::make_unique<HifiganVocoder>(
+-          config.num_threads, config.provider, config.matcha.vocoder);
++      return std::make_unique<HifiganVocoder>(std::move(env), std::move(session));
+     case ModelType::kVocoos:
+-      return std::make_unique<VocosVocoder>(config);
++      return std::make_unique<VocosVocoder>(config, std::move(env), std::move(session));
+     case ModelType::kUnknown:
+       SHERPA_ONNX_LOGE("Unknown model type in vocoder!");
+       return nullptr;
+   }
++  return nullptr;
++}
+ 
+-  return nullptr;
++}  // namespace
++
++std::unique_ptr<Vocoder> Vocoder::Create(const OfflineTtsModelConfig &config) {
++  const auto &model = config.matcha.vocoder.empty() ? config.zipvoice.vocoder
++                                                   : config.matcha.vocoder;
++  if (model.empty()) {
++    SHERPA_ONNX_LOGE("No vocoder model provided in the config!");
++    SHERPA_ONNX_EXIT(-1);
++  }
++  Ort::Env env(ORT_LOGGING_LEVEL_ERROR);
++  auto options = GetSessionOptions(config.num_threads, config.provider);
++  auto session = std::make_unique<Ort::Session>(
++      env, SHERPA_ONNX_TO_ORT_PATH(model), options);
++  return CreateVocoder(config, std::move(env), std::move(session));
+ }
+ 
+@@ -162,16 +116,8 @@
+   }
+ 
+-  auto model_type = GetModelType(buffer.data(), buffer.size(), config.debug);
+-
+-  switch (model_type) {
+-    case ModelType::kHifigan:
+-      return std::make_unique<HifiganVocoder>(
+-          mgr, config.num_threads, config.provider, config.matcha.vocoder);
+-    case ModelType::kVocoos:
+-      return std::make_unique<VocosVocoder>(mgr, config);
+-    case ModelType::kUnknown:
+-      SHERPA_ONNX_LOGE("Unknown model type in vocoder!");
+-      return nullptr;
+-  }
++  Ort::Env env(ORT_LOGGING_LEVEL_ERROR);
++  auto options = GetSessionOptions(config.num_threads, config.provider);
++  auto session = std::make_unique<Ort::Session>(env, buffer.data(), buffer.size(), options);
++  return CreateVocoder(config, std::move(env), std::move(session));
+ }
+ 
+--- a/sherpa-onnx/csrc/text-utils.cc
++++ b/sherpa-onnx/csrc/text-utils.cc
+@@ -15,4 +15,5 @@
+ #include <sstream>
+ #include <string>
++#include <string_view>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -537,4 +538,13 @@
+ 
+ std::string NormalizeLexiconKey(const std::string &s) {
++  if (std::all_of(s.begin(), s.end(), [](unsigned char c) {
++        return c != 0 && c < 0x80;
++      })) {
++    std::string normalized = s;
++    for (char &c : normalized) {
++      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
++    }
++    return normalized;
++  }
+   // NFC -> lowercase -> NFC. The trailing NFC matters: lowercasing can leave a
+   // decomposed sequence that only composes afterwards (J + U+030C lowercases
+@@ -1828,12 +1838,19 @@
+     } else {
+       // Old-format: word phone1 phone2 ...
+-      std::istringstream iss(line);
+-      std::string word;
+-      iss >> word;
++      constexpr std::string_view whitespace = " \t\r\n\f\v";
++      std::string_view fields(line);
++      auto take_field = [&]() -> std::string_view {
++        size_t start = fields.find_first_not_of(whitespace);
++        if (start == std::string_view::npos) return {};
++        fields.remove_prefix(start);
++        auto field = fields.substr(0, fields.find_first_of(whitespace));
++        fields.remove_prefix(field.size());
++        return field;
++      };
++      auto word = take_field();
+       if (word.empty()) continue;
+-      key = NormalizeLexiconKey(word);
+-      std::string phone;
+-      while (iss >> phone) {
+-        phonemes.push_back(std::move(phone));
++      key = NormalizeLexiconKey(std::string(word));
++      for (auto phone = take_field(); !phone.empty(); phone = take_field()) {
++        phonemes.emplace_back(phone);
+       }
+     }
+--- a/sherpa-onnx/csrc/vocos-vocoder.h
++++ b/sherpa-onnx/csrc/vocos-vocoder.h
+@@ -20,4 +20,7 @@
+   ~VocosVocoder() override;
+ 
++  VocosVocoder(const OfflineTtsModelConfig &config, Ort::Env env,
++               std::unique_ptr<Ort::Session> session);
++
+   explicit VocosVocoder(const OfflineTtsModelConfig &config);
+ 
+--- a/sherpa-onnx/csrc/hifigan-vocoder.h
++++ b/sherpa-onnx/csrc/hifigan-vocoder.h
+@@ -18,4 +18,6 @@
+  public:
+   ~HifiganVocoder() override;
++
++  HifiganVocoder(Ort::Env env, std::unique_ptr<Ort::Session> session);
+ 
+   HifiganVocoder(int32_t num_threads, const std::string &provider,

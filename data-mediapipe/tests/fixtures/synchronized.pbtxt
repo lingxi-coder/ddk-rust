@@ -1,0 +1,12 @@
+input_stream: "MAIN:in"
+input_stream: "AUX:aux"
+output_stream: "MAIN:out"
+output_stream: "AUX:aux_out"
+
+node {
+  calculator: "PassThroughCalculator"
+  input_stream: "MAIN:in"
+  input_stream: "AUX:aux"
+  output_stream: "MAIN:out"
+  output_stream: "AUX:aux_out"
+}

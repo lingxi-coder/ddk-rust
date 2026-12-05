@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "IMAGE:image"
+
+output_stream: "DETECTIONS:detections"
+output_stream: "TILES:tiles"
+output_stream: "FRAME_SIZE:frame_size"
+output_stream: "REFRESH:refresh"
+output_stream: "OBSERVED_ROIS:observed_rois"
+
+graph_options {
+  [type.googleapis.com/mediapipe.DataGraphVisionOptions] {
+    inference { model_path: "yolo26n_batch2.tflite" }
+  }
+}
+
+node {
+  calculator: "DataGraphSahiPrepare"
+  input_stream: "IMAGE:image"
+  output_stream: "TENSORS:tensors"
+  output_stream: "BATCH_INFO:batch_info"
+  output_stream: "TILES:tiles"
+  output_stream: "FRAME_SIZE:frame_size"
+  output_side_packet: "MODEL:model"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {}
+  }
+  option_value: "inference:options/inference"
+  option_value: "gpu_input:options/gpu_input"
+  option_value: "tile_grid:options/tile_grid"
+  option_value: "adaptive_overlap:options/adaptive_overlap"
+  option_value: "expected_batch_size:options/expected_batch_size"
+}
+
+node {
+  calculator: "DataGraphYoloInference"
+  input_side_packet: "MODEL:model"
+  input_stream: "TENSORS:tensors"
+  output_stream: "TENSORS:model_output"
+  output_stream: "DROPPED:dropped_batch"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {}
+  }
+  option_value: "inference:options/inference"
+}
+
+node {
+  calculator: "YoloTensorsToDetectionsCalculator"
+  input_stream: "TENSORS:model_output"
+  output_stream: "DETECTIONS:batch_detections"
+  options {
+    [mediapipe.YoloTensorsToDetectionsCalculatorOptions.ext] {
+      layout: CHANNELS_FIRST
+      num_classes: 80
+      accept_best_class: true
+      conf_threshold: 0.15
+      max_detections_before_nms: 300
+    }
+  }
+}
+
+node {
+  calculator: "MergeTileBoxDetectionsAccumulatorCalculator"
+  input_stream: "DETECTIONS:batch_detections"
+  input_stream: "BATCH_INFO:batch_info"
+  input_stream: "DROPPED:dropped_batch"
+  output_stream: "DETECTIONS:source_detections"
+  output_stream: "OBSERVED_ROIS:observed_rois"
+  output_stream: "REFRESH:refresh"
+}
+
+node {
+  calculator: "NonMaxSuppressionCalculator"
+  input_stream: "source_detections"
+  output_stream: "detections"
+  node_options {
+    [type.googleapis.com/mediapipe.NonMaxSuppressionCalculatorOptions] {
+      overlap_type: INTERSECTION_OVER_UNION
+      min_suppression_threshold: 0.45
+      return_empty_detections: true
+      multiclass_nms: true
+    }
+  }
+}

@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package data_mediapipe.speech;
+
+message SenseVoiceOptions {
+  string model = 1;
+  string tokens = 2;
+  string vad_model = 3;
+  string language = 4;
+  uint32 threads = 5;
+}
+
+message TtsOptions {
+  string model = 1;
+  string voices = 2;
+  string tokens = 3;
+  string data_dir = 4;
+  repeated string lexicons = 5;
+  repeated string rule_fsts = 6;
+  int32 speaker_id = 7;
+  float speed = 8;
+  uint32 threads = 9;
+  string vocoder = 10;
+}
+
+message Transcript {
+  string text = 1;
+  bool is_final = 2;
+  optional string language = 3;
+  optional string emotion = 4;
+  optional string audio_event = 5;
+  double start_seconds = 6;
+  double end_seconds = 7;
+}

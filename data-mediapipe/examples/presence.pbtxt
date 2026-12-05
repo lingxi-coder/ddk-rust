@@ -1,0 +1,15 @@
+input_stream: "in"
+output_stream: "out"
+output_stream: "present"
+
+node {
+  calculator: "PassThroughCalculator"
+  input_stream: "in"
+  output_stream: "out"
+}
+
+node {
+  calculator: "PacketPresenceCalculator"
+  input_stream: "PACKET:in"
+  output_stream: "PRESENCE:present"
+}

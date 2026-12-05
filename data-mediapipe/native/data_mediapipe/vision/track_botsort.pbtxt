@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "FRAME_SIZE:frame_size"
+input_stream: "DETECTIONS:detections"
+input_stream: "REFRESH:refresh"
+input_stream: "OBSERVED_ROIS:observed_rois"
+
+output_stream: "TRACKS:tracks"
+
+graph_options {
+  [type.googleapis.com/mediapipe.BotsortTrackingCalculatorOptions] {
+    new_track_threshold: 0.6
+  }
+}
+
+node {
+  calculator: "BotsortTrackingCalculator"
+  input_stream: "FRAME_SIZE:frame_size"
+  input_stream: "DETECTIONS:detections"
+  input_stream: "REFRESH:refresh"
+  input_stream: "OBSERVED_ROIS:observed_rois"
+  output_stream: "DETECTIONS:tracks"
+  options {
+    [mediapipe.BotsortTrackingCalculatorOptions.ext] {}
+  }
+  option_value: "track_high_threshold:options/track_high_threshold"
+  option_value: "track_low_threshold:options/track_low_threshold"
+  option_value: "new_track_threshold:options/new_track_threshold"
+  option_value: "track_buffer:options/track_buffer"
+  option_value: "match_threshold:options/match_threshold"
+  option_value: "nominal_frame_rate:options/nominal_frame_rate"
+}

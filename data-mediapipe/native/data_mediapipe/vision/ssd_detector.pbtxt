@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: Apache-2.0
+# Adapted from MediaPipe's mobile SSD Lite object detection graph.
+
+input_stream: "IMAGE:image"
+
+output_stream: "DETECTIONS:detections"
+output_stream: "TILES:tiles"
+output_stream: "FRAME_SIZE:frame_size"
+output_stream: "REFRESH:refresh"
+output_stream: "OBSERVED_ROIS:observed_rois"
+
+graph_options {
+  [type.googleapis.com/mediapipe.DataGraphVisionOptions] {
+    inference { model_path: "mediapipe/models/ssdlite_object_detection.tflite" }
+  }
+}
+
+node {
+  calculator: "DataGraphSahiPrepare"
+  input_stream: "IMAGE:image"
+  output_stream: "TENSORS:tensors"
+  output_stream: "BATCH_INFO:batch_info"
+  output_stream: "TILES:tiles"
+  output_stream: "FRAME_SIZE:frame_size"
+  output_stream: "REFRESH:refresh"
+  output_side_packet: "MODEL:model"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {
+      output_range_min: -1.0
+      expected_batch_size: 1
+    }
+  }
+  option_value: "inference:options/inference"
+  option_value: "gpu_input:options/gpu_input"
+  option_value: "tile_grid:options/tile_grid"
+  option_value: "adaptive_overlap:options/adaptive_overlap"
+}
+
+node {
+  calculator: "InferenceCalculatorCpu"
+  input_side_packet: "MODEL:model"
+  input_stream: "TENSORS:tensors"
+  output_stream: "TENSORS:model_output"
+  options {
+    [mediapipe.InferenceCalculatorOptions.ext] {
+      cpu_num_thread: 2
+      delegate { xnnpack { num_threads: 2 } }
+    }
+  }
+}
+
+node {
+  calculator: "SsdAnchorsCalculator"
+  output_side_packet: "anchors"
+  node_options {
+    [type.googleapis.com/mediapipe.SsdAnchorsCalculatorOptions] {
+      num_layers: 6
+      min_scale: 0.2
+      max_scale: 0.95
+      input_size_height: 320
+      input_size_width: 320
+      anchor_offset_x: 0.5
+      anchor_offset_y: 0.5
+      strides: 16
+      strides: 32
+      strides: 64
+      strides: 128
+      strides: 256
+      strides: 512
+      aspect_ratios: 1.0
+      aspect_ratios: 2.0
+      aspect_ratios: 0.5
+      aspect_ratios: 3.0
+      aspect_ratios: 0.3333
+      reduce_boxes_in_lowest_layer: true
+    }
+  }
+}
+
+node {
+  calculator: "TensorsToDetectionsCalculator"
+  input_stream: "TENSORS:model_output"
+  input_side_packet: "ANCHORS:anchors"
+  output_stream: "DETECTIONS:tile_detections"
+  options {
+    [mediapipe.TensorsToDetectionsCalculatorOptions.ext] {
+      num_classes: 91
+      num_boxes: 2034
+      num_coords: 4
+      ignore_classes: 0
+      sigmoid_score: true
+      apply_exponential_on_box_size: true
+      x_scale: 10.0
+      y_scale: 10.0
+      h_scale: 5.0
+      w_scale: 5.0
+      min_score_thresh: 0.1
+      tensor_mapping { detections_tensor_index: 0 scores_tensor_index: 1 }
+    }
+  }
+}
+
+node {
+  calculator: "DataGraphSsdDetectionBatchCalculator"
+  input_stream: "DETECTIONS:tile_detections"
+  output_stream: "DETECTIONS:batch_detections"
+}
+
+node {
+  calculator: "DataGraphSahiMerge"
+  input_stream: "DETECTIONS:batch_detections"
+  input_stream: "BATCH_INFO:batch_info"
+  output_stream: "DETECTIONS:detections"
+  output_stream: "OBSERVED_ROIS:observed_rois"
+  options {
+    [mediapipe.NonMaxSuppressionCalculatorOptions.ext] {
+      min_suppression_threshold: 0.4
+    }
+  }
+}

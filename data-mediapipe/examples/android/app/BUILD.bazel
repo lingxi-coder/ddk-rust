@@ -1,0 +1,216 @@
+# Adapted from MediaPipe's Android object detection sample.
+# Copyright 2019 The MediaPipe Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//mediapipe/framework/tool:mediapipe_graph.bzl", "mediapipe_binary_graph")
+
+licenses(["notice"])
+
+config_setting(
+    name = "yolo26_detector",
+    define_values = {"sample_detector": "yolo26"},
+)
+
+cc_library(
+    name = "tiled_preview_annotations",
+    hdrs = ["tiled_preview_annotations.h"],
+    deps = [
+        "//mediapipe/framework:timestamp",
+        "//mediapipe/framework/api2:packet",
+        "//mediapipe/util:render_data_cc_proto",
+    ],
+)
+
+cc_library(
+    name = "tiled_preview_surface_calculator",
+    srcs = ["tiled_preview_surface_calculator.cc"],
+    alwayslink = 1,
+    deps = [
+        ":tiled_preview_annotations",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework/api2:node",
+        "//mediapipe/framework/api2:packet",
+        "//mediapipe/framework/port:android_trace_section",
+        "//mediapipe/framework/port:opencv_core",
+        "//mediapipe/framework/port:opencv_imgproc",
+        "//mediapipe/framework/port:ret_check",
+        "//mediapipe/gpu:egl_surface_holder",
+        "//mediapipe/gpu:gl_base",
+        "//mediapipe/gpu:gl_calculator_helper",
+        "//mediapipe/gpu:gpu_buffer",
+        "//mediapipe/gpu:shader_util",
+        "//mediapipe/util:render_data_cc_proto",
+        "@com_google_absl//absl/cleanup",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+    ],
+)
+
+cc_library(
+    name = "tiled_surface_calculators",
+    srcs = ["tiled_surface_calculators.cc"],
+    hdrs = ["detection_preparation_pacer.h"],
+    alwayslink = 1,
+    deps = [
+        ":tiled_preview_annotations",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework:timestamp",
+        "//mediapipe/framework/api2:node",
+        "//mediapipe/framework/api2:packet",
+        "//mediapipe/framework/formats:tiling_types",
+        "//mediapipe/framework/port:android_trace_section",
+        "//mediapipe/framework/port:ret_check",
+        "//mediapipe/framework/stream_handler:immediate_input_stream_handler",
+        "//mediapipe/gpu:gpu_buffer",
+        "//mediapipe/util:render_data_cc_proto",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_library(
+    name = "tiled_surface_dependencies",
+    deps = [
+        ":tiled_surface_calculators",
+        "//data_mediapipe/vision:ssd_lite_presets",
+        "//mediapipe/calculators/core:flow_limiter_calculator",
+        "//mediapipe/calculators/util:annotation_overlay_calculator",
+        "//mediapipe/calculators/util:detection_label_id_to_text_calculator",
+        "//mediapipe/calculators/util:detections_to_render_data_calculator",
+        "//mediapipe/calculators/util:rect_to_render_data_calculator",
+        "//mediapipe/framework/stream_handler:sync_set_input_stream_handler",
+    ] + select({
+        ":yolo26_detector": ["//data_mediapipe/vision:yolo26_presets"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "detection_pipeline_credit_test",
+    srcs = ["detection_pipeline_credit_test.cc"],
+    deps = [
+        ":tiled_surface_calculators",
+        "//mediapipe/calculators/core:flow_limiter_calculator",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework/formats:tiling_types",
+        "//mediapipe/framework/port:gtest_main",
+        "//mediapipe/framework/port:parse_text_proto",
+        "//mediapipe/framework/port:status_matchers",
+        "@com_google_absl//absl/status",
+    ],
+)
+
+cc_binary(
+    name = "libmediapipe_jni.so",
+    linkshared = 1,
+    linkstatic = 1,
+    # The Android Bazel toolchain otherwise selects 4 KiB ELF alignment.
+    linkopts = ["-Wl,-z,max-page-size=16384"],
+    deps = [
+        ":tiled_preview_surface_calculator",
+        ":tiled_surface_dependencies",
+        "//mediapipe/java/com/google/mediapipe/framework/jni:mediapipe_framework_jni",
+    ],
+)
+
+genrule(
+    name = "packaged_mediapipe_jni",
+    srcs = [":libmediapipe_jni.so.stripped"],
+    outs = ["package/libmediapipe_jni.so"],
+    cmd = "cp \"$<\" \"$@\"",
+)
+
+cc_library(
+    name = "native_libraries",
+    srcs = [
+        ":packaged_mediapipe_jni",
+        "libc++_shared.so",
+        "libdata_graph_sample.so",
+    ] + select({
+        ":yolo26_detector": ["@sample_litert_gpu//file"],
+        "//conditions:default": [],
+    }),
+    alwayslink = 1,
+)
+
+cc_library(
+    name = "npu_runtime_jit",
+    srcs = select({
+        ":yolo26_detector": glob(["npu/*.so"]),
+        "//conditions:default": [],
+    }),
+    alwayslink = 1,
+)
+
+cc_library(
+    name = "npu_runtime_sm8650",
+    srcs = glob(["npu_aot/*.so"]),
+    alwayslink = 1,
+)
+
+mediapipe_binary_graph(
+    name = "tiled_detection_surface_graph",
+    graph = "tiled_detection_surface.pbtxt",
+    output_name = "tiled_detection_surface.binarypb",
+    deps = [":tiled_surface_dependencies"],
+)
+
+genrule(
+    name = "yolo26_manifest",
+    srcs = ["AndroidManifest.xml"],
+    outs = ["yolo26/AndroidManifest.xml"],
+    cmd = "sed 's/minSdkVersion=\"24\"/minSdkVersion=\"26\"/' $< > $@",
+)
+
+[
+    android_binary(
+        name = name,
+        srcs = glob(["src/**/*.java"]),
+        assets = [
+            "ssd_detector_labels.txt",
+            ":tiled_detection_surface.binarypb",
+            "//mediapipe/models:ssdlite_object_detection.tflite",
+            "//third_party/botsort:LICENSE",
+        ] + select({
+            ":yolo26_detector": ["detector_labels.txt"] + glob(["yolo26n_batch*.tflite"]),
+            "//conditions:default": [],
+        }),
+        assets_dir = "",
+        manifest = select({
+            ":yolo26_detector": ":yolo26_manifest",
+            "//conditions:default": "AndroidManifest.xml",
+        }),
+        deps = [
+            ":native_libraries",
+            npu_runtime,
+            "//data_mediapipe/vision:vision_graph_options_java_proto_lite",
+            "//mediapipe/calculators/core:flow_limiter_calculator_java_proto_lite",
+            "//mediapipe/calculators/tensor:inference_calculator_java_proto_lite",
+            "//mediapipe/calculators/tensor:streaming_tiles_to_tensor_batch_calculator_java_proto_lite",
+            "//mediapipe/calculators/tensor:yolo_tensors_to_detections_calculator_java_proto_lite",
+            "//mediapipe/calculators/util:detection_label_id_to_text_calculator_java_proto_lite",
+            "//mediapipe/framework:calculator_options_java_proto_lite",
+            "//mediapipe/gpu:gl_context_options_java_proto_lite",
+            "//mediapipe/java/com/google/mediapipe/components:android_components",
+            "//mediapipe/java/com/google/mediapipe/framework:android_framework",
+            "//mediapipe/java/com/google/mediapipe/glutil",
+            "//third_party:opencv",
+            "@com_google_protobuf//:protobuf_javalite",
+            "@maven//:androidx_activity_activity",
+            "@maven//:androidx_camera_camera_camera2",
+            "@maven//:androidx_camera_camera_core",
+            "@maven//:androidx_camera_camera_lifecycle",
+            "@maven//:androidx_core_core",
+            "@maven//:com_google_guava_guava",
+        ],
+    )
+    for name, npu_runtime in [
+        ("data_graph_camera", ":npu_runtime_jit"),
+        ("data_graph_camera_sm8650", ":npu_runtime_sm8650"),
+    ]
+]

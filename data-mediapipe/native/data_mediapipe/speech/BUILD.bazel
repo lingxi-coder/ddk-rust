@@ -1,0 +1,44 @@
+load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+proto_library(
+    name = "speech_proto",
+    srcs = ["speech.proto"],
+)
+
+cc_proto_library(
+    name = "speech_cc_proto",
+    deps = [":speech_proto"],
+)
+
+cc_library(
+    name = "speech_calculators",
+    srcs = ["speech_calculators.cc"],
+    alwayslink = 1,
+    linkopts = select({
+        "@platforms//os:android": ["-landroid"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":speech_cc_proto",
+        "//data_mediapipe:cancellation",
+        "//mediapipe/framework:calculator_framework",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_protobuf//:json_util",
+        "@data_mediapipe_sherpa//:c_api",
+    ],
+)
+
+cc_binary(
+    name = "libdata_mediapipe_speech_session.so",
+    linkshared = True,
+    deps = [
+        ":speech_calculators",
+        "//data_mediapipe:session",
+    ],
+)

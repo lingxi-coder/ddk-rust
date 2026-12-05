@@ -1,0 +1,447 @@
+--- a/sherpa-onnx/c-api/c-api.cc
++++ b/sherpa-onnx/c-api/c-api.cc
+@@ -20,0 +21 @@
++#include "sherpa-onnx/csrc/data-mediapipe-speech-run.h"
+@@ -4206,0 +4208,94 @@
++
++
++struct SherpaOnnxSpeechRun {
++  sherpa_onnx::SpeechRun run;
++};
++
++namespace {
++thread_local std::string data_mediapipe_speech_error;
++}
++
++SherpaOnnxSpeechRun *SherpaOnnxSpeechRunCreate() {
++  return new SherpaOnnxSpeechRun;
++}
++
++void SherpaOnnxSpeechRunCancel(SherpaOnnxSpeechRun *run) {
++  if (!run) return;
++  try {
++    run->run.Cancel();
++  } catch (const std::exception &) {
++    // The cancellation flag was published before requesting ORT termination.
++  }
++}
++
++void SherpaOnnxSpeechRunDestroy(SherpaOnnxSpeechRun *run) { delete run; }
++
++int32_t SherpaOnnxSpeechGuard(
++    SherpaOnnxSpeechRun *run, void (*call)(void *), void *context) {
++  struct Scope {
++    sherpa_onnx::SpeechRun *previous = sherpa_onnx::active_speech_run;
++    bool was_recoverable = sherpa_onnx::recoverable_speech;
++    ~Scope() {
++      sherpa_onnx::active_speech_run = previous;
++      sherpa_onnx::recoverable_speech = was_recoverable;
++    }
++  } scope;
++  sherpa_onnx::active_speech_run = run ? &run->run : nullptr;
++  sherpa_onnx::recoverable_speech = true;
++  try {
++    if (run && run->run.Cancelled()) {
++      throw std::runtime_error("speech run cancelled");
++    }
++    call(context);
++    return 1;
++  } catch (const std::exception &error) {
++    data_mediapipe_speech_error = error.what();
++    return 0;
++  }
++}
++
++const char *SherpaOnnxSpeechError() {
++  return data_mediapipe_speech_error.c_str();
++}
++
++void SherpaOnnxSpeechVadSetHardLimit(
++    const SherpaOnnxVoiceActivityDetector *vad, int32_t samples) {
++  vad->impl->SetHardSegmentLimit(samples);
++}
++
++int32_t SherpaOnnxSpeechVadFront(
++    const SherpaOnnxVoiceActivityDetector *vad, int64_t *start,
++    const float **samples) {
++  if (vad->impl->Empty()) return 0;
++  const auto &segment = vad->impl->Front();
++  *start = segment.start;
++  *samples = segment.samples.data();
++  return static_cast<int32_t>(segment.samples.size());
++}
++
++int32_t SherpaOnnxSpeechTtsPrepare(
++    const SherpaOnnxOfflineTts *tts, const char *text, int32_t max_words,
++    void (*emit)(const int64_t *, int32_t, void *), void *context) {
++  sherpa_onnx::GenerationConfig options;
++  options.extra.emplace("max_words_in_sentence", std::to_string(max_words));
++  auto batches = tts->impl->PrepareSpeechBatches(text, options);
++  for (const auto &batch : batches) {
++    emit(batch.data(), static_cast<int32_t>(batch.size()), context);
++  }
++  return static_cast<int32_t>(batches.size());
++}
++
++int32_t SherpaOnnxSpeechTtsRun(
++    const SherpaOnnxOfflineTts *tts, const int64_t *tokens, int32_t count,
++    int32_t speaker, float speed,
++    void (*emit)(const float *, int32_t, int32_t, void *), void *context) {
++  sherpa_onnx::GenerationConfig options;
++  options.sid = speaker;
++  options.speed = speed;
++  auto audio = tts->impl->SynthesizeSpeechBatch(
++      std::vector<int64_t>(tokens, tokens + count), options);
++  if (audio.samples.empty()) return 0;
++  emit(audio.samples.data(), static_cast<int32_t>(audio.samples.size()),
++       audio.sample_rate, context);
++  return 1;
++}
+--- a/sherpa-onnx/c-api/c-api.h
++++ b/sherpa-onnx/c-api/c-api.h
+@@ -5243,0 +5244,24 @@
++/* Data MediaPipe speech adapter. Callbacks borrow their buffers only for the
++ * duration of the call. Each cancellation object belongs to one active run. */
++typedef struct SherpaOnnxSpeechRun SherpaOnnxSpeechRun;
++SHERPA_ONNX_API SherpaOnnxSpeechRun *SherpaOnnxSpeechRunCreate(void);
++SHERPA_ONNX_API void SherpaOnnxSpeechRunCancel(SherpaOnnxSpeechRun *run);
++SHERPA_ONNX_API void SherpaOnnxSpeechRunDestroy(SherpaOnnxSpeechRun *run);
++SHERPA_ONNX_API int32_t SherpaOnnxSpeechGuard(
++    SherpaOnnxSpeechRun *run, void (*call)(void *), void *context);
++SHERPA_ONNX_API const char *SherpaOnnxSpeechError(void);
++
++SHERPA_ONNX_API void SherpaOnnxSpeechVadSetHardLimit(
++    const SherpaOnnxVoiceActivityDetector *vad, int32_t samples);
++SHERPA_ONNX_API int32_t SherpaOnnxSpeechVadFront(
++    const SherpaOnnxVoiceActivityDetector *vad, int64_t *start,
++    const float **samples);
++
++SHERPA_ONNX_API int32_t SherpaOnnxSpeechTtsPrepare(
++    const SherpaOnnxOfflineTts *tts, const char *text, int32_t max_words,
++    void (*emit)(const int64_t *, int32_t, void *), void *context);
++SHERPA_ONNX_API int32_t SherpaOnnxSpeechTtsRun(
++    const SherpaOnnxOfflineTts *tts, const int64_t *tokens, int32_t count,
++    int32_t speaker, float speed,
++    void (*emit)(const float *, int32_t, int32_t, void *), void *context);
++
+--- /dev/null
++++ b/sherpa-onnx/csrc/data-mediapipe-speech-run.h
+@@ -0,0 +1,58 @@
++#ifndef SHERPA_ONNX_CSRC_DATA_MEDIAPIPE_SPEECH_RUN_H_
++#define SHERPA_ONNX_CSRC_DATA_MEDIAPIPE_SPEECH_RUN_H_
++
++#include <atomic>
++#include <mutex>
++#include <stdexcept>
++#include <utility>
++
++#include "onnxruntime_cxx_api.h"
++
++namespace sherpa_onnx {
++
++class SpeechRun {
++ public:
++  bool Cancelled() const { return cancelled_.load(std::memory_order_acquire); }
++
++  void Cancel() {
++    std::lock_guard<std::mutex> lock(mutex_);
++    cancelled_.store(true, std::memory_order_release);
++    if (options_) options_->SetTerminate();
++  }
++
++  template <typename... Args>
++  auto Run(Ort::Session& session, Args&&... args) {
++    Ort::RunOptions options;
++    {
++      std::lock_guard<std::mutex> lock(mutex_);
++      if (Cancelled()) throw std::runtime_error("speech run cancelled");
++      options_ = &options;
++    }
++    struct Reset {
++      SpeechRun* run;
++      ~Reset() {
++        std::lock_guard<std::mutex> lock(run->mutex_);
++        run->options_ = nullptr;
++      }
++    } reset{this};
++    return session.Run(options, std::forward<Args>(args)...);
++  }
++
++ private:
++  std::atomic<bool> cancelled_{false};
++  std::mutex mutex_;
++  Ort::RunOptions* options_ = nullptr;
++};
++
++inline thread_local SpeechRun* active_speech_run = nullptr;
++
++template <typename... Args>
++auto RunSpeechModel(Ort::Session& session, Args&&... args) {
++  if (active_speech_run) {
++    return active_speech_run->Run(session, std::forward<Args>(args)...);
++  }
++  return session.Run(Ort::RunOptions{nullptr}, std::forward<Args>(args)...);
++}
++
++}  // namespace sherpa_onnx
++#endif
+--- a/sherpa-onnx/csrc/macros.h
++++ b/sherpa-onnx/csrc/macros.h
+@@ -53,0 +54,6 @@
++#include <stdexcept>
++
++namespace sherpa_onnx {
++inline thread_local bool recoverable_speech = false;
++}
++
+@@ -55,4 +61,7 @@
+-  do {                         \
+-    fflush(stdout);            \
+-    fflush(stderr);            \
+-    _Exit(code);               \
++  do { \
++    if (::sherpa_onnx::recoverable_speech) { \
++      throw std::runtime_error("invalid speech model or configuration"); \
++    } \
++    fflush(stdout); \
++    fflush(stderr); \
++    _Exit(code); \
+--- a/sherpa-onnx/csrc/offline-recognizer-sense-voice-impl.h
++++ b/sherpa-onnx/csrc/offline-recognizer-sense-voice-impl.h
+@@ -220,0 +221 @@
++      if (recoverable_speech) throw;
+@@ -273,0 +275 @@
++      if (recoverable_speech) throw;
+@@ -349,0 +352 @@
++      if (recoverable_speech) throw;
+--- a/sherpa-onnx/csrc/offline-sense-voice-model.cc
++++ b/sherpa-onnx/csrc/offline-sense-voice-model.cc
+@@ -22,0 +23 @@
++#include "sherpa-onnx/csrc/data-mediapipe-speech-run.h"
+@@ -62 +63 @@
+-        sess_->Run({}, input_names_ptr_.data(), inputs.data(), inputs.size(),
++        RunSpeechModel(*sess_, input_names_ptr_.data(), inputs.data(), inputs.size(),
+@@ -68 +69 @@
+-    auto ans = sess_->Run({}, input_names_ptr_.data(), &features, 1,
++    auto ans = RunSpeechModel(*sess_, input_names_ptr_.data(), &features, 1,
+--- a/sherpa-onnx/csrc/offline-tts-impl.h
++++ b/sherpa-onnx/csrc/offline-tts-impl.h
+@@ -52,0 +53,10 @@
++  virtual std::vector<std::vector<int64_t>> PrepareSpeechBatches(
++      const std::string &, const GenerationConfig &) const {
++    throw std::runtime_error("speech batch preparation is unavailable for this model");
++  }
++
++  virtual GeneratedAudio SynthesizeSpeechBatch(
++      std::vector<int64_t>, const GenerationConfig &) const {
++    throw std::runtime_error("speech batch synthesis is unavailable for this model");
++  }
++
+--- a/sherpa-onnx/csrc/offline-tts-kokoro-impl.h
++++ b/sherpa-onnx/csrc/offline-tts-kokoro-impl.h
+@@ -157,3 +157,34 @@
+-  GeneratedAudio Generate(
+-      const std::string &_text, const GenerationConfig &gen_config,
+-      GeneratedAudioCallback callback = nullptr) const override {
++  std::vector<std::vector<int64_t>> PrepareSpeechBatches(
++      const std::string &text, const GenerationConfig &config) const override {
++    auto batches = PrepareTokens(text, config);
++    const int32_t limit = model_->GetMetaData().max_token_len;
++    if (limit < 2) throw std::runtime_error("invalid Kokoro token limit");
++    const size_t maximum = limit - 1;
++    std::vector<std::vector<int64_t>> bounded;
++    for (auto &batch : batches) {
++      if (batch.size() <= maximum + 2) {
++        bounded.push_back(std::move(batch));
++        continue;
++      }
++      // Preserve the backend's padding and bound unusual long phoneme runs.
++      for (size_t offset = 1; offset < batch.size() - 1;) {
++        const size_t end = std::min(offset + maximum, batch.size() - 1);
++        std::vector<int64_t> part{0};
++        part.insert(part.end(), batch.begin() + offset, batch.begin() + end);
++        part.push_back(0);
++        bounded.push_back(std::move(part));
++        offset = end;
++      }
++    }
++    return bounded;
++  }
++
++  GeneratedAudio SynthesizeSpeechBatch(
++      std::vector<int64_t> batch, const GenerationConfig &config) const override {
++    std::vector<std::vector<int64_t>> input;
++    input.push_back(std::move(batch));
++    return Process(input, config.sid, config.speed, config.silence_scale);
++  }
++
++  std::vector<std::vector<int64_t>> PrepareTokens(
++      const std::string &_text, const GenerationConfig &gen_config) const {
+@@ -166,7 +196,0 @@
+-    int64_t sid = gen_config.sid;
+-    float speed = gen_config.speed;
+-    if (speed <= 0) {
+-      SHERPA_ONNX_LOGE("Speed must be > 0. Given: %f", speed);
+-      return {};
+-    }
+-
+@@ -174,31 +197,0 @@
+-    int32_t num_speakers = meta_data.num_speakers;
+-
+-    if (num_speakers == 0 && sid != 0) {
+-#if __OHOS__
+-      SHERPA_ONNX_LOGE(
+-          "This is a single-speaker model and supports only sid 0. Given sid: "
+-          "%{public}d. sid is ignored",
+-          static_cast<int32_t>(sid));
+-#else
+-      SHERPA_ONNX_LOGE(
+-          "This is a single-speaker model and supports only sid 0. Given sid: "
+-          "%d. sid is ignored",
+-          static_cast<int32_t>(sid));
+-#endif
+-    }
+-
+-    if (num_speakers != 0 && (sid >= num_speakers || sid < 0)) {
+-#if __OHOS__
+-      SHERPA_ONNX_LOGE(
+-          "This model contains only %{public}d speakers. sid should be in the "
+-          "range [%{public}d, %{public}d]. Given: %{public}d. Use sid=0",
+-          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
+-#else
+-      SHERPA_ONNX_LOGE(
+-          "This model contains only %d speakers. sid should be in the range "
+-          "[%d, %d]. Given: %d. Use sid=0",
+-          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
+-#endif
+-      sid = 0;
+-    }
+-
+@@ -452,0 +446,48 @@
++
++    return x;
++  }
++
++  GeneratedAudio Generate(
++      const std::string &_text, const GenerationConfig &gen_config,
++      GeneratedAudioCallback callback = nullptr) const override {
++    int64_t sid = gen_config.sid;
++    float speed = gen_config.speed;
++    if (speed <= 0) {
++      SHERPA_ONNX_LOGE("Speed must be > 0. Given: %f", speed);
++      return {};
++    }
++
++    const auto &meta_data = model_->GetMetaData();
++    int32_t num_speakers = meta_data.num_speakers;
++
++    if (num_speakers == 0 && sid != 0) {
++#if __OHOS__
++      SHERPA_ONNX_LOGE(
++          "This is a single-speaker model and supports only sid 0. Given sid: "
++          "%{public}d. sid is ignored",
++          static_cast<int32_t>(sid));
++#else
++      SHERPA_ONNX_LOGE(
++          "This is a single-speaker model and supports only sid 0. Given sid: "
++          "%d. sid is ignored",
++          static_cast<int32_t>(sid));
++#endif
++    }
++
++    if (num_speakers != 0 && (sid >= num_speakers || sid < 0)) {
++#if __OHOS__
++      SHERPA_ONNX_LOGE(
++          "This model contains only %{public}d speakers. sid should be in the "
++          "range [%{public}d, %{public}d]. Given: %{public}d. Use sid=0",
++          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
++#else
++      SHERPA_ONNX_LOGE(
++          "This model contains only %d speakers. sid should be in the range "
++          "[%d, %d]. Given: %d. Use sid=0",
++          num_speakers, 0, num_speakers - 1, static_cast<int32_t>(sid));
++#endif
++      sid = 0;
++    }
++
++    auto x = PrepareTokens(_text, gen_config);
++    if (x.empty()) return {};
+--- a/sherpa-onnx/csrc/offline-tts-kokoro-model.cc
++++ b/sherpa-onnx/csrc/offline-tts-kokoro-model.cc
+@@ -22,0 +23 @@
++#include "sherpa-onnx/csrc/data-mediapipe-speech-run.h"
+@@ -99 +100 @@
+-        sess_->Run({}, input_names_ptr_.data(), inputs.data(), inputs.size(),
++        RunSpeechModel(*sess_, input_names_ptr_.data(), inputs.data(), inputs.size(),
+--- a/sherpa-onnx/csrc/offline-tts.cc
++++ b/sherpa-onnx/csrc/offline-tts.cc
+@@ -392,0 +393,10 @@
++std::vector<std::vector<int64_t>> OfflineTts::PrepareSpeechBatches(
++    const std::string &text, const GenerationConfig &config) const {
++  return impl_->PrepareSpeechBatches(text, config);
++}
++
++GeneratedAudio OfflineTts::SynthesizeSpeechBatch(
++    std::vector<int64_t> batch, const GenerationConfig &config) const {
++  return impl_->SynthesizeSpeechBatch(std::move(batch), config);
++}
++
+--- a/sherpa-onnx/csrc/offline-tts.h
++++ b/sherpa-onnx/csrc/offline-tts.h
+@@ -159,0 +160,5 @@
++  std::vector<std::vector<int64_t>> PrepareSpeechBatches(
++      const std::string &text, const GenerationConfig &config) const;
++  GeneratedAudio SynthesizeSpeechBatch(std::vector<int64_t> batch,
++                                       const GenerationConfig &config) const;
++
+--- a/sherpa-onnx/csrc/voice-activity-detector.cc
++++ b/sherpa-onnx/csrc/voice-activity-detector.cc
+@@ -100,0 +101,6 @@
++      if (hard_limit_ > 0 && buffer_.Tail() - start_ >= hard_limit_) {
++        const int64_t end = start_ + hard_limit_;
++        segments_.push({start_, buffer_.Get(start_, hard_limit_)});
++        buffer_.Pop(static_cast<int32_t>(end - buffer_.Head()));
++        start_ = end;
++      }
+@@ -108,11 +114,5 @@
+-        // end - start_ is bounded by the buffer size, so it fits in int32_t.
+-        std::vector<float> s =
+-            buffer_.Get(start_, static_cast<int32_t>(end - start_));
+-        SpeechSegment segment;
+-
+-        segment.start = start_;
+-        segment.samples = std::move(s);
+-
+-        segments_.push(std::move(segment));
+-
+-        buffer_.Pop(static_cast<int32_t>(end - buffer_.Head()));
++        if (end > start_) {
++          segments_.push(
++              {start_, buffer_.Get(start_, static_cast<int32_t>(end - start_))});
++          buffer_.Pop(static_cast<int32_t>(end - buffer_.Head()));
++        }
+@@ -134,0 +135 @@
++  void SetHardSegmentLimit(int32_t samples) { hard_limit_ = samples; }
+@@ -229,0 +231 @@
++  int32_t hard_limit_ = 0;
+@@ -267,0 +270,4 @@
++void VoiceActivityDetector::SetHardSegmentLimit(int32_t samples) {
++  impl_->SetHardSegmentLimit(samples);
++}
++
+--- a/sherpa-onnx/csrc/voice-activity-detector.h
++++ b/sherpa-onnx/csrc/voice-activity-detector.h
+@@ -59,0 +60 @@
++  void SetHardSegmentLimit(int32_t samples);
+--- a/sherpa-onnx/c-api/sherpa-onnx-symbols-c.exp
++++ b/sherpa-onnx/c-api/sherpa-onnx-symbols-c.exp
+@@ -175,0 +176,9 @@
++_SherpaOnnxSpeechError
++_SherpaOnnxSpeechGuard
++_SherpaOnnxSpeechTtsPrepare
++_SherpaOnnxSpeechTtsRun
++_SherpaOnnxSpeechRunCancel
++_SherpaOnnxSpeechRunCreate
++_SherpaOnnxSpeechRunDestroy
++_SherpaOnnxSpeechVadFront
++_SherpaOnnxSpeechVadSetHardLimit

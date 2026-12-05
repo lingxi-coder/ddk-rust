@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "DETECTIONS:batch_detections"
+input_stream: "BATCH_INFO:batch_info"
+
+output_stream: "DETECTIONS:detections"
+output_stream: "OBSERVED_ROIS:observed_rois"
+
+graph_options {
+  [type.googleapis.com/mediapipe.NonMaxSuppressionCalculatorOptions] {
+    min_suppression_threshold: 0.45
+  }
+}
+
+node {
+  calculator: "MergeTileBoxDetectionsAccumulatorCalculator"
+  input_stream: "DETECTIONS:batch_detections"
+  input_stream: "BATCH_INFO:batch_info"
+  output_stream: "DETECTIONS:source_detections"
+  output_stream: "OBSERVED_ROIS:observed_rois"
+}
+
+node {
+  calculator: "NonMaxSuppressionCalculator"
+  input_stream: "source_detections"
+  output_stream: "detections"
+  node_options {
+    [type.googleapis.com/mediapipe.NonMaxSuppressionCalculatorOptions] {
+      overlap_type: INTERSECTION_OVER_UNION
+      return_empty_detections: true
+      multiclass_nms: true
+    }
+  }
+  option_value: "min_suppression_threshold:options/min_suppression_threshold"
+  option_value: "max_num_detections:options/max_num_detections"
+}

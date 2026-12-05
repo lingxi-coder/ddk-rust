@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package data_mediapipe;
+
+enum PacketType {
+  PACKET_TYPE_UNSPECIFIED = 0;
+  TEXT = 1;
+  BOOL = 2;
+  INT32 = 3;
+  FLOAT32 = 4;
+  BYTES = 5;
+  JSON = 6;
+}
+
+message WirePacket {
+  optional int64 timestamp = 1;
+  oneof payload {
+    string text = 2;
+    bool flag = 3;
+    int32 integer = 4;
+    float single = 5;
+    bytes bytes = 6;
+    string json = 7;
+  }
+}
+
+message PacketBatch {
+  repeated WirePacket packets = 1;
+}
+
+message RunRequest {
+  map<string, PacketBatch> inputs = 1;
+  map<string, PacketType> outputs = 2;
+}
+
+message RunResponse {
+  map<string, PacketBatch> outputs = 1;
+}
+
+message SessionBindings {
+  map<string, PacketType> inputs = 1;
+  map<string, PacketType> outputs = 2;
+  map<string, WirePacket> side_packets = 3;
+}
+
+message OutputPacket {
+  string stream = 1;
+  WirePacket packet = 2;
+}

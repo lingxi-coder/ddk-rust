@@ -1,0 +1,20 @@
+[package]
+name = "data-graph-android-sample"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "data_graph_sample"
+crate-type = ["cdylib"]
+
+[dependencies]
+data-graph = { path = "../../../../data-graph" }
+jni = "0.22.4"
+serde_json = "1.0"
+tokio = { version = "1.53.3", features = ["rt"] }
+
+[profile.release]
+strip = "debuginfo"

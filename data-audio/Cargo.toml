@@ -1,0 +1,130 @@
+# Modified from ADK-Rust (fa30cd6e) for Data Audio.
+[package]
+name = "data-audio"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+readme = "README.md"
+exclude = ["integrations/"]
+description = "Audio processing, speech models, and streaming pipelines for Data Graph"
+keywords = ["audio", "tts", "stt", "speech"]
+categories = ["multimedia::audio", "asynchronous"]
+
+[package.metadata.docs.rs]
+# kokoro needs a system espeak-ng and desktop-audio needs ALSA headers, so both are left out.
+features = ["tts", "stt", "muse", "music", "fx", "mlx", "onnx", "chatterbox", "whisper-onnx", "distil-whisper", "moonshine", "qwen3-tts", "livekit"]
+
+[dependencies]
+bytes = "1"
+bytemuck = { version = "1", features = ["derive"] }
+async-trait = "0.1"
+async-stream = "0.3"
+futures = "0.3"
+tokio = { version = "1.53.3", default-features = false, features = ["sync", "rt", "macros", "time"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+thiserror = "2.0"
+
+# Cloud providers (optional)
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "multipart", "query", "form"], optional = true }
+base64 = { version = "0.22", optional = true }
+
+# VAD
+#
+# There is deliberately no VAD backend dependency here. `webrtc-vad` used to be
+# declared under a `vad` feature but was never imported by a single line of
+# this crate, so it only ever cost consumers a C toolchain and a linker hazard:
+# it builds libfvad, which exports the upstream WebRTC signal-processing symbols
+# (`WebRtcSpl_*`) unmangled. Any binary that also links LiveKit's `webrtc-sys`
+# gets the same symbols from the full libwebrtc and fails to link outright:
+#
+#     wild: error: Duplicate symbols detected: WebRtcSpl_DivW32W16,
+#       defined in libwebrtc_vad-*.rlib @ ...-division_operations.o
+#       and         libwebrtc_sys-*.rlib @ division_operations.o
+#
+# A real backend lands here once `wavekat-vad` gains its pure-Rust `earshot`
+# backend; it must be pinned to an immutable revision and must not re-introduce
+# a C VAD into the dependency graph.
+
+# Local inference (optional)
+# The workspace `ort` pin with `ort`'s default features listed but no `api-*` level (see the root
+# `ort` pin): `download-binaries` fetches the onnxruntime binary at build time. `ort` compiles
+# each execution provider other than the CPU only under its own feature (`onnx-cuda` and
+# `onnx-coreml` below).
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs"] }
+tokenizers = { version = "0.22", optional = true }
+hf-hub = { version = "0.5", optional = true }
+
+# Kokoro phonemizer (optional — requires espeak-ng system library)
+espeak-rs = { version = "0.1", optional = true }
+ndarray = { version = "0.17", optional = true }
+ndarray-npy = { version = "0.11", optional = true }
+
+# Candle-based TTS (optional)
+candle-core = { version = "0.9", optional = true }
+
+# Qwen3 TTS native (Candle-based, optional)
+qwen_tts = { version = "0.1", optional = true }
+
+# Desktop audio I/O (optional)
+cpal = { version = "0.15", optional = true }
+
+# Streaming (optional)
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots", "connect"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+mlx-rs = { version = "0.34", optional = true }
+
+[dev-dependencies]
+criterion = "0.5"
+proptest = "1"
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[[bench]]
+name = "mlx_whisper"
+harness = false
+required-features = ["mlx"]
+
+[features]
+default = ["tts", "stt"]
+tts = ["dep:reqwest", "dep:base64"]
+stt = ["dep:reqwest", "dep:tokio-tungstenite", "dep:rustls", "dep:base64"]
+# `MuseStt`: Meta Muse file and realtime transcription.
+muse = ["stt"]
+music = ["dep:reqwest"]
+# Built-in DSP processors use no external dependencies.
+fx = []
+
+# Desktop audio I/O (cpal-based, not included in `all` — requires audio hardware)
+desktop-audio = ["dep:cpal"]
+
+# Cross-platform local inference
+onnx = ["dep:ort", "dep:tokenizers", "dep:hf-hub"]
+# `OnnxExecutionProvider::Cuda` and `CoreMl`; without them a session warns and runs on the CPU.
+# `onnx-cuda` downloads the CUDA build of onnxruntime; `onnx-coreml` links only on Apple targets.
+onnx-cuda = ["onnx", "ort/cuda"]
+onnx-coreml = ["onnx", "ort/coreml"]
+mlx = ["dep:tokenizers", "dep:hf-hub", "dep:mlx-rs"]
+kokoro = ["onnx", "dep:espeak-rs", "dep:ndarray", "dep:ndarray-npy"]
+chatterbox = ["onnx"]
+
+# STT backends (ONNX)
+whisper-onnx = ["onnx"]
+distil-whisper = ["onnx"]
+moonshine = ["onnx"]
+
+# TTS backends (ONNX / Candle)
+qwen3-tts = ["dep:qwen_tts", "dep:hf-hub", "dep:candle-core"]
+
+# All ONNX backends (STT + TTS)
+all-onnx = ["onnx", "kokoro", "chatterbox", "whisper-onnx", "distil-whisper", "moonshine", "qwen3-tts"]
+
+# Bridge
+livekit = ["dep:base64"]
+
+# All features that compile on every platform. On Apple Silicon, `mlx` also builds MLX (needs cmake and Xcode's Metal toolchain).
+all = ["tts", "stt", "muse", "music", "fx", "mlx", "all-onnx", "livekit"]

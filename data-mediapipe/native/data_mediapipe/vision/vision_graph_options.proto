@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto2";
+
+package mediapipe;
+
+import "mediapipe/calculators/tensor/inference_calculator.proto";
+import "mediapipe/calculators/util/tile_grid_calculator.proto";
+import "mediapipe/framework/calculator.proto";
+
+message DataGraphVisionOptions {
+  extend CalculatorOptions {
+    optional DataGraphVisionOptions ext = 471230031;
+  }
+
+  optional InferenceCalculatorOptions inference = 1;
+  // IMAGE carries ImageFrame by default, or GpuBuffer when set.
+  optional bool gpu_input = 2 [default = false];
+  // Absent: adapt a two-cell split to the frame and model aspect ratios.
+  // Present: use TileGridCalculator, including 1x1 and explicit rectangles.
+  optional TileGridCalculatorOptions tile_grid = 3;
+  optional float adaptive_overlap = 4 [default = 0.15];
+  // 0 accepts the capacity reported by the model; presets can require a size.
+  optional int32 expected_batch_size = 5 [default = 0];
+  optional float output_range_min = 6 [default = 0.0];
+  optional float output_range_max = 7 [default = 1.0];
+}
