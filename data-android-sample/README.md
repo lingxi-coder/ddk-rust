@@ -35,6 +35,9 @@ and post-processing. Low-memory devices use one slot by default. Set
 preview uses a separate shared GLES context. Drawing releases its camera read
 after submitting the GLES fence. The presenter receives just the surface
 generation, and the preview limiter allows one draw per swap.
+On the direct GPU path, the preview context requests high priority where the
+EGL driver supports it. The driver reports the granted priority at graph
+startup, and drivers without the extension use their default priority.
 [Surface graph](app/tiled_detection_surface.pbtxt)
 
 The preview calculator draws the camera, cell boundaries, and the latest
@@ -82,6 +85,7 @@ The direct YOLO GPU path exposes independent switches for performance testing.
 | `--ez gpu_preparation_pacing true` | Admit frames for GPU tiling as the next inference slot approaches. This uses the three-slot GPU path. |
 | `--ez gpu_inference_affinity true` | Prefer the available performance cores for the native inference thread. Optional `--es gpu_inference_cores 4,5,6,7` overrides the detected IDs on a device with those cores. |
 | `--es gpu_precision fp16` | Request FP16 for the GPU delegate. The other values are `default` and `fp32`. Explicit precision modes have separate shader cache entries. |
+| `--ez gpu_preview_priority false` | Use the driver's default priority for the preview GL context. |
 
 ```sh
 adb shell am force-stop org.lingxi.datagraph.camera

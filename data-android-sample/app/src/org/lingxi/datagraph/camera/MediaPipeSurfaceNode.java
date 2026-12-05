@@ -327,7 +327,9 @@ final class MediaPipeSurfaceNode {
           && requestedGpuFrames >= 2 && requestedGpuFrames <= 3 ? requestedGpuFrames : 1;
       if (directPreview) {
         int detectorFramesInFlight = backend != null && backend.hasNpu() ? 2 : gpuFramesInFlight;
-        configureDirectPreview(graph, detectorFramesInFlight, useDirectCamera);
+        boolean preferHighPriority = hasGpu && useDirectCamera
+            && owner.getIntent().getBooleanExtra("gpu_preview_priority", true);
+        configureDirectPreview(graph, detectorFramesInFlight, useDirectCamera, preferHighPriority);
       }
 
       boolean bound = false;
@@ -688,7 +690,8 @@ final class MediaPipeSurfaceNode {
   }
 
   private void configureDirectPreview(
-      CalculatorGraphConfig.Builder graph, int detectorFramesInFlight, boolean useDirectCamera) {
+      CalculatorGraphConfig.Builder graph, int detectorFramesInFlight, boolean useDirectCamera,
+      boolean preferHighPriority) {
     int annotationsIndex = -1;
     for (int i = 0; i < graph.getNodeCount(); i++) {
       CalculatorGraphConfig.Node node = graph.getNode(i);
@@ -717,9 +720,11 @@ final class MediaPipeSurfaceNode {
         if (annotationsIndex < 0) {
           throw new IllegalStateException("LatestDetectionAnnotationsCalculator is missing");
         }
-        // Surface queue waits must not hold the detector's GL executor.
+        // Give the preview its own GL executor and prioritize its GPU work
+        // when the detector shares the device.
         GlContextOptions previewContext = GlContextOptions.newBuilder()
             .setGlContextName("data_graph_preview")
+            .setPreferHighPriority(preferHighPriority)
             .build();
         graph.addInputSidePacket(SURFACE);
         graph.addOutputStream(FIRST_PREVIEW);
