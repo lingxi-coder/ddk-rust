@@ -3,7 +3,7 @@ set -euo pipefail
 
 sample_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_dir="$(cd "$sample_dir/.." && pwd -P)"
-mediapipe_dir="$(cd "$repo_dir/mediapipe" && pwd -P)"
+mediapipe_dir="$(cd "${DATA_GRAPH_ANDROID_MEDIAPIPE_DIR:-$repo_dir/mediapipe}" && pwd -P)"
 build_dir="${DATA_GRAPH_ANDROID_BUILD_DIR:-$sample_dir/target/android}"
 mkdir -p "$build_dir"
 build_dir="$(cd "$build_dir" && pwd -P)"
@@ -11,6 +11,8 @@ workspace="$build_dir/workspace"
 app_package="$workspace/android_sample"
 single_model="${DATA_GRAPH_YOLO26_SINGLE_MODEL:-}"
 dual_model="${DATA_GRAPH_YOLO26_MODEL:-}"
+ocr_models="${DATA_GRAPH_ANDROID_OCR_MODELS_DIR:-}"
+segmentation_model="${DATA_GRAPH_ANDROID_SEGMENTATION_MODEL:-}"
 
 host_system="$(uname -s)"
 if [[ "$host_system" == Darwin ]]; then
@@ -88,6 +90,7 @@ EOF
 fi
 mv -f "$workspace/MODULE.bazel.in" "$workspace/MODULE.bazel"
 ln -sfn "$repo_dir/data-mediapipe/native/data_mediapipe" "$workspace/data_mediapipe"
+ln -sfn "$repo_dir/data-ocr/native/data_ocr" "$workspace/data_ocr"
 for entry in "$sample_dir/app"/*; do
   ln -sfn "$entry" "$app_package/${entry##*/}"
 done
@@ -151,6 +154,29 @@ for batch in 1 2; do
 done
 if [[ -n "$labels" ]]; then
   ln -sfn "$labels" "$app_package/detector_labels.txt"
+fi
+vision_assets=(ppocr_det_nhwc.tflite ppocr_rec_nhwc.tflite ppocrv5_dict.txt
+               selfie_segmentation_landscape.tflite)
+for asset in "${vision_assets[@]}"; do
+  if [[ -L "$app_package/$asset" ]]; then
+    rm -- "$app_package/$asset"
+  fi
+done
+if [[ -n "$ocr_models" || -n "$segmentation_model" ]]; then
+  if [[ ! -d "$ocr_models" || ! -f "$segmentation_model" ]]; then
+    echo "Provide the prepared OCR models directory and the Selfie Segmentation landscape model." >&2
+    exit 1
+  fi
+  for asset in "${vision_assets[@]:0:3}"; do
+    if [[ ! -f "$ocr_models/$asset" ]]; then
+      echo "Missing prepared OCR asset $asset." >&2
+      exit 1
+    fi
+    ln -sfn "$(realpath "$ocr_models/$asset")" "$app_package/$asset"
+  done
+  ln -sfn "$(realpath "$segmentation_model")" \
+    "$app_package/selfie_segmentation_landscape.tflite"
+  detector_flags+=(--define=sample_shared_vision=enabled)
 fi
 if "$has_aot"; then
   mkdir -p "$app_package/npu_aot"

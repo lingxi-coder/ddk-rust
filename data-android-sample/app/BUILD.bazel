@@ -5,13 +5,57 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//mediapipe/framework/tool:mediapipe_graph.bzl", "mediapipe_binary_graph")
+load("//mediapipe/framework/tool:mediapipe_graph.bzl", "mediapipe_binary_graph", "mediapipe_simple_subgraph")
 
 licenses(["notice"])
 
 config_setting(
     name = "yolo26_detector",
     define_values = {"sample_detector": "yolo26"},
+)
+
+config_setting(
+    name = "shared_vision",
+    define_values = {"sample_shared_vision": "enabled"},
+)
+
+cc_library(
+    name = "shared_vision_calculators",
+    srcs = ["shared_vision_calculators.cc"],
+    alwayslink = 1,
+    deps = [
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework/formats:image",
+        "//mediapipe/framework/port:android_trace_section",
+        "//mediapipe/framework/port:ret_check",
+        "//mediapipe/framework/port:status",
+        "//mediapipe/gpu:gl_base",
+        "//mediapipe/gpu:gl_calculator_helper",
+        "//mediapipe/gpu:gpu_buffer",
+        "//mediapipe/gpu:shader_util",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mediapipe_simple_subgraph(
+    name = "camera_ocr_segmentation",
+    graph = "camera_ocr_segmentation.pbtxt",
+    register_as = "SampleCameraOcrSegmentation",
+    deps = [
+        ":shared_vision_calculators",
+        "//data_ocr:live_ocr",
+        "//mediapipe/calculators/core:constant_side_packet_calculator",
+        "//mediapipe/calculators/core:constant_side_packet_calculator_options_lib",
+        "//mediapipe/calculators/core:packet_thinner_calculator",
+        "//mediapipe/calculators/core:packet_thinner_calculator_options_lib",
+        "//mediapipe/calculators/tensor:tensors_to_segmentation_calculator",
+        "//mediapipe/calculators/tensor:tensors_to_segmentation_calculator_options_lib",
+        "//mediapipe/calculators/tflite:tflite_custom_op_resolver_calculator",
+        "//mediapipe/calculators/tflite:tflite_custom_op_resolver_calculator_options_lib",
+        "//mediapipe/calculators/util:to_image_calculator",
+        "//mediapipe/gpu:gl_context_options_options_lib",
+    ],
 )
 
 cc_library(
@@ -115,7 +159,10 @@ cc_binary(
         ":tiled_preview_surface_calculator",
         ":tiled_surface_dependencies",
         "//mediapipe/java/com/google/mediapipe/framework/jni:mediapipe_framework_jni",
-    ],
+    ] + select({
+        ":shared_vision": [":camera_ocr_segmentation"],
+        "//conditions:default": [],
+    }),
 )
 
 genrule(
@@ -133,6 +180,7 @@ cc_library(
         "libdata_graph_sample.so",
     ] + select({
         ":yolo26_detector": ["@sample_litert_gpu//file"],
+        ":shared_vision": ["@sample_litert_gpu//file"],
         "//conditions:default": [],
     }),
     alwayslink = 1,
@@ -179,6 +227,14 @@ genrule(
         ] + select({
             ":yolo26_detector": ["detector_labels.txt"] + glob(["yolo26n_batch*.tflite"]),
             "//conditions:default": [],
+        }) + select({
+            ":shared_vision": [
+                "ppocr_det_nhwc.tflite",
+                "ppocr_rec_nhwc.tflite",
+                "ppocrv5_dict.txt",
+                "selfie_segmentation_landscape.tflite",
+            ],
+            "//conditions:default": [],
         }),
         assets_dir = "",
         manifest = select({
@@ -195,6 +251,7 @@ genrule(
             "//mediapipe/calculators/tensor:yolo_tensors_to_detections_calculator_java_proto_lite",
             "//mediapipe/calculators/util:detection_label_id_to_text_calculator_java_proto_lite",
             "//mediapipe/framework:calculator_options_java_proto_lite",
+            "//mediapipe/framework/formats:detection_java_proto_lite",
             "//mediapipe/gpu:gl_context_options_java_proto_lite",
             "//mediapipe/java/com/google/mediapipe/components:android_components",
             "//mediapipe/java/com/google/mediapipe/framework:android_framework",

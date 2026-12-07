@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto2";
+
+package mediapipe;
+
+import "mediapipe/calculators/tensor/inference_calculator.proto";
+import "mediapipe/framework/calculator_options.proto";
+import "mediapipe/gpu/gpu_origin.proto";
+
+message DataOcrOptions {
+  extend CalculatorOptions {
+    optional DataOcrOptions ext = 492822201;
+  }
+
+  optional InferenceCalculatorOptions.Delegate delegate = 1;
+  optional GpuOrigin.Mode gpu_origin = 2;
+}

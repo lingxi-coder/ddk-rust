@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+# camera_gpu is an upright, top-left GPU texture whose storage is leased per frame.
+
+input_stream: "camera_gpu"
+input_side_packet: "ocr_detector_path"
+input_side_packet: "ocr_recognizer_path"
+input_side_packet: "ocr_dictionary_path"
+input_side_packet: "segmentation_model_selection"
+
+output_stream: "objects"
+output_stream: "tracks"
+output_stream: "text_regions"
+output_stream: "segmentation_mask"
+
+node {
+  calculator: "ToImageCalculator"
+  input_stream: "IMAGE_GPU:camera_gpu"
+  output_stream: "IMAGE:ocr_source"
+}
+
+node {
+  calculator: "DataGraphLivePpOcr"
+  input_stream: "IMAGE:ocr_source"
+  input_side_packet: "DETECTOR_PATH:ocr_detector_path"
+  input_side_packet: "RECOGNIZER_PATH:ocr_recognizer_path"
+  input_side_packet: "DICTIONARY_PATH:ocr_dictionary_path"
+  output_stream: "TEXT:text_regions"
+  options {
+    [mediapipe.DataOcrOptions.ext] {
+      delegate { litert { gpu { backend: OPENGL } } }
+      gpu_origin: TOP_LEFT
+    }
+  }
+}
+
+node {
+  calculator: "FlowLimiterCalculator"
+  input_stream: "camera_gpu"
+  input_stream: "FINISHED:objects"
+  input_stream_info { tag_index: "FINISHED" back_edge: true }
+  output_stream: "detection_source"
+  options {
+    [mediapipe.FlowLimiterCalculatorOptions.ext] {
+      max_in_flight: 1
+      max_in_queue: 0
+    }
+  }
+}
+
+node {
+  calculator: "DataGraphYolo26SahiDetectBotsort"
+  input_stream: "IMAGE:detection_source"
+  output_stream: "DETECTIONS:objects"
+  output_stream: "TRACKS:tracks"
+  options {
+    [mediapipe.DataGraphVisionOptions.ext] {
+      gpu_input: true
+      inference {
+        model_path: "yolo26n_batch2.tflite"
+        delegate { litert { gpu { backend: OPENGL } } }
+      }
+    }
+  }
+}
+
+node {
+  calculator: "FlowLimiterCalculator"
+  input_stream: "camera_gpu"
+  input_stream: "FINISHED:segmentation_mask"
+  input_stream_info { tag_index: "FINISHED" back_edge: true }
+  output_stream: "segmentation_source"
+  options {
+    [mediapipe.FlowLimiterCalculatorOptions.ext] {
+      max_in_flight: 1
+      max_in_queue: 0
+    }
+  }
+}
+
+node {
+  calculator: "SelfieSegmentationGpu"
+  input_stream: "IMAGE:segmentation_source"
+  input_side_packet: "MODEL_SELECTION:segmentation_model_selection"
+  output_stream: "SEGMENTATION_MASK:segmentation_mask"
+}

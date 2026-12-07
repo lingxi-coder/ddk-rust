@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "encoded_image"
+input_side_packet: "detector_path"
+input_side_packet: "recognizer_path"
+input_side_packet: "dictionary_path"
+output_stream: "ocr_json"
+
+node {
+  calculator: "DataOcrDecodeImageCalculator"
+  input_stream: "encoded_image"
+  output_stream: "image"
+}
+
+node {
+  calculator: "DataGraphPpOcr"
+  input_stream: "IMAGE:image"
+  input_side_packet: "DETECTOR_PATH:detector_path"
+  input_side_packet: "RECOGNIZER_PATH:recognizer_path"
+  input_side_packet: "DICTIONARY_PATH:dictionary_path"
+  output_stream: "TEXT:regions"
+}
+
+node {
+  calculator: "DataOcrToJsonCalculator"
+  input_stream: "regions"
+  output_stream: "ocr_json"
+}

@@ -53,7 +53,8 @@ viewport for the camera and annotations. [Preview calculator](app/tiled_preview_
   Set `ANDROID_HOME` and `ANDROID_NDK_HOME` if the tools are outside the defaults in
   [build.sh](build.sh).
 - Keep `data-graph`, `data-mediapipe`, and the `mediapipe` checkout next to
-  `data-android-sample`.
+  `data-android-sample`. Set `DATA_GRAPH_ANDROID_MEDIAPIPE_DIR` to build
+  against a MediaPipe checkout at a different path.
 
 From the `data-android-sample` directory, run:
 
@@ -101,6 +102,44 @@ includes a CPU readback for optical flow.
 
 The debug APK ran in Android's page-size compatibility mode on the 16 KB
 emulator used for testing.
+
+## Shared GPU frames for OCR, detection and segmentation
+
+Prepare the [PP-OCRv5 assets](../data-ocr/README.md#prepare-the-models) and get
+the [MediaPipe landscape segmentation model](https://storage.googleapis.com/mediapipe-assets/selfie_segmentation_landscape.tflite).
+Set both asset paths when building with the two YOLO26 models.
+
+```sh
+DATA_GRAPH_ANDROID_OCR_MODELS_DIR=/absolute/path/to/prepared/ocr/models \
+DATA_GRAPH_ANDROID_SEGMENTATION_MODEL=/absolute/path/to/selfie_segmentation_landscape.tflite \
+DATA_GRAPH_YOLO26_MODEL=/absolute/path/to/yolo26n_batch2.tflite \
+DATA_GRAPH_YOLO26_SINGLE_MODEL=/absolute/path/to/yolo26n_batch1.tflite \
+./build.sh
+adb install -r target/android/data-graph-camera-yolo26.apk
+adb shell am start -n org.lingxi.datagraph.camera/.MainActivity --ez frame_stats true
+```
+
+The preview reads the camera's OES texture directly. At most once every
+250 ms, the graph draws a detector-admitted OES frame into a pooled 2D GPU
+texture. YOLO26 and person segmentation hold references to that same texture.
+OCR uses the same texture when its 750 ms sampling interval allows. The other
+detection frames keep the direct OES path. A retained 2D input can skip the
+full-frame draw. Each branch prepares tensors at its own model size and keeps
+the original camera timestamp.
+
+Frame retention, segmentation and OCR use separate GL contexts. The preview
+can release the camera buffer while analysis continues. OCR and segmentation
+each allow one active frame and skip incoming frames while busy. The Android
+sample runs OCR inference on the GPU. The recognition crop leaves room around
+the detected text, preserves its aspect ratio up to the model's 320-pixel
+width, and pads the remaining width on the right. The status overlay shows
+recognized text, object count and foreground coverage.
+Segmentation calculates coverage from a 16×16 GPU mask sample.
+
+Use `--ez shared_vision false` on the same APK for a detection-only run.
+Perfetto marks each retained full-frame draw as `DG analysis frame copy` and
+each branch result with its camera timestamp. The draw count excludes model
+input resizes and the preview render into the display Surface.
 
 ## YOLO26 inference with LiteRT
 

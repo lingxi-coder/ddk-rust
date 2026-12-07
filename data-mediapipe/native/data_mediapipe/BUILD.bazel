@@ -45,7 +45,10 @@ cc_library(
     srcs = ["session.cc"],
     hdrs = ["session.h"],
     alwayslink = 1,
-    visibility = ["//data_mediapipe/speech:__pkg__"],
+    visibility = [
+        "//data_mediapipe/speech:__pkg__",
+        "//data_ocr:__pkg__",
+    ],
     deps = [
         ":cancellation",
         ":packets",

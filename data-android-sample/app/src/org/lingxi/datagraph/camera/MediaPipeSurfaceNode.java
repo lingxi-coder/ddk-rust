@@ -30,6 +30,7 @@ import com.google.mediapipe.calculator.proto.InferenceCalculatorProto.InferenceC
 import com.google.mediapipe.calculator.proto.StreamingTilesToTensorBatchCalculatorProto.StreamingTilesToTensorBatchCalculatorOptions;
 import com.google.mediapipe.components.ExternalTextureConverter;
 import com.google.mediapipe.components.FrameProcessor;
+import com.google.mediapipe.formats.proto.DetectionProto.Detection;
 import com.google.mediapipe.framework.AndroidAssetUtil;
 import com.google.mediapipe.framework.Graph;
 import com.google.mediapipe.framework.Packet;
@@ -64,6 +65,8 @@ final class MediaPipeSurfaceNode {
   private static final String INPUT = "input_video";
   private static final String OUTPUT = "output_video";
   private static final String RESULTS = "vision_results";
+  private static final String OCR_RESULTS = "ocr_results";
+  private static final String SEGMENTATION_RESULTS = "segmentation_results";
   private static final String GRAPH = "tiled_detection_surface.binarypb";
   private static final String SURFACE = "preview_surface";
   private static final String FIRST_PREVIEW = "first_preview";
@@ -87,6 +90,7 @@ final class MediaPipeSurfaceNode {
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
   private final Consumer<Size> onPreviewFrameSize;
   private final Runnable onFirstFrame;
+  private final Consumer<String> onVisionStatus;
   private final Consumer<Throwable> onError;
   private final Consumer<MediaPipeSurfaceNode> onCloseTimedOut;
   private final Consumer<MediaPipeSurfaceNode> onClosed;
@@ -117,6 +121,10 @@ final class MediaPipeSurfaceNode {
   private long frameStatsStartedNs;
   private int previewFrames;
   private int detectionFrames;
+  private boolean sharedVisionEnabled;
+  private int latestDetections;
+  private String ocrStatus = "OCR …";
+  private String segmentationStatus = "Foreground …";
 
   MediaPipeSurfaceNode(
       ComponentActivity owner,
@@ -124,6 +132,7 @@ final class MediaPipeSurfaceNode {
       int targetRotation,
       Consumer<Size> onPreviewFrameSize,
       Runnable onFirstFrame,
+      Consumer<String> onVisionStatus,
       Consumer<Throwable> onError,
       Consumer<MediaPipeSurfaceNode> onCloseTimedOut,
       Consumer<MediaPipeSurfaceNode> onClosed) {
@@ -132,6 +141,7 @@ final class MediaPipeSurfaceNode {
     this.targetRotation = targetRotation;
     this.onPreviewFrameSize = onPreviewFrameSize;
     this.onFirstFrame = onFirstFrame;
+    this.onVisionStatus = onVisionStatus;
     this.onError = onError;
     this.onCloseTimedOut = onCloseTimedOut;
     this.onClosed = onClosed;
@@ -210,21 +220,36 @@ final class MediaPipeSurfaceNode {
         ? processor.getGraph().createSurfaceOutput(SURFACE)
         : processor.getVideoSurfaceOutput();
     previewOutput.setFlipY(true);
-    if (frameStatsEnabled) {
+    if (frameStatsEnabled || sharedVisionEnabled) {
       processor.addPacketCallback(RESULTS, packet -> {
-        if (Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
-          Trace.beginSection("DG vision result " + packet.getTimestamp());
-          Trace.endSection();
+        if (frameStatsEnabled) {
+          traceResult("DG vision result ", packet);
+          recordFrame(false);
         }
-        recordFrame(false);
-      });
-      if (directPreview) {
-        processor.addPacketCallback(OUTPUT, packet -> {
-          if (PacketGetter.getBool(packet)) {
-            recordFrame(true);
+        if (sharedVisionEnabled) {
+          List<Detection> detections = PacketGetter.getProtoVector(packet, Detection.parser());
+          synchronized (this) {
+            latestDetections = detections.size();
           }
-        });
-      }
+          if (frameStatsEnabled) {
+            long tracked = detections.stream().filter(detection -> !detection.getTrackId().isEmpty())
+                .count();
+            Log.i(TAG, "Shared detections ts=" + packet.getTimestamp()
+                + " count=" + detections.size() + " tracked=" + tracked);
+          }
+        }
+      });
+    }
+    if (frameStatsEnabled && directPreview) {
+      processor.addPacketCallback(OUTPUT, packet -> {
+        if (PacketGetter.getBool(packet)) {
+          recordFrame(true);
+        }
+      });
+    }
+    if (sharedVisionEnabled) {
+      processor.addPacketCallback(OCR_RESULTS, this::onOcrResult);
+      processor.addPacketCallback(SEGMENTATION_RESULTS, this::onSegmentationResult);
     }
     processor.addPacketCallback(directPreview ? FIRST_PREVIEW : OUTPUT, packet -> {
       if (!directPreview && frameStatsEnabled) {
@@ -325,10 +350,10 @@ final class MediaPipeSurfaceNode {
       int requestedGpuFrames = owner.getIntent().getIntExtra("gpu_max_in_flight", defaultGpuFrames);
       int gpuFramesInFlight = hasGpu
           && requestedGpuFrames >= 2 && requestedGpuFrames <= 3 ? requestedGpuFrames : 1;
+      boolean preferHighPriority = hasGpu && useDirectCamera
+          && owner.getIntent().getBooleanExtra("gpu_preview_priority", true);
       if (directPreview) {
         int detectorFramesInFlight = backend != null && backend.hasNpu() ? 2 : gpuFramesInFlight;
-        boolean preferHighPriority = hasGpu && useDirectCamera
-            && owner.getIntent().getBooleanExtra("gpu_preview_priority", true);
         configureDirectPreview(graph, detectorFramesInFlight, useDirectCamera, preferHighPriority);
       }
 
@@ -372,6 +397,17 @@ final class MediaPipeSurfaceNode {
             config, registry, gpuFramesInFlight, stagePreparedFrames, poolGpuBuffers,
             useSharedReadback, usePerformanceCores, testFenceTimeoutAfter > 0);
       }
+      boolean hasSharedVisionAssets = assets.containsAll(Arrays.asList(
+          "ppocr_det_nhwc.tflite", "ppocr_rec_nhwc.tflite", "ppocrv5_dict.txt",
+          "selfie_segmentation_landscape.tflite"));
+      sharedVisionEnabled = owner.getIntent().getBooleanExtra("shared_vision", hasSharedVisionAssets);
+      if (sharedVisionEnabled) {
+        if (!hasSharedVisionAssets) {
+          throw new IllegalStateException("The APK is missing OCR or segmentation assets");
+        }
+        // Expand and tune the YOLO pipeline before adding the independent models.
+        config = configureSharedVision(config, preferHighPriority);
+      }
       FrameProcessor frameProcessor = new FrameProcessor(config);
       if (usePerformanceCores || testFenceTimeoutAfter > 0) {
         Map<String, Packet> sidePackets = new HashMap<>();
@@ -394,6 +430,82 @@ final class MediaPipeSurfaceNode {
     } catch (IOException error) {
       throw new IllegalStateException("Couldn't load the camera graph", error);
     }
+  }
+
+  private CalculatorGraphConfig configureSharedVision(
+      CalculatorGraphConfig config, boolean preferHighPriority) {
+    CalculatorGraphConfig.Builder graph = config.toBuilder();
+    for (int i = 0; i < graph.getNodeCount(); i++) {
+      CalculatorGraphConfig.Node node = graph.getNode(i);
+      int frame = node.getOutputStreamList().indexOf("detect_frame");
+      if ("FlowLimiterCalculator".equals(node.getCalculator()) && frame >= 0) {
+        // On a frame shared with OCR and segmentation, the detector also uses
+        // the retained buffer. Other detection frames keep the direct path.
+        graph.setNode(i, node.toBuilder().setOutputStream(frame, "analysis_admitted_camera_frame"));
+        graph.addNode(CalculatorGraphConfig.Node.newBuilder()
+            .setCalculator("SharedAnalysisFrameCalculator")
+            .addInputStream("analysis_admitted_camera_frame")
+            .addOutputStream("DETECTION:detect_frame")
+            .addOutputStream("AUXILIARY:shared_vision_frame")
+            .setOptions(CalculatorOptions.newBuilder().setExtension(GlContextOptions.ext,
+                GlContextOptions.newBuilder().setGlContextName("data_graph_shared_input")
+                    .setPreferHighPriority(preferHighPriority).build())));
+        graph.addNode(CalculatorGraphConfig.Node.newBuilder()
+            .setCalculator("SampleCameraOcrSegmentation")
+            .addInputStream("IMAGE_GPU:shared_vision_frame")
+            .addOutputStream("TEXT:" + OCR_RESULTS)
+            .addOutputStream("SEGMENTATION:" + SEGMENTATION_RESULTS));
+        graph.addOutputStream(OCR_RESULTS).addOutputStream(SEGMENTATION_RESULTS);
+        Log.i(TAG, "Shared analysis frame enabled for detection, OCR and segmentation");
+        return graph.build();
+      }
+    }
+    throw new IllegalStateException("The detection input limiter is missing from the camera graph");
+  }
+
+  private static void traceResult(String name, Packet packet) {
+    if (Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
+      Trace.beginSection(name + packet.getTimestamp());
+      Trace.endSection();
+    }
+  }
+
+  private void onOcrResult(Packet packet) {
+    traceResult("DG ocr result ", packet);
+    List<Detection> regions = PacketGetter.getProtoVector(packet, Detection.parser());
+    synchronized (this) {
+      String first = regions.isEmpty() ? "" : regions.get(0).getLabel(0);
+      int end = first.offsetByCodePoints(0, Math.min(64, first.codePointCount(0, first.length())));
+      ocrStatus = first.isEmpty() ? "OCR no text" : "OCR " + first.substring(0, end);
+      publishVisionStatus();
+    }
+    if (frameStatsEnabled) {
+      Log.i(TAG, "Shared OCR ts=" + packet.getTimestamp() + " regions=" + regions.size());
+    }
+  }
+
+  private void onSegmentationResult(Packet packet) {
+    traceResult("DG segmentation result ", packet);
+    float[] scores = PacketGetter.getFloat32Vector(packet);
+    synchronized (this) {
+      segmentationStatus = "Foreground " + Math.round(scores[0] * 100) + "%";
+      publishVisionStatus();
+    }
+    if (frameStatsEnabled) {
+      Log.i(TAG, "Shared mask ts=" + packet.getTimestamp()
+          + " foreground=" + scores[0] + " peak=" + scores[1]);
+    }
+  }
+
+  // Both result callbacks can run on graph threads. Capture one status snapshot
+  // under the same lock before handing it to the activity's UI executor.
+  private void publishVisionStatus() {
+    String status = "Objects " + latestDetections + " · " + segmentationStatus + "\n" + ocrStatus;
+    mainExecutor.execute(() -> {
+      if (!stopped && receivedFrame.get()) {
+        onVisionStatus.accept(status);
+      }
+    });
   }
 
   private CalculatorGraphConfig configureGpuPipeline(
