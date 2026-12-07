@@ -1,0 +1,329 @@
+/*
+ * The tray panel (spec 3.3 §5.5, §9), 420×700 in the desktop shell. Its own classes over the
+ * shared tokens and buttons; decisions sit on their own background (§7.1).
+ */
+/* The panel fills its window and never scrolls as a page: the header and the footer with
+   Open home and Stop all stay put; decisions and what comes next scroll between them. */
+.tray {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--card);
+  color: var(--text);
+}
+
+/* It holds what is positioned inside it, such as a hidden label, so nothing reaches past the
+   window. */
+.tray-body {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: none;
+}
+
+.tray-head {
+  flex: none;
+  padding: 22px 20px 0;
+}
+
+.tray-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tray-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-2xl);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.tray-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.tray-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--pill-decided-bg);
+  color: var(--pill-decided);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.tray-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tray-state-stopped {
+  background: var(--pill-neutral-bg);
+  color: var(--pill-neutral);
+}
+
+.tray-limits {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  color: var(--text-2);
+  font-size: var(--fs-md);
+}
+
+.tray-bar {
+  height: 4px;
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+}
+
+.tray-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--brand);
+}
+
+.tray-banner {
+  flex: none;
+  margin: 14px 20px 0;
+  padding: 9px 12px;
+  border: 1px solid var(--decision-border);
+  border-radius: 8px;
+  background: var(--decision);
+  color: var(--text);
+  font-size: var(--fs-md);
+}
+
+.tray-decisions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 20px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tray-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+/* White digits on #C2410C in both themes: AA contrast (§7.1, §9). */
+.tray-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: #c2410c;
+  color: #ffffff;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.tray-empty {
+  color: var(--label);
+  font-size: var(--fs-md);
+}
+
+.tray-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--decision-border);
+  border-radius: var(--radius-lg);
+  background: var(--decision);
+}
+
+.tray-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.tray-card-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.tray-card-heading {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.tray-card-heading a {
+  text-decoration: none;
+}
+
+.tray-card-heading a:hover {
+  text-decoration: underline;
+}
+
+.tray-card-meta {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: var(--fs-md);
+}
+
+.tray-card-open {
+  color: var(--accent);
+}
+
+.tray-card-chevron {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 4px;
+  border-radius: var(--radius-sm);
+  color: var(--label);
+}
+
+.tray-card-chevron svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tray-call {
+  display: block;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--code-bg);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tray-card-summary {
+  color: var(--text-2);
+  font-size: var(--fs-md);
+  line-height: 1.4;
+}
+
+.tray-card-details,
+.tray-card-note {
+  color: var(--label);
+  font-size: var(--fs-sm);
+}
+
+.tray-decided .tray-card-meta {
+  margin-top: 0;
+}
+
+.tray-card-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.tray-card .button-secondary {
+  border-color: var(--decision-border);
+  background: var(--decision-button);
+}
+
+.tray-problem {
+  color: var(--failed);
+  font-size: var(--fs-sm);
+}
+
+.tray-now {
+  padding: 18px 20px;
+}
+
+.tray-subheading {
+  color: var(--label);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.tray-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--fs-md);
+}
+
+.tray-plan li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tray-plan time {
+  color: var(--text-2);
+}
+
+.tray-working {
+  color: var(--working);
+}
+
+.tray-ask {
+  margin-top: 18px;
+}
+
+.tray-ask-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.tray-ask-input::placeholder {
+  color: var(--label);
+}
+
+.tray-ask-note {
+  margin-top: 8px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.tray-foot {
+  display: grid;
+  flex: none;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 14px 20px 18px;
+  border-top: 1px solid var(--border);
+}
+
+.tray-open-home {
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.tray-stop {
+  min-height: 44px;
+}

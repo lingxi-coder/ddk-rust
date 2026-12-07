@@ -1,0 +1,147 @@
+/* The shell's bundled pages in the §9 tokens of spec 3.3: light and dark from one set. */
+@import "@fontsource-variable/jetbrains-mono";
+
+:root {
+  --bg: #fafaf9;
+  --card: #ffffff;
+  --raised: #f4f4f1;
+  --border: #e7e6e2;
+  --text: #18181b;
+  --text-2: #4b4b53;
+  --label: #6b6b74;
+  --brand: #f74c00;
+  --accent: #c2410c;
+  --mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e0f11;
+    --card: #16171a;
+    --raised: #1e1f23;
+    --border: #26272c;
+    --text: #ededef;
+    --text-2: #b5b5bd;
+    --label: #8e8e97;
+    --brand: #ff6a1f;
+    --accent: #ff8a4c;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.5;
+}
+
+.away {
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 18vh 1.5rem 2rem;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0 0 2rem;
+  font-weight: 700;
+  font-size: 1.25rem;
+}
+
+.dot {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+.lead {
+  margin: 0 0 1.25rem;
+  color: var(--text-2);
+}
+
+.command {
+  margin: 0 0 1.25rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--raised);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+}
+
+.note {
+  margin: 0;
+  color: var(--label);
+  font-size: 0.9rem;
+}
+
+.probe {
+  padding: 1rem;
+}
+
+.probe h1 {
+  font-size: 1.25rem;
+}
+
+.probe h2 {
+  margin: 1rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+.term {
+  height: 12rem;
+  border: 1px solid var(--border);
+}
+
+.diff {
+  height: 20rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre;
+  user-select: text;
+}
+
+.diff .add {
+  background: color-mix(in srgb, #16a34a 18%, transparent);
+}
+
+.diff .del {
+  background: color-mix(in srgb, #dc2626 18%, transparent);
+}
+
+.mix {
+  width: 1px;
+  height: 1px;
+  background: color-mix(in srgb, rgb(255, 0, 0) 50%, rgb(0, 0, 255));
+}
+
+.dvh {
+  width: 1px;
+  height: 50dvh;
+  position: absolute;
+  visibility: hidden;
+}
+
+.report {
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+}

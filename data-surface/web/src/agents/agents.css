@@ -1,0 +1,470 @@
+/*
+ * Agents a person adds (spec 3.3 §5.7): the New agent screen, an agent's settings, the
+ * definition on a decision card and the roster's foot. Colours come from the §9 tokens only,
+ * so every screen exists in light and dark.
+ */
+@import "../styles/tokens.css";
+
+.agents-screen,
+.agent-settings-screen {
+  display: grid;
+  gap: 18px;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+}
+
+.agents-title {
+  margin: 0;
+  font-size: var(--fs-3xl);
+  font-weight: 650;
+  letter-spacing: var(--tracking-display);
+}
+
+.agent-tabs {
+  justify-self: start;
+}
+
+.agent-tabs .tab {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.agent-tabs .tab[aria-selected="true"] {
+  background: var(--tab-active);
+  box-shadow: var(--tab-shadow);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.agent-describe {
+  display: grid;
+  gap: 10px;
+  max-width: 720px;
+}
+
+.agent-set-up {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+@media (max-width: 860px) {
+  .agent-set-up {
+    grid-template-columns: 1fr;
+  }
+}
+
+.agent-side {
+  display: grid;
+  gap: 14px;
+  position: sticky;
+  top: 16px;
+}
+
+.agent-form {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.agent-field {
+  display: grid;
+  gap: 6px;
+}
+
+.agent-label {
+  color: var(--text-2);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.agent-subhead {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.agent-hint {
+  margin: 0;
+  color: var(--label);
+  font-size: var(--fs-sm);
+}
+
+.agent-input {
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+}
+
+.agent-input:focus-visible,
+.agent-colour:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.agent-input-short {
+  max-width: 160px;
+}
+
+.agent-textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.agent-segmented {
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  justify-self: start;
+  width: 100%;
+  max-width: 560px;
+}
+
+.agent-segmented .segment {
+  cursor: pointer;
+}
+
+.agent-segmented .segment:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.agent-colours {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.agent-colour {
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--card);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--border);
+  cursor: pointer;
+}
+
+.agent-colour[aria-checked="true"] {
+  box-shadow: 0 0 0 2px var(--text);
+}
+
+.agent-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.agent-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+
+.agent-can-do {
+  display: grid;
+  gap: 10px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+}
+
+.agent-can-do-heading {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 650;
+}
+
+.agent-abilities {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text);
+}
+
+.agent-risk {
+  margin: 0;
+}
+
+/* "On this home it can also:" — what the host grants every agent it runs (spec 3.3 §5.7). */
+.agent-granted {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.agent-granted-heading {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.agent-granted ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  list-style: disc;
+  font-size: var(--fs-md);
+  color: var(--text);
+}
+
+.agent-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agent-danger {
+  justify-content: flex-end;
+}
+
+.agent-section {
+  display: grid;
+  gap: 10px;
+}
+
+.agent-copy-rule {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agent-routine {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agent-was-now {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.agent-was-now-row {
+  display: grid;
+  gap: 2px;
+}
+
+.agent-was-now dt {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.agent-was-now dd {
+  margin: 0;
+}
+
+.agent-remove {
+  display: grid;
+  gap: 10px;
+  border-color: var(--decision-border);
+  background: var(--decision);
+}
+
+.agent-settings-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.agent-settings-head p {
+  margin: 4px 0 0;
+}
+
+.agents-back {
+  justify-self: start;
+  margin: 20px 24px 0;
+  color: var(--text-2);
+}
+
+/* The definition on a decision card, in place of the call. */
+.agent-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--decision-border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+
+.agent-card-who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.agent-card-lines {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 0;
+}
+
+.agent-card-line {
+  display: contents;
+}
+
+.agent-card-line dt {
+  color: var(--text-2);
+}
+
+.agent-card-line dd {
+  margin: 0;
+}
+
+.agent-card-instructions {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.agent-card-instructions blockquote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.agent-change-first {
+  justify-self: start;
+}
+
+/* The roster's foot. */
+.roster-foot {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.roster-new-mark {
+  --agent: var(--label);
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-2);
+}
+
+/* Over the row's right edge, so a hidden link takes no room in the list; the row's text makes
+   way for it while it shows. */
+li:has(> .roster-settings) {
+  position: relative;
+}
+
+.roster .roster-settings {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  transform: translateY(-50%);
+  visibility: hidden;
+}
+
+li:is(:hover, :focus-within) > .roster-settings {
+  visibility: visible;
+}
+
+li:is(:hover, :focus-within):has(> .roster-settings) > .roster-row {
+  padding-right: 68px;
+}
+
+li:has(> .roster-settings) .roster-text {
+  min-width: 0;
+}
+
+li:has(> .roster-settings) .roster-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* "What your agents can do" in Memory & rules: one agent a row, Settings at its end. */
+.agents-can-do-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.agents-can-do-name {
+  font-weight: 650;
+}
+
+.agents-can-do-settings {
+  margin-left: auto;
+}
+
+
+/* "Removed agents" at the roster's foot (spec 3.3 §5.7): read only, quieter than the roster. */
+.roster-removed {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.roster-removed-toggle {
+  justify-self: start;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.roster-removed-list,
+.roster-removed-threads {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.roster-removed-agent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  opacity: 0.75;
+}
+
+.roster-removed-threads {
+  padding-left: 40px;
+}
+
+.roster-removed-threads .link {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.roster-removed-threads [aria-current="true"] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* An area's name over its agents, when the kernel has more than one. */
+.roster-area {
+  margin: 10px 0 2px;
+  color: var(--label);
+  font-size: var(--fs-xs);
+}
+
+/* A removed agent's thread is read only: a line where the message box was. */
+.read-only-note {
+  margin: 0;
+  padding: 14px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+}

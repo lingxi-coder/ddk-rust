@@ -1,0 +1,319 @@
+[package]
+name = "data-surface"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95.0"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Agent surfaces for ADK-Rust: one engine that turns a kernel's sessions, decisions and activity into plain words for every surface, and the surfaces that show them"
+repository = "https://github.com/zavora-ai/adk-rust"
+homepage = "https://www.zavora.ai"
+documentation = "https://docs.rs/adk-surface"
+readme = "README.md"
+# The web home's built assets ship in the crate with the notices for the third-party code and
+# fonts they bundle; its TypeScript source does not.
+include = ["src/**/*", "assets/**/*", "Cargo.toml", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]
+keywords = ["adk", "agent", "approvals", "ui", "kernel"]
+categories = ["asynchronous", "web-programming"]
+
+# Spec 3.3 §6.1: one feature per surface, none on by default. The engine (feed,
+# projection, commands and the rules of §7.2 and §7.4) is always compiled.
+[features]
+default = []
+# The web home (spec 3.3 §5.1, §6): its HTTP API under `/api/surface`, an Axum router mounted
+# with `ServerBuilder::add_api_routes`, the feed over server-sent events, and the OpenAPI
+# document the TypeScript types are generated from; and the page itself, built from
+# `web/` and embedded, mounted with `ServerBuilder::add_root_routes` (§10 S1).
+web = ["dep:axum", "dep:rust-embed", "dep:mime_guess", "dep:png"]
+# The terminal (spec 3.3 §5.2): full-screen by default, `inline` in the scrollback, and JSON
+# lines for CI, all on the engine. Light and dark from the §9 tokens, detected from the
+# terminal's background unless set.
+tui = ["dep:ratatui", "dep:crossterm", "dep:syntect", "dep:pulldown-cmark", "dep:terminal-colorsaurus", "dep:unicode-width", "tokio/signal", "tokio/io-std", "tokio/io-util"]
+# Chat channels (spec 3.3 §5.3, §6.1): the Telegram adapter over the kernel's channel
+# contract, reading the Bot API by long polling. It talks to Telegram with `reqwest`, which
+# the engine already uses.
+channels = ["adk-kernel/channels"]
+# The WhatsApp, Slack, Discord and Matrix adapters (spec 3.5 §10 X12), one feature each so a
+# Telegram-only build stays lean. WhatsApp is a webhook the host mounts, its body signed with
+# HMAC-SHA256; Slack (Socket Mode) and Discord (the Gateway) are WebSockets over
+# tokio-tungstenite; Matrix is `/sync` long polling over `reqwest`.
+whatsapp = ["channels", "dep:axum", "dep:hmac"]
+slack = ["channels", "dep:tokio-tungstenite", "adk-core/rustls"]
+discord = ["channels", "dep:tokio-tungstenite", "adk-core/rustls"]
+matrix = ["channels"]
+# Microsoft Teams: a bot registered with Azure Bot Service. The Bot Framework's activity
+# webhook the host serves, each request's Bot Connector JWT checked against the connector's
+# OpenID keys (jsonwebtoken on aws-lc-rs, the workspace's crypto provider); the Bot Connector
+# REST API out over `reqwest`.
+teams = ["channels", "dep:axum", "dep:jsonwebtoken"]
+# The phone (spec 3.3 §5.4, §6.1): the web home installed on a phone, its routes, Web Push
+# from the person's own kernel (aes128gcm, the VAPID key signed here with p256), pairing QR
+# codes and "Confirm it's you" (passkeys checked by webauthn-rs, which links the system's
+# OpenSSL). Implies `web`; its wire types compile under `web`.
+mobile = ["web", "dep:web-push-native", "dep:p256", "dep:qrcode", "dep:base64ct", "dep:getrandom", "dep:webauthn-rs"]
+# Voice and video (spec 3.3 §5.6): spoken "allow once" and "deny" through the engine, with a
+# cancel window, the camera and the screen as input only while their switches are on. The
+# runtime drives the harness's realtime session (`adk-realtime`); hosts pass the provider
+# models, so no provider is compiled in here. With `web`, the voice view's socket.
+voice = ["adk-harness/voice", "dep:adk-realtime", "adk-realtime/integration", "axum?/ws"]
+# The website's views on the web home (spec 3.5 §7.1, §8.2): the web editor, onboarding, the
+# charter cards, the site view and the weekly review over `adk-website`'s desk, with their own
+# OpenAPI document and generated TypeScript. Implies `web`.
+website = ["web", "dep:adk-website"]
+# The live camera surface on the real frame pipeline (spec 3.7 §7.13, §8.2, S12):
+# `camera::PipelineCameras` runs each camera through adk-vision's `StreamPipeline` — source,
+# frame governor, privacy, detector, tracker — and reports its state, tracks, watch conditions
+# and zones; the voice screen's camera comes in through `SurfaceCameraSource`. Shown frames are
+# JPEG through `image`, already in the tree through adk-vision.
+vision-camera = ["dep:adk-vision", "adk-vision/surface-camera", "dep:image", "dep:tokio-util"]
+# Screen plans on decision cards (spec 3.7 Q8): a held `computer_use_execute` that opens a
+# previewed screen plan parks as one card for the whole plan, decided with one answer through
+# the harness's computer-use pack, as its live prompter decides it. adk-harness `computer-use`,
+# which links `adk-computer-use`.
+computer-use = ["adk-harness/computer-use"]
+# Gemini Live and the OpenAI Realtime API, for the live voice test and the `voice_home`
+# example only: a host builds its own provider models.
+voice-live = ["voice", "adk-realtime/gemini", "adk-realtime/openai"]
+# Screen actions people and agents share (spec 3.3 §2 item 7, §5.6, §6.1 `verb-ui`;
+# Experimental): snoozing something in Coming up from the home, the terminal, voice and an
+# agent, always through the governed path. It adds no dependency; its web, terminal and voice
+# parts compile with `web`, `tui` and `voice`.
+verb-ui = []
+# The workflow observer (spec 3.3 §6.1 `workflow`, §12 developer track): a graph agent's runs,
+# steps and forks from its checkpoints, card hints for its governed nodes and the fork command;
+# with `web`, its routes under `/api/surface/workflow`. adk-graph with time-travel, which
+# adk-harness's default `graph` feature already compiles; adk-harness `web` for the secret
+# redaction every shown value passes.
+workflow = ["dep:adk-graph", "adk-graph/time-travel", "adk-harness/web"]
+# Agent-drawn UI (spec 3.3 §6.1, §7.4 rule 5): the A2UI v0.9.1 model, the embedded `forms` 1.0
+# catalog, the validator that keeps approval controls and secrets out of drawings, and the
+# render tools agents draw with (`genui::DrawToolset`).
+genui = ["dep:jsonschema", "dep:regex", "dep:hmac"]
+# Apps from MCP servers in a thread (spec 3.3 §6.1 `genui-apps`, wave 4 decision 16): an MCP
+# server's `_meta.ui` app shown sandboxed on a second origin, whose tool calls a person decides
+# and which can never approve anything. Pulls in rmcp through `adk-tool/mcp-apps`.
+genui-apps = ["genui", "web", "adk-harness/mcp", "dep:adk-tool", "adk-tool/mcp-apps"]
+
+[dependencies]
+# Use the published dependencies from the ADK-Rust release this source came from.
+adk-core = "=3.0.0"
+# Evidence images a decision holds, read where their locator says (spec 3.7 §8.2); already in
+# the tree through adk-runner.
+adk-artifact = "=3.0.0"
+adk-session = "=3.0.0"
+adk-runner = { version = "=3.0.0", default-features = false }
+# The control-plane client, the process table, freezing and the `/proc` ledger.
+adk-kernel = "=3.0.0"
+# Modes, `Harness::set_mode` and standing rules for "Always allow"; `kernel` for the
+# assessment of agents a person adds (spec 3.3 §5.7).
+adk-harness = { version = "=3.0.0", features = ["kernel"] }
+# The realtime session a voice conversation runs on (`voice`).
+adk-realtime = { version = "=3.0.0", optional = true }
+# The frame pipeline the live camera surface runs cameras through (`vision-camera`).
+adk-vision = { version = "=3.0.0", optional = true }
+# Shown camera frames as JPEG (`vision-camera`).
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }
+# A camera's stream stopped on its own, apart from the host's run (`vision-camera`).
+tokio-util = { version = "0.7", optional = true, default-features = false }
+# The website's desk: its views and the decisions people make on them (`website`).
+adk-website = { version = "=3.0.0", optional = true }
+# Graph agents' checkpoints, records and forks (`workflow`).
+adk-graph = { version = "=3.0.0", optional = true }
+# The AG-UI extension point agent-drawn surfaces plug into (`genui`, spec 3.3 §10 S2); already
+# in the tree through adk-kernel.
+adk-server = "=3.0.0"
+# MCP Apps: each tool's `_meta.ui` and its `ui://` resources (`genui-apps`).
+adk-tool = { version = "=3.0.0", optional = true }
+async-trait = "0.1"
+axum = { version = "0.8", optional = true }
+# Camera and screen frames go to the realtime provider base64-encoded (`voice`).
+base64 = "0.22"
+chrono = { version = "0.4.44", features = ["serde"] }
+crossterm = { version = "0.29", optional = true, features = ["event-stream"] }
+futures = "0.3"
+# Drawn surfaces checked against the embedded A2UI catalog (`genui`).
+jsonschema = { version = "0.47", default-features = false, optional = true }
+# The approvals inbox in full over the kernel's Unix socket (`ControlSource`).
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+mime_guess = { version = "2.0.5", optional = true }
+# "Tighten the crop" and "Add a redaction" on an evidence image (spec 3.7 §8.2, `web`).
+png = { version = "0.18", optional = true }
+# The approvals inbox in full over the kernel's HTTP control plane (`ControlSource`).
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "multipart", "query", "form"] }
+# A drawn field's `regex` check, evaluated again when the form is sent (`genui`).
+regex = { version = "1.10", optional = true }
+# Agent messages as Markdown, code blocks highlighted (spec 3.3 §6.1 `tui`).
+pulldown-cmark = { version = "0.13.6", optional = true, default-features = false }
+ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm"] }
+# The web home's built assets, embedded in the binary (spec 3.3 §6.1 `web`).
+rust-embed = { version = "8.9.0", optional = true }
+# JSON Schema for every projection and command type, so surfaces and third parties share
+# one contract (spec 3.3 §6).
+schemars = { version = "1.0", features = ["chrono04"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+syntect = { version = "5.3", optional = true, default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing"] }
+# The terminal's background, for the light or dark theme (`--theme auto`).
+terminal-colorsaurus = { version = "1.0", optional = true }
+thiserror = "2.0"
+tokio = { version = "1.53.3", default-features = false, features = ["sync", "time", "rt", "macros", "net"] }
+tracing = "0.1"
+unicode-width = { version = "0.2", optional = true }
+uuid = { version = "1.23", features = ["v4", "serde"] }
+# The phone (`mobile`): Web Push encryption without its VAPID signer, which pulls jwt-simple;
+# the VAPID token is signed here with p256.
+web-push-native = { version = "=0.5.0", optional = true, default-features = false }
+p256 = { version = "0.13.2", optional = true, default-features = false, features = ["ecdsa", "ecdh", "std"] }
+qrcode = { version = "=0.14.1", optional = true, default-features = false, features = ["svg"] }
+base64ct = { version = "1.8", optional = true, features = ["alloc"] }
+# Every evidence image a surface shows is checked against its digest (spec 3.7 §8.2).
+sha2 = "0.10"
+getrandom = { version = "0.3", optional = true }
+# The WhatsApp webhook's `X-Hub-Signature-256` (`whatsapp`).
+hmac = { version = "0.12", optional = true }
+# The Bot Connector's token on every Teams activity (`teams`).
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"], optional = true }
+# Slack's Socket Mode and Discord's Gateway (`slack`, `discord`).
+tokio-tungstenite = { version = "0.29", optional = true, features = ["rustls-tls-native-roots", "connect"] }
+# "Confirm it's you" (`mobile`): passkey registration and assertions. Its core links OpenSSL.
+webauthn-rs = { version = "=0.5.5", optional = true, default-features = false }
+
+[dev-dependencies]
+adk-devtools = "=3.0.0"
+# The kernel's chat channel contract suite, run against the Telegram adapter, and its
+# PostgreSQL process store for the governed form's shared-store leg.
+adk-kernel = { version = "=3.0.0", features = ["channels", "conformance", "postgres"] }
+# The kernel-hosted harness of the scenario tests; `vision` for the approve-with-image example.
+adk-harness = { version = "=3.0.0", features = ["kernel", "vision"] }
+# The desktop double whose screen plans the plan-card tests park (`computer-use`).
+adk-computer-use = "=3.0.0"
+# The vision pack's runtime, egress gate and redactors of `vision_home` (spec 3.7 §8.2); the
+# conveyor clip over the in-process RTSP server of `live_camera_home` and the camera tests; a
+# camera on this machine, or ffmpeg's test pattern, switched off and on (`device`).
+adk-vision = { version = "=3.0.0", features = ["rtsp", "stream-fixtures", "device"] }
+# Loads the labelled examples the annotated viewer saves, as `cargo adk eval` does.
+adk-eval = "=3.0.0"
+adk-model = { version = "=3.0.0", default-features = false, features = ["anthropic", "openai", "gemini"] }
+# The provider-free realtime model the voice tests and `scripted_voice_home` script.
+adk-realtime = { version = "=3.0.0", features = ["scripted"] }
+adk-server = { version = "=3.0.0", features = ["approvals"] }
+adk-session = { version = "=3.0.0", features = ["sqlite", "postgres"] }
+# The website's scripted site: its pipeline, wallet and wire types (feature `website`).
+adk-site = "=3.0.0"
+adk-payments = "=3.0.0"
+awp-types = "=3.0.0"
+# The invoice-run workflow of `scripted_workflow` and the workflow tests: a governed HTTP
+# node, its draft agent and the SQLite checkpointer (feature `workflow`).
+adk-action = "=3.0.0"
+adk-agent = "=3.0.0"
+adk-graph = { version = "=3.0.0", features = ["time-travel", "action-http", "sqlite", "postgres"] }
+# The fake Telegram Bot API the chat adapter's tests run against.
+axum = "0.8"
+# The Teams tests' signing key, its JWKS and signed Bot Connector tokens.
+aws-lc-rs = "1.18"
+base64 = "0.22"
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
+dotenvy = "0.15"
+proptest = "1.5"
+tempfile = "3"
+# `test-util`: the inbox's timeout tests run on paused time.
+tokio = { version = "1.53.3", default-features = false, features = ["full", "test-util"] }
+tower = { version = "0.5", features = ["util"] }
+# Parses what the terminal surface writes, as a terminal would (spec 3.3 WP-E).
+vt100 = "0.16"
+# The Teams tests' Bot Connector, Microsoft Entra token endpoint and OpenID metadata.
+wiremock = "0.6"
+# The in-process MCP server whose app the hostile-app tests show (`genui-apps`).
+rmcp = { version = "3.9", features = ["client", "server", "elicitation"] }
+# The voice view's socket, opened as a browser would (spec 3.3 §5.6).
+tokio-tungstenite = "0.29"
+# What the live voice test's provider says, with `RUST_LOG`.
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# The phone's passkey tests rebuild a ceremony around a recorded browser's challenge.
+# Not on Windows: webauthn-rs links OpenSSL, which a Windows workspace build has no other use for.
+[target.'cfg(not(windows))'.dev-dependencies]
+webauthn-rs = { version = "=0.5.5", default-features = false, features = ["danger-allow-state-serialisation"] }
+
+# The web home over a scripted kernel, which the end-to-end test in `web/e2e` opens.
+[[example]]
+name = "scripted_home"
+required-features = ["web"]
+
+# Approve with the image (spec 3.7 §8.2): a harness with the vision pack holds a call that
+# would send an identity card to Claude, and the web home shows the exact image that would leave.
+[[example]]
+name = "vision_home"
+required-features = ["web"]
+
+# The annotated viewer (spec 3.7 §8.2, X12): a harness with the vision pack reads a page and
+# detects on a photo; the viewer shows each answer and saves a corrected region as an eval case.
+[[example]]
+name = "vision_viewer"
+required-features = ["web"]
+
+# The live camera surface (spec 3.7 §8.2, S12): four scripted cameras as the boards draw them,
+# the Inspector's held line stop with its frame, switch-off, zones and cards on the real routes.
+[[example]]
+name = "scripted_camera_home"
+required-features = ["web"]
+
+# The live camera surface on the real frame pipeline (spec 3.7 §8.2, S12): the conveyor clip
+# over RTSP, two cameras through `StreamPipeline`, a zone, a watch and the governor, which
+# `web/e2e/camera.spec.ts` opens.
+[[example]]
+name = "live_camera_home"
+path = "examples/live_camera_home/main.rs"
+required-features = ["web", "vision-camera"]
+
+# The tray panel over a scripted kernel with two agents (spec 3.3 §5.5).
+[[example]]
+name = "scripted_tray"
+required-features = ["web"]
+
+# The phone and the home over a scripted kernel, which the phone's end-to-end test opens.
+[[example]]
+name = "scripted_phone"
+required-features = ["mobile"]
+
+# The voice view over a scripted realtime model, which `web/e2e/voice.spec.ts` opens.
+[[example]]
+name = "scripted_voice_home"
+required-features = ["web", "voice"]
+
+# The website's views over a bakery's site, fresh or a week after launch, which the website
+# end-to-end tests in `web/e2e` open (spec 3.5 §8.2).
+[[example]]
+name = "scripted_website"
+path = "examples/scripted_website/main.rs"
+required-features = ["website"]
+
+# The voice view on Gemini Live or the OpenAI Realtime API, with keys from the repo's `.env`.
+[[example]]
+name = "voice_home"
+required-features = ["web", "voice-live"]
+
+# The web home over a scripted kernel with something in Coming up to snooze and an agent that
+# asks to, which `web/e2e/verbs.spec.ts` opens (spec 3.3 §12 "One verb, three origins").
+[[example]]
+name = "scripted_verbs"
+required-features = ["web", "verb-ui"]
+# The invoice-run workflow on the web home's Runs tab (spec 3.3 §12 developer track), which
+# `web/e2e/workflow.spec.ts` opens; `--live` drafts on whichever provider key is set.
+[[example]]
+name = "scripted_workflow"
+required-features = ["web", "workflow"]
+# Agent-drawn UI over a scripted kernel: Finance draws the invoice form, which
+# `web/e2e/genui.spec.ts` sends and allows once (spec 3.3 §6.1 `genui`, §12).
+[[example]]
+name = "scripted_genui"
+required-features = ["web", "genui"]
+
+[[example]]
+name = "scripted_genui_scenes"
+required-features = ["web", "genui"]
+
+[package.metadata.docs.rs]
+all-features = true
