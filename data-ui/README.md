@@ -35,6 +35,19 @@ All eleven sample drawings, light and dark, as the web home draws them: [docs/GA
 > adk-ui 2.x, with its own render tools and protocol adapters, stays on crates.io and npm for
 > ADK-Rust 2. Moving over: [docs/MIGRATING_TO_3.md](docs/MIGRATING_TO_3.md).
 
+## Chat sample
+
+From the DDK repository root, run the example with Rust 1.95. It uses the `data-surface` web home,
+the `data-ui` insight catalog, and an in-process model with sample data.
+
+```sh
+cargo +1.95.0 run --locked --manifest-path data-ui/Cargo.toml --example chat_sample
+```
+
+Open [the local chat](http://127.0.0.1:8808/ui/) and send **Show the weekly report**. Enter a report
+name and click **Save report**. On the approval card, choose **Allow once**. The chat confirms the
+saved name, and the example appends a record to the temporary `reports.jsonl` path printed at startup.
+
 ## Use it
 
 For a Cargo package next to both crates in this repository:
