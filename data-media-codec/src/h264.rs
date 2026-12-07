@@ -1,24 +1,58 @@
+//! Converts H.264 encoder output into self-contained Annex B access units at each IDR.
+
+use h264_reader::nal::{Nal, RefNal, sps::SeqParameterSet};
+
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
+/// Codec configuration for one H.264 encoding stream.
 #[derive(Default)]
-pub(crate) struct Avc {
+pub struct AnnexB {
     sps: Vec<u8>,
     pps: Vec<u8>,
 }
 
-pub(crate) struct AccessUnit {
+pub struct AccessUnit {
+    /// One access unit with four-byte Annex B start codes.
     pub bytes: Vec<u8>,
+    /// Whether this access unit contains an IDR picture.
     pub idr: bool,
 }
 
-impl Avc {
-    pub(crate) fn config(&mut self, data: &[u8]) {
+impl AnnexB {
+    /// Parameter sets with Annex B start codes for a platform decoder's configuration.
+    pub fn decoder_config(&self) -> Option<[Vec<u8>; 2]> {
+        if self.sps.is_empty() || self.pps.is_empty() {
+            return None;
+        }
+        Some([&self.sps, &self.pps].map(|parameter_set| {
+            let mut data = Vec::with_capacity(START_CODE.len() + parameter_set.len());
+            append(&mut data, parameter_set);
+            data
+        }))
+    }
+
+    /// Cropped picture dimensions from the most recent H.264 sequence parameter set.
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        if self.sps.is_empty() {
+            return None;
+        }
+        SeqParameterSet::from_bits(RefNal::new(&self.sps, &[], true).rbsp_bits())
+            .ok()?
+            .pixel_dimensions()
+            .ok()
+    }
+
+    /// Cache the parameter sets from encoder configuration or an in-band update.
+    /// Accepts Annex B and four-byte length-prefixed encoder buffers.
+    pub fn update_parameter_sets(&mut self, data: &[u8]) {
         if let Some(nals) = nals(data) {
             self.remember_parameters(&nals);
         }
     }
 
-    pub(crate) fn frame(&mut self, data: &[u8], require_idr: bool) -> Option<AccessUnit> {
+    /// Normalize one picture. When `require_idr` is set, skip inter frames until an
+    /// IDR with both parameter sets is available for a decoder to resume.
+    pub fn access_unit(&mut self, data: &[u8], require_idr: bool) -> Option<AccessUnit> {
         let nals = nals(data)?;
         self.remember_parameters(&nals);
         let idr = nals.iter().any(|nal| kind(nal) == 5);
@@ -45,8 +79,8 @@ impl Avc {
     fn remember_parameters(&mut self, nals: &[&[u8]]) {
         for nal in nals {
             match kind(nal) {
-                7 => self.sps = nal.to_vec(),
-                8 => self.pps = nal.to_vec(),
+                7 if self.sps != *nal => self.sps = nal.to_vec(),
+                8 if self.pps != *nal => self.pps = nal.to_vec(),
                 _ => {}
             }
         }
@@ -121,10 +155,10 @@ mod tests {
 
     #[test]
     fn repeats_parameter_sets_at_idr_and_discards_deltas_after_a_gap() {
-        let mut avc = Avc::default();
-        avc.config(&[0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 1]);
-        assert!(avc.frame(&[0, 0, 1, 0x61, 3], true).is_none());
-        let frame = avc.frame(&[0, 0, 0, 2, 0x65, 4], true).unwrap();
+        let mut avc = AnnexB::default();
+        avc.update_parameter_sets(&[0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 1]);
+        assert!(avc.access_unit(&[0, 0, 1, 0x61, 3], true).is_none());
+        let frame = avc.access_unit(&[0, 0, 0, 2, 0x65, 4], true).unwrap();
         assert!(frame.idr);
         assert_eq!(
             frame.bytes,
@@ -132,7 +166,7 @@ mod tests {
                 0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 4
             ]
         );
-        assert!(avc.frame(&[0, 0, 0, 9, 0x61], false).is_none());
+        assert!(avc.access_unit(&[0, 0, 0, 9, 0x61], false).is_none());
     }
 
     #[test]

@@ -3,6 +3,7 @@ android_library(
     srcs = glob(["src/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
+        "//data_media_codec_android:avc_surface_encoder",
         "//mediapipe/java/com/google/mediapipe/framework:android_framework",
         "//mediapipe/java/com/google/mediapipe/glutil",
     ],

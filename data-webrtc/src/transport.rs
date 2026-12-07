@@ -794,6 +794,33 @@ impl Transport {
             .take()
     }
 
+    pub async fn receive_video_packet(&mut self) -> Result<Option<crate::ReceivedRtp>> {
+        self.video_incoming
+            .as_mut()
+            .ok_or("video not enabled")?
+            .receive()
+            .await
+    }
+
+    pub async fn request_video_keyframe(&self, ssrc: u32) -> Result<()> {
+        use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+
+        for receiver in self.connection.get_receivers().await {
+            let track = receiver.track();
+            if track.ssrcs().await.contains(&ssrc) {
+                let pli = PictureLossIndication {
+                    sender_ssrc: 0,
+                    media_ssrc: ssrc,
+                };
+                return track
+                    .write_rtcp(vec![Box::new(pli)])
+                    .await
+                    .map_err(|_| "keyframe request failed");
+            }
+        }
+        Err("video track not available")
+    }
+
     pub fn set_playback_suppressed(&self, suppressed: bool) -> Result<()> {
         self.incoming.set_suppressed(suppressed)
     }

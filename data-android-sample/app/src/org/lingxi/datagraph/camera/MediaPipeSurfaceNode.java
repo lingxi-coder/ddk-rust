@@ -59,8 +59,14 @@ import mediapipe.VisionGraphOptions.DataGraphVisionOptions;
 import mediapipe.YoloTensorsToDetectionsCalculator.YoloTensorsToDetectionsCalculatorOptions;
 import org.lingxi.datagraph.mediapipe.MediaPipeAvcEncoder;
 
-/** One in-process MediaPipe graph for a CameraX input and Android preview surface. */
+/** One in-process MediaPipe graph from a Surface input to an Android preview surface. */
 final class MediaPipeSurfaceNode {
+  interface SurfaceInput {
+    void start(Surface surface, Consumer<Size> onSize, Consumer<Throwable> onError);
+    void close();
+    void awaitClosed();
+  }
+
   private static final String TAG = "MediaPipeSurfaceNode";
   private static final String INPUT = "input_video";
   private static final String OUTPUT = "output_video";
@@ -83,6 +89,7 @@ final class MediaPipeSurfaceNode {
 
   private final ComponentActivity owner;
   private final Surface outputSurface;
+  private final SurfaceInput surfaceInput;
   private int targetRotation;
   private final Executor mainExecutor;
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -110,6 +117,7 @@ final class MediaPipeSurfaceNode {
   private SurfaceOutput previewOutput;
   private ExternalTextureConverter converter;
   private int cameraSurfaces;
+  private Surface inputSurface;
   private boolean startRequested;
   private boolean preparing;
   private volatile boolean previewAttached;
@@ -126,6 +134,7 @@ final class MediaPipeSurfaceNode {
       Surface outputSurface,
       int targetRotation,
       boolean streamPreview,
+      SurfaceInput surfaceInput,
       Consumer<Size> onPreviewFrameSize,
       Runnable onFirstFrame,
       Consumer<Throwable> onError,
@@ -133,6 +142,7 @@ final class MediaPipeSurfaceNode {
       Consumer<MediaPipeSurfaceNode> onClosed) {
     this.owner = owner;
     this.outputSurface = outputSurface;
+    this.surfaceInput = surfaceInput;
     this.targetRotation = targetRotation;
     this.onPreviewFrameSize = onPreviewFrameSize;
     this.onFirstFrame = onFirstFrame;
@@ -158,11 +168,13 @@ final class MediaPipeSurfaceNode {
     startRequested = true;
     preparing = true;
     mainHandler.postDelayed(startupDeadline, STARTUP_TIMEOUT_MS);
-    try {
-      cameraProviderFuture = ProcessCameraProvider.getInstance(owner.getApplicationContext());
-    } catch (RuntimeException | LinkageError failure) {
-      completeStartup(failure);
-      return;
+    if (surfaceInput == null) {
+      try {
+        cameraProviderFuture = ProcessCameraProvider.getInstance(owner.getApplicationContext());
+      } catch (RuntimeException | LinkageError failure) {
+        completeStartup(failure);
+        return;
+      }
     }
     runStartupPhase("DG graph prepare", this::prepareGraph, this::onGraphPrepared);
   }
@@ -295,6 +307,18 @@ final class MediaPipeSurfaceNode {
       onError.accept(error);
       return;
     }
+    if (surfaceInput != null) {
+      graphPhase = "waiting for the external video source";
+      mainHandler.removeCallbacks(startupDeadline);
+      SurfaceTexture texture = converter.getSurfaceTexture();
+      try {
+        inputSurface = new Surface(texture);
+        surfaceInput.start(inputSurface, size -> configureExternalSize(texture, size), this::reportError);
+      } catch (RuntimeException | LinkageError failure) {
+        onError.accept(failure);
+      }
+      return;
+    }
     graphPhase = "waiting for the CameraX provider";
     try {
       providerFuture.addListener(() -> bindCamera(providerFuture), mainExecutor);
@@ -307,6 +331,15 @@ final class MediaPipeSurfaceNode {
     if (!stopped) {
       onError.accept(new IllegalStateException("Camera startup timed out while " + graphPhase));
     }
+  }
+
+  private void configureExternalSize(SurfaceTexture texture, Size size) {
+    if (stopped) return;
+    texture.setDefaultBufferSize(size.getWidth(), size.getHeight());
+    converter.setRotationAndDestinationSize(Surface.ROTATION_0, size.getWidth(), size.getHeight());
+    mainExecutor.execute(() -> {
+      if (!stopped) onPreviewFrameSize.accept(size);
+    });
   }
 
   private FrameProcessor createProcessor(boolean useDirectCamera) {
@@ -892,7 +925,8 @@ final class MediaPipeSurfaceNode {
     });
   }
 
-  void startVideoOutput(long publisher, Size size, Consumer<Throwable> onFailure) {
+  void startVideoOutput(Size size, MediaPipeAvcEncoder.EncodedOutput output,
+      Consumer<Throwable> onFailure) {
     if (!streamPreview || stopped || !receivedFrame.get()) {
       throw new IllegalStateException("Wait for the composed preview before starting WebRTC");
     }
@@ -900,8 +934,7 @@ final class MediaPipeSurfaceNode {
       throw new IllegalStateException("The previous encoder is still closing. Try again in a moment.");
     }
     videoOutput = new MediaPipeAvcEncoder(egl.getContext(), size.getHeight() > size.getWidth(),
-        (buffer, offset, length, ptsUs, config) ->
-            WebRtcNative.packet(publisher, buffer, offset, length, ptsUs, config),
+        output,
         error -> mainExecutor.execute(() -> { if (!stopped) onFailure.accept(error); }));
   }
 
@@ -919,6 +952,7 @@ final class MediaPipeSurfaceNode {
     }
     stopped = true;
     stopVideoOutput();
+    if (surfaceInput != null) surfaceInput.close();
     mainHandler.removeCallbacks(startupDeadline);
     mainHandler.postDelayed(closeDeadline, CLOSE_TIMEOUT_MS);
     if (cancellableGraph != null) {
@@ -993,6 +1027,10 @@ final class MediaPipeSurfaceNode {
 
   private void releaseGraph() {
     try {
+      if (surfaceInput != null) {
+        surfaceInput.awaitClosed();
+        if (inputSurface != null) inputSurface.release();
+      }
       MediaPipeAvcEncoder encoder = videoOutput;
       if (encoder != null) {
         encoder.awaitClosed();

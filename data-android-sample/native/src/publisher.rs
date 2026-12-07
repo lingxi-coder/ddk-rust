@@ -1,10 +1,8 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use data_webrtc::{
-    IceConfig, IceServer, RtcSession, SessionConfig, VideoCodec, VideoDirection, VideoSource,
-};
+use data_webrtc::{RtcSession, SessionConfig, VideoCodec, VideoDirection, VideoSource};
 use data_webrtc_firebase::{FirebaseSignaling, RoomId};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteBuffer, JClass, JString};
@@ -13,15 +11,13 @@ use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
 use jni::{EnvUnowned, jni_str};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
 
-use crate::avc::Avc;
+use crate::rtc::{Server, ice_config, runtime};
+use crate::video::{EncodedFrame, VideoQueue};
 
-const QUEUE_DEPTH: usize = 3;
 const MAX_PACKET_BYTES: usize = 4 * 1024 * 1024;
 const FRAME_DURATION_US: i64 = 33_333;
-static RUNTIME: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
 static PUBLISHER: Mutex<Option<Arc<Publisher>>> = Mutex::new(None);
 static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
 
@@ -36,69 +32,18 @@ struct Settings {
     ice_servers: Vec<Server>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Server {
-    urls: Vec<String>,
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    credential: String,
-}
-
-struct EncodedFrame {
-    pts_us: i64,
-    bytes: Vec<u8>,
-}
-
-struct Packetizer {
-    avc: Avc,
-    needs_idr: bool,
-}
-
 struct Publisher {
     handle: jlong,
     room: RoomId,
     status: Mutex<(&'static str, String)>,
     ready: AtomicBool,
     cancel: watch::Sender<bool>,
-    frames: mpsc::Sender<EncodedFrame>,
-    packetizer: Mutex<Packetizer>,
+    video: VideoQueue,
 }
 
 impl Publisher {
     fn status(&self, phase: &'static str, message: impl Into<String>) {
         *self.status.lock().unwrap() = (phase, message.into());
-    }
-
-    fn accept(&self, data: &[u8], pts_us: i64, config_only: bool) -> bool {
-        if data.is_empty() || data.len() > MAX_PACKET_BYTES {
-            return false;
-        }
-        let mut packetizer = self.packetizer.lock().unwrap();
-        if config_only {
-            packetizer.avc.config(data);
-            return false;
-        }
-        if !self.ready.load(Ordering::Acquire) {
-            return false;
-        }
-        let Ok(slot) = self.frames.try_reserve() else {
-            packetizer.needs_idr = true;
-            return true;
-        };
-        let needs_idr = packetizer.needs_idr;
-        let Some(frame) = packetizer.avc.frame(data, needs_idr) else {
-            return needs_idr;
-        };
-        if frame.idr {
-            packetizer.needs_idr = false;
-        }
-        slot.send(EncodedFrame {
-            pts_us,
-            bytes: frame.bytes,
-        });
-        false
     }
 }
 
@@ -175,36 +120,17 @@ fn start(settings: Settings) -> Result<jlong, String> {
         screen_track: false,
         data_channel: false,
         gather_timeout: Some(Duration::from_secs(4)),
-        ice: IceConfig {
-            servers: ice_servers
-                .into_iter()
-                .map(|s| IceServer {
-                    urls: s.urls,
-                    username: s.username,
-                    credential: s.credential,
-                })
-                .collect(),
-            ..Default::default()
-        },
+        ice: ice_config(ice_servers),
         ..Default::default()
     };
     config.validate().map_err(str::to_owned)?;
-    let runtime = RUNTIME
-        .get_or_init(|| {
-            Builder::new_multi_thread()
-                .worker_threads(2)
-                .thread_name("DG WebRTC")
-                .enable_all()
-                .build()
-        })
-        .as_ref()
-        .map_err(|error| error.to_string())?;
+    let runtime = runtime()?;
     let mut slot = PUBLISHER.lock().unwrap();
     if slot.is_some() {
         return Err("A WebRTC publisher is already active".to_owned());
     }
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    let (frames, receiver) = mpsc::channel(QUEUE_DEPTH);
+    let (video, frames) = VideoQueue::new();
     let (cancel, cancelled) = watch::channel(false);
     let publisher = Arc::new(Publisher {
         handle,
@@ -212,11 +138,7 @@ fn start(settings: Settings) -> Result<jlong, String> {
         status: Mutex::new(("opening", "Creating Firebase signaling room".to_owned())),
         ready: AtomicBool::new(false),
         cancel,
-        frames,
-        packetizer: Mutex::new(Packetizer {
-            avc: Avc::default(),
-            needs_idr: true,
-        }),
+        video,
     });
     *slot = Some(publisher.clone());
     runtime.spawn(publish(
@@ -226,7 +148,7 @@ fn start(settings: Settings) -> Result<jlong, String> {
         offerer_uid,
         answerer_uid,
         cancelled,
-        receiver,
+        frames,
     ));
     Ok(handle)
 }
@@ -299,6 +221,10 @@ pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcNative_packet<'loc
         let Some(publisher) = current(handle) else {
             return Ok(JNI_FALSE);
         };
+        let config_only = config_only != JNI_FALSE;
+        if !config_only && !publisher.ready.load(Ordering::Acquire) {
+            return Ok(JNI_FALSE);
+        }
         let (Ok(offset), Ok(length)) = (usize::try_from(offset), usize::try_from(length)) else {
             return Ok(JNI_FALSE);
         };
@@ -311,13 +237,11 @@ pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcNative_packet<'loc
         let address = env.get_direct_buffer_address(&buffer)?;
         // A checked range in the Java buffer remains live for this call. Nothing retains the slice.
         let data = unsafe { std::slice::from_raw_parts(address.add(offset), length) };
-        Ok(
-            if publisher.accept(data, pts_us, config_only != JNI_FALSE) {
-                JNI_TRUE
-            } else {
-                JNI_FALSE
-            },
-        )
+        Ok(if publisher.video.accept(data, pts_us, config_only) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }

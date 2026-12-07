@@ -179,7 +179,8 @@ final class WebRtcShare {
           return;
         }
         long call = handle;
-        node.startVideoOutput(call, size, error -> {
+        node.startVideoOutput(size, (buffer, offset, length, ptsUs, config) ->
+            WebRtcNative.packet(call, buffer, offset, length, ptsUs, config), error -> {
           if (handle == call) {
             Log.e(TAG, "AVC output failed", error);
             stop();

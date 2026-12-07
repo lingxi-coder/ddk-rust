@@ -6,12 +6,35 @@ labels and tile boundaries into one GPU texture. The Android display consumes
 that texture, and the [MediaPipe AVC output adapter](../../data-mediapipe/android)
 renders it into a `MediaCodec` input Surface from a separate shared EGL
 context. The encoder branch can keep one pending GPU frame, so it can discard
-late frames without waiting for the network. JNI transfers compressed access
-units to `data-webrtc` for H.264 RTP packetization and transmission.
+late frames without waiting for the network. [Data Media Codec](../../data-media-codec)
+owns the Android AVC encoder and converts its compressed output to Annex B.
+The sample queues the access units for `data-webrtc` to send as H.264 RTP.
 
 The sample sends video. The browser uses its native WebRTC H.264 decoder.
 [Firebase Realtime Database](../../data-webrtc-firebase) exchanges SDP and ICE
 candidates under `/data_webrtc/v1/rooms/{roomId}`.
+
+## Receive a WebRTC stream on Android
+
+Use the WebRTC APK from the build command below. Run the sample in receive mode.
+
+```sh
+adb shell am start -n org.lingxi.datagraph.camera/.MainActivity --ez webrtc_receive true
+```
+
+1. Open [the browser sender](sender.html) through the same HTTP server at
+   `http://127.0.0.1:18764/sender.html` or an HTTPS host. Enter the Firebase database
+   URL, the browser UID and ID token, and the invited Android UID. Select **Start camera**.
+2. On Android choose **Receive WebRTC**. Enter the same database URL, the Room ID
+   from the sender, and the invited Android user's Firebase ID token.
+3. Android answers the offer, uses `MediaCodec` to decode into MediaPipe's input
+   Surface, and displays the composited detection and tracking output. The receiver
+   mode works without camera permission. Copy a fresh room ID for each new session.
+
+Other WebRTC publishers can use this same Firebase room format. Send one H.264
+Constrained Baseline video track using packetization mode 1, carry SPS/PPS in the
+stream, and include ICE candidates in the SDP. For peers on separate networks,
+configure reachable STUN/TURN servers for both endpoints. Audio is outside this sample.
 
 ## Build and start Android
 

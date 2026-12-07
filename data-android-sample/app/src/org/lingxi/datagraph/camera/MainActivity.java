@@ -34,6 +34,10 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
   private TextView status;
   private MediaPipeSurfaceNode session;
   private WebRtcShare sharing;
+  private WebRtcReceive receiving;
+  private WebRtcSurfaceInput remoteInput;
+  private long remoteVersion;
+  private boolean remoteVideoVisible;
   private boolean resumed;
   private boolean surfaceReady;
 
@@ -84,7 +88,12 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
           view.setPadding(padding, padding, padding, padding + bottom);
           return insets;
         });
-    if (getIntent().getBooleanExtra("webrtc", false)) {
+    if (getIntent().getBooleanExtra("webrtc_receive", false)) {
+      receiving = new WebRtcReceive(this, this::joinRemote, this::leaveRemote);
+      status.setText("Join a WebRTC room");
+      container.addView(receiving.view(),
+          new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP));
+    } else if (getIntent().getBooleanExtra("webrtc", false)) {
       sharing = new WebRtcShare(this, () -> session, () -> previewFrameSize);
       container.addView(sharing.view(),
           new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP));
@@ -101,7 +110,8 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                 status.setText("Camera access is required. Enable it in Android Settings.");
               }
             });
-    if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+    if (receiving == null
+        && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
       requestPermission.launch(Manifest.permission.CAMERA);
     }
   }
@@ -144,7 +154,8 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         || session != null
         || display == null
         || !preview.getHolder().getSurface().isValid()
-        || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        || (receiving == null && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+        || (receiving != null && remoteInput == null)) {
       return;
     }
     if (activeSession != null) {
@@ -159,8 +170,9 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
           preview.getHolder().getSurface(),
           display.getRotation(),
           sharing != null,
+          remoteInput,
           this::setPreviewFrameSize,
-          () -> status.setText("Live object detection"),
+          this::onFirstFrame,
           this::showError,
           MainActivity::onSessionCloseTimedOut,
           MainActivity::onSessionClosed);
@@ -169,6 +181,27 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
     } catch (RuntimeException | LinkageError error) {
       showError(error);
     }
+  }
+
+  private void joinRemote(String settings) {
+    long version = ++remoteVersion;
+    remoteVideoVisible = false;
+    remoteInput = new WebRtcSurfaceInput(settings, message -> runOnUiThread(() -> {
+      if (remoteVersion == version && !remoteVideoVisible && !message.contentEquals(status.getText())) {
+        status.setText(message);
+      }
+    }));
+    startIfReady();
+  }
+
+  private void leaveRemote() {
+    stopSession();
+    status.setText("Join a WebRTC room");
+  }
+
+  private void onFirstFrame() {
+    remoteVideoVisible = remoteInput != null;
+    status.setText(remoteVideoVisible ? "Live remote object detection" : "Live object detection");
   }
 
   private void setPreviewFrameSize(Size size) {
@@ -193,14 +226,22 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
   }
 
   private void showError(Throwable error) {
-    Log.e(TAG, "Camera pipeline failed", error);
+    Log.e(TAG, "Video pipeline failed", error);
     stopSession();
-    status.setText("Camera pipeline failed. Reopen the app to retry.");
+    status.setText(receiving == null ? "Camera pipeline failed. Reopen the app to retry."
+        : "Remote video stopped. " + (error.getMessage() == null ? "Join a new room." : error.getMessage()));
   }
 
   private void stopSession() {
     if (sharing != null) {
       sharing.stop();
+    }
+    if (receiving != null) {
+      receiving.reset();
+      remoteVersion++;
+      remoteVideoVisible = false;
+      if (remoteInput != null) remoteInput.close();
+      remoteInput = null;
     }
     if (waitingActivity == this) {
       waitingActivity = null;

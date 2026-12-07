@@ -96,6 +96,7 @@ fi
 mv -f "$workspace/MODULE.bazel.in" "$workspace/MODULE.bazel"
 ln -sfn "$repo_dir/data-mediapipe/native/data_mediapipe" "$workspace/data_mediapipe"
 ln -sfn "$repo_dir/data-mediapipe/android" "$workspace/data_mediapipe_android"
+ln -sfn "$repo_dir/data-media-codec/android" "$workspace/data_media_codec_android"
 for entry in "$sample_dir/app"/*; do
   ln -sfn "$entry" "$app_package/${entry##*/}"
 done

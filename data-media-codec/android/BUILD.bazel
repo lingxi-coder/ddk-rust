@@ -1,0 +1,11 @@
+android_library(
+    name = "avc_surface_encoder",
+    srcs = ["src/org/lingxi/datagraph/codec/AvcSurfaceEncoder.java"],
+    visibility = ["//visibility:public"],
+)
+
+android_library(
+    name = "avc_surface_decoder",
+    srcs = ["src/org/lingxi/datagraph/codec/AvcSurfaceDecoder.java"],
+    visibility = ["//visibility:public"],
+)

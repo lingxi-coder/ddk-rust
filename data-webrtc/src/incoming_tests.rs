@@ -41,6 +41,36 @@ fn arrival_and_rtp_bytes_survive_the_adapter_without_an_upstream_copy() {
 }
 
 #[test]
+fn video_accepts_the_payload_type_negotiated_by_an_external_offer() {
+    let (mut audio, mut ingress, mut video) = Incoming::with_video();
+    video.set_suppressed(false).unwrap();
+    ingress.bind_remote_stream(&StreamInfo {
+        ssrc: 7,
+        payload_type: 102,
+        mime_type: "video/H264".into(),
+        ..Default::default()
+    });
+    let mut offered = packet(32, Instant::now());
+    let Packet::Rtp(rtp) = &mut offered.message.packet else {
+        unreachable!()
+    };
+    rtp.header.payload_type = 102;
+    ingress.handle_read(offered).unwrap();
+    assert_eq!(
+        video
+            .take()
+            .unwrap()
+            .unwrap()
+            .packet()
+            .unwrap()
+            .header
+            .payload_type,
+        102
+    );
+    assert!(audio.take().unwrap().is_none());
+}
+
+#[test]
 fn exhausted_packet_or_byte_budget_drops_audio_then_accepts_fresh_packets() {
     for size in [32, PACKET_BYTES] {
         let (mut incoming, mut ingress) = pair();

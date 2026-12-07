@@ -9,8 +9,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
+use bytes::Bytes;
 use rtc::interceptor::Interceptor;
 use rtc::interceptor::Packet;
 use rtc::interceptor::StreamInfo;
@@ -19,6 +20,7 @@ use rtc::sansio::Protocol;
 use rtc::shared::error::Error;
 use rtc::shared::marshal::Marshal;
 use rtc::shared::marshal::MarshalSize;
+use rtc::shared::marshal::Unmarshal;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
@@ -35,11 +37,17 @@ struct State {
 }
 
 pub struct ReceivedRtp {
-    data: Vec<u8>,
+    data: Bytes,
     pub at: Instant,
     epoch: u64,
     _packet: OwnedSemaphorePermit,
     _bytes: OwnedSemaphorePermit,
+}
+
+impl ReceivedRtp {
+    pub(crate) fn packet(&self) -> Result<rtc::rtp::Packet, Error> {
+        rtc::rtp::Packet::unmarshal(&mut self.data.clone())
+    }
 }
 
 impl AsRef<[u8]> for ReceivedRtp {
@@ -59,6 +67,7 @@ pub struct Ingress {
     state: Arc<State>,
     sender: mpsc::Sender<ReceivedRtp>,
     payload_type: u8,
+    negotiated_payloads: HashMap<u32, u8>,
     streams: std::collections::HashSet<u32>,
     stream_limit: usize,
     video: Option<Box<Ingress>>,
@@ -83,6 +92,7 @@ impl Incoming {
                 state,
                 sender,
                 payload_type: 111,
+                negotiated_payloads: HashMap::new(),
                 streams: Default::default(),
                 stream_limit: 1,
                 video: None,
@@ -90,7 +100,7 @@ impl Incoming {
         )
     }
 
-    /// Separate admission budgets for audio and the two negotiated VP8 tracks.
+    /// Separate admission budgets for audio and the negotiated video tracks.
     pub fn with_video() -> (Self, Ingress, Self) {
         let (audio, mut ingress) = Self::new();
         let (video, mut video_ingress) = Self::new();
@@ -129,6 +139,33 @@ impl Incoming {
         }
         Ok(None)
     }
+
+    pub(crate) async fn receive(&mut self) -> Result<Option<ReceivedRtp>, &'static str> {
+        loop {
+            if self.state.failed.load(Ordering::Acquire) {
+                return Err("incoming video failed");
+            }
+            let Some(packet) = self.receiver.recv().await else {
+                return Ok(None);
+            };
+            let epoch = self.state.epoch.load(Ordering::Acquire);
+            if epoch.is_multiple_of(2)
+                && packet.epoch == epoch
+                && packet.at.elapsed() <= Duration::from_secs(1)
+            {
+                return Ok(Some(packet));
+            }
+        }
+    }
+}
+
+impl Ingress {
+    fn expected_payload(&self, ssrc: u32) -> u8 {
+        self.negotiated_payloads
+            .get(&ssrc)
+            .copied()
+            .unwrap_or(self.payload_type)
+    }
 }
 
 impl Protocol<TaggedPacket, TaggedPacket, ()> for Ingress {
@@ -140,8 +177,8 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Ingress {
 
     fn handle_read(&mut self, message: TaggedPacket) -> Result<(), Self::Error> {
         if let Packet::Rtp(packet) = &message.message.packet
-            && packet.header.payload_type == 96
             && let Some(video) = &mut self.video
+            && packet.header.payload_type == video.expected_payload(packet.header.ssrc)
         {
             return video.handle_read(message);
         }
@@ -154,7 +191,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Ingress {
         }
         let size = packet.marshal_size();
         if size > PACKET_BYTES
-            || packet.header.payload_type != self.payload_type
+            || packet.header.payload_type != self.expected_payload(packet.header.ssrc)
             || (!self.streams.contains(&packet.header.ssrc)
                 && self.streams.len() >= self.stream_limit)
         {
@@ -177,7 +214,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Ingress {
             return Ok(());
         }
         let _ = self.sender.try_send(ReceivedRtp {
-            data,
+            data: data.into(),
             at: message.now,
             epoch,
             _packet: packet_permit,
@@ -204,8 +241,25 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Ingress {
 impl Interceptor for Ingress {
     fn bind_local_stream(&mut self, _info: &StreamInfo) {}
     fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
-    fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
-    fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, info: &StreamInfo) {
+        if info
+            .mime_type
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("video/"))
+            && let Some(video) = &mut self.video
+        {
+            video
+                .negotiated_payloads
+                .insert(info.ssrc, info.payload_type);
+        }
+    }
+
+    fn unbind_remote_stream(&mut self, info: &StreamInfo) {
+        if let Some(video) = &mut self.video {
+            video.negotiated_payloads.remove(&info.ssrc);
+            video.streams.remove(&info.ssrc);
+        }
+    }
 }
 
 #[cfg(test)]

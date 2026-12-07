@@ -1,8 +1,8 @@
 use rtc::{
     media::Sample,
     rtp_transceiver::rtp_sender::{
-        RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
-        RtpCodecKind,
+        RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
+        RTCRtpEncodingParameters, RtpCodecKind,
     },
 };
 use std::{sync::Arc, time::Duration};
@@ -39,7 +39,14 @@ impl VideoCodec {
             clock_rate: 90_000,
             channels: 0,
             sdp_fmtp_line: fmtp.into(),
-            rtcp_feedback: vec![],
+            rtcp_feedback: if self == Self::H264 {
+                vec![RTCPFeedback {
+                    typ: "nack".into(),
+                    parameter: "pli".into(),
+                }]
+            } else {
+                vec![]
+            },
         }
     }
 }

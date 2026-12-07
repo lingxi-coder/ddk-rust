@@ -1,0 +1,10 @@
+[package]
+name = "data-media-codec"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Video bitstream handling for platform media codecs"
+
+[dependencies]
+h264-reader = "0.8"

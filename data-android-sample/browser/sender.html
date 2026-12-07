@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Data Graph Camera Sender</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="viewer.css">
+  <script src="signaling.js" defer></script>
+  <script src="sender.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Send video to Android</h1>
+      <p id="connection-status" role="status">Disconnected</p>
+    </header>
+    <div class="layout">
+      <section class="playback" aria-label="Camera preview">
+        <video id="camera" width="1280" height="720" autoplay muted playsinline
+          aria-label="Local camera preview"></video>
+        <p id="empty-state">Start the camera to preview the video Android will receive.</p>
+      </section>
+      <form id="send-form">
+        <label for="database-url">Firebase Database URL</label>
+        <input id="database-url" type="url" required spellcheck="false"
+          placeholder="https://your-project.firebaseio.com">
+        <label for="publisher-uid">Browser Firebase UID</label>
+        <input id="publisher-uid" required maxlength="128" spellcheck="false" autocapitalize="none">
+        <label for="android-uid">Invited Android Firebase UID</label>
+        <input id="android-uid" required maxlength="128" spellcheck="false" autocapitalize="none">
+        <label for="id-token">Browser Firebase ID token</label>
+        <input id="id-token" type="password" required autocomplete="off">
+        <details>
+          <summary>STUN / TURN settings</summary>
+          <label for="ice-servers">ICE servers JSON</label>
+          <textarea id="ice-servers" rows="3" spellcheck="false" placeholder="[]"></textarea>
+        </details>
+        <label for="room-id" hidden id="room-label">Room ID to enter on Android</label>
+        <input id="room-id" readonly hidden>
+        <div class="actions">
+          <button id="start-send" type="submit">Start camera</button>
+          <button id="stop-send" type="button" disabled>Stop</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</body>
+</html>
