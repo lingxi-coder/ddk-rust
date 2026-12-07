@@ -1,5 +1,8 @@
 # Data Graph Camera for Android
 
+The [WebRTC sample](browser/README.md) sends the composed detection preview
+to a browser using H.264 and Firebase signaling.
+
 The app opens the camera, detects objects in two overlapping cells, and tracks
 them with BoT-SORT. The Rust `DataGraph` starts and stops the surface node.
 CameraX and MediaPipe pass GPU frames in process.

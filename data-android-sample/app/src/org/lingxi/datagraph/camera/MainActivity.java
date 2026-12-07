@@ -33,6 +33,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
   private Size previewFrameSize;
   private TextView status;
   private MediaPipeSurfaceNode session;
+  private WebRtcShare sharing;
   private boolean resumed;
   private boolean surfaceReady;
 
@@ -83,6 +84,11 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
           view.setPadding(padding, padding, padding, padding + bottom);
           return insets;
         });
+    if (getIntent().getBooleanExtra("webrtc", false)) {
+      sharing = new WebRtcShare(this, () -> session, () -> previewFrameSize);
+      container.addView(sharing.view(),
+          new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP));
+    }
     setContentView(container);
 
     ActivityResultLauncher<String> requestPermission =
@@ -152,6 +158,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
           this,
           preview.getHolder().getSurface(),
           display.getRotation(),
+          sharing != null,
           this::setPreviewFrameSize,
           () -> status.setText("Live object detection"),
           this::showError,
@@ -192,6 +199,9 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
   }
 
   private void stopSession() {
+    if (sharing != null) {
+      sharing.stop();
+    }
     if (waitingActivity == this) {
       waitingActivity = null;
     }

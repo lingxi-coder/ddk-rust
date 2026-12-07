@@ -3,6 +3,7 @@
     package="org.lingxi.datagraph.camera">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
     <uses-feature android:glEsVersion="0x00030001" android:required="true" />
 

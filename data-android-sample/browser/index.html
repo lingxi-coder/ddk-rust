@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Data Graph Camera Viewer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="viewer.css">
+  <script src="viewer.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Data Graph Camera Viewer</h1>
+      <p id="connection-status" role="status">Disconnected</p>
+    </header>
+    <div class="layout">
+      <section class="playback" aria-label="Camera playback">
+        <video id="camera" width="1280" height="720" controls autoplay muted playsinline
+          aria-label="Live camera with object detection overlays" aria-describedby="empty-state"></video>
+        <p id="empty-state">Join the room created on Android to view the live detections.</p>
+      </section>
+      <form id="join-form" autocomplete="off">
+        <label for="database-url">Firebase Database URL</label>
+        <input id="database-url" type="url" required spellcheck="false"
+          placeholder="https://your-project.firebaseio.com">
+        <label for="room-id">Room ID</label>
+        <input id="room-id" type="text" required spellcheck="false" autocapitalize="none">
+        <label for="id-token">Browser Firebase ID token</label>
+        <input id="id-token" type="password" required aria-describedby="token-hint">
+        <p id="token-hint">Use a token for the viewer UID invited by Android.</p>
+        <details>
+          <summary>STUN / TURN settings</summary>
+          <label for="ice-servers">ICE servers JSON</label>
+          <textarea id="ice-servers" rows="3" spellcheck="false" placeholder="[]"></textarea>
+        </details>
+        <div class="actions">
+          <button id="join" type="submit">Join room</button>
+          <button id="leave" type="button" disabled>Leave</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

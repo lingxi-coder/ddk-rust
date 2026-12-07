@@ -1,0 +1,40 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #101211;
+  color: #f3f5ee;
+  --border: #353b34;
+  --muted: #bac1b6;
+  --accent: #ceef8a;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { width: min(100% - 2rem, 80rem); margin: 0 auto; padding: clamp(1.5rem, 4vw, 3.5rem) 0; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .75rem 1.5rem; margin-block-end: 1.25rem; }
+h1 { margin: 0; font-size: clamp(1.55rem, 3vw, 2.35rem); letter-spacing: -.045em; }
+#connection-status { margin: 0; font-size: .9rem; color: var(--muted); overflow-wrap: anywhere; }
+
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem); gap: 1rem; align-items: start; }
+.playback { position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: .9rem; background: #070807; }
+video { display: block; width: 100%; height: auto; max-height: 76vh; aspect-ratio: 16 / 9; object-fit: contain; }
+#empty-state { pointer-events: none; position: absolute; inset: 0; display: grid; place-content: center; margin: 0; padding: 2.5rem 1.5rem; text-align: center; color: var(--muted); }
+
+form { display: grid; gap: .55rem; padding: 1.15rem; border-radius: .9rem; border: 1px solid var(--border); background: #181b18; }
+label, summary { font-size: .87rem; font-weight: 600; }
+input, textarea { width: 100%; min-height: 2.65rem; margin-block-end: .55rem; border-radius: .45rem; border: 1px solid #555e53; padding: .55rem .65rem; background: #0d100d; color: inherit; font: inherit; }
+textarea { resize: vertical; }
+input::placeholder, textarea::placeholder { color: #a4ada1; }
+#token-hint { margin: -.1rem 0 .5rem; font-size: .8rem; color: var(--muted); }
+details > summary { cursor: pointer; min-height: 2rem; padding-block: .3rem; }
+details > label { display: block; margin-block: .25rem .4rem; }
+.actions { display: flex; gap: .55rem; margin-block-start: .25rem; }
+button { min-height: 2.7rem; padding: .4rem .85rem; border: 1px solid var(--border); border-radius: .45rem; background: #222721; color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
+#join { background: var(--accent); color: #171e10; }
+button:disabled { opacity: .55; cursor: default; }
+:where(button, input, textarea, summary, video):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+@media (max-width: 48rem) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+}

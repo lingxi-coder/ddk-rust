@@ -57,6 +57,7 @@ import mediapipe.DetectionLabelIdToTextCalculator.DetectionLabelIdToTextCalculat
 import mediapipe.GlContextOptionsOuterClass.GlContextOptions;
 import mediapipe.VisionGraphOptions.DataGraphVisionOptions;
 import mediapipe.YoloTensorsToDetectionsCalculator.YoloTensorsToDetectionsCalculatorOptions;
+import org.lingxi.datagraph.mediapipe.MediaPipeAvcEncoder;
 
 /** One in-process MediaPipe graph for a CameraX input and Android preview surface. */
 final class MediaPipeSurfaceNode {
@@ -97,6 +98,8 @@ final class MediaPipeSurfaceNode {
   private final boolean directPreview;
   private final boolean directCamera;
   private final boolean frameStatsEnabled;
+  private final boolean streamPreview;
+  private volatile MediaPipeAvcEncoder videoOutput;
 
   private ListenableFuture<ProcessCameraProvider> cameraProviderFuture;
   private ProcessCameraProvider cameraProvider;
@@ -122,6 +125,7 @@ final class MediaPipeSurfaceNode {
       ComponentActivity owner,
       Surface outputSurface,
       int targetRotation,
+      boolean streamPreview,
       Consumer<Size> onPreviewFrameSize,
       Runnable onFirstFrame,
       Consumer<Throwable> onError,
@@ -135,7 +139,10 @@ final class MediaPipeSurfaceNode {
     this.onError = onError;
     this.onCloseTimedOut = onCloseTimedOut;
     this.onClosed = onClosed;
-    directPreview = !owner.getIntent().getBooleanExtra("copy_surface_pipeline", false);
+    this.streamPreview = streamPreview;
+    // The streaming graph publishes the composed texture. The normal preview can render
+    // directly to its window without materializing that texture.
+    directPreview = !streamPreview && !owner.getIntent().getBooleanExtra("copy_surface_pipeline", false);
     directCamera = directPreview
         && !"boxtracker".equals(owner.getIntent().getStringExtra("tracker"))
         && !owner.getIntent().getBooleanExtra("copy_camera_texture", false);
@@ -210,6 +217,14 @@ final class MediaPipeSurfaceNode {
         ? processor.getGraph().createSurfaceOutput(SURFACE)
         : processor.getVideoSurfaceOutput();
     previewOutput.setFlipY(true);
+    if (streamPreview) {
+      processor.addPacketCallback(OUTPUT, packet -> {
+        MediaPipeAvcEncoder encoder = videoOutput;
+        if (encoder != null) {
+          encoder.offer(packet);
+        }
+      });
+    }
     if (frameStatsEnabled) {
       processor.addPacketCallback(RESULTS, packet -> {
         if (Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
@@ -877,12 +892,33 @@ final class MediaPipeSurfaceNode {
     });
   }
 
+  void startVideoOutput(long publisher, Size size, Consumer<Throwable> onFailure) {
+    if (!streamPreview || stopped || !receivedFrame.get()) {
+      throw new IllegalStateException("Wait for the composed preview before starting WebRTC");
+    }
+    if (videoOutput != null && videoOutput.isRunning()) {
+      throw new IllegalStateException("The previous encoder is still closing. Try again in a moment.");
+    }
+    videoOutput = new MediaPipeAvcEncoder(egl.getContext(), size.getHeight() > size.getWidth(),
+        (buffer, offset, length, ptsUs, config) ->
+            WebRtcNative.packet(publisher, buffer, offset, length, ptsUs, config),
+        error -> mainExecutor.execute(() -> { if (!stopped) onFailure.accept(error); }));
+  }
+
+  void stopVideoOutput() {
+    MediaPipeAvcEncoder encoder = videoOutput;
+    if (encoder != null) {
+      encoder.close();
+    }
+  }
+
   // CameraX owns the input Surface until its release callback on the main thread.
   void stop() {
     if (stopped) {
       return;
     }
     stopped = true;
+    stopVideoOutput();
     mainHandler.removeCallbacks(startupDeadline);
     mainHandler.postDelayed(closeDeadline, CLOSE_TIMEOUT_MS);
     if (cancellableGraph != null) {
@@ -957,6 +993,10 @@ final class MediaPipeSurfaceNode {
 
   private void releaseGraph() {
     try {
+      MediaPipeAvcEncoder encoder = videoOutput;
+      if (encoder != null) {
+        encoder.awaitClosed();
+      }
       graphPhase = "disconnecting the camera texture";
       if (converter != null) {
         converter.setConsumer(null);

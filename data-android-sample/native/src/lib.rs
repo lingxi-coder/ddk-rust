@@ -8,6 +8,11 @@ use jni::sys::{JNI_FALSE, jboolean};
 use jni::{EnvUnowned, jni_sig, jni_str};
 use serde_json::json;
 
+#[cfg(feature = "webrtc")]
+mod avc;
+#[cfg(feature = "webrtc")]
+mod publisher;
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_lingxi_datagraph_camera_DataGraphNative_setRunning<'local>(
     mut unowned_env: EnvUnowned<'local>,

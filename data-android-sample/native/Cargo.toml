@@ -10,9 +10,15 @@ publish = false
 name = "data_graph_sample"
 crate-type = ["cdylib"]
 
+[features]
+webrtc = ["dep:data-webrtc", "dep:data-webrtc-firebase", "dep:serde", "tokio/rt-multi-thread", "tokio/net", "tokio/sync", "tokio/macros", "tokio/time"]
+
 [dependencies]
 data-graph = { path = "../../data-graph" }
+data-webrtc = { path = "../../data-webrtc", optional = true }
+data-webrtc-firebase = { path = "../../data-webrtc-firebase", optional = true }
 jni = "0.22.4"
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1.0"
 tokio = { version = "1.53.3", features = ["rt"] }
 

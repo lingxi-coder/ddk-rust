@@ -1,0 +1,10 @@
+{
+  "database": { "rules": "database.rules.json" },
+  "emulators": {
+    "auth": { "host": "127.0.0.1", "port": 18441 },
+    "database": { "host": "127.0.0.1", "port": 18442 },
+    "hub": { "host": "127.0.0.1", "port": 18443 },
+    "logging": { "host": "127.0.0.1", "port": 18444 },
+    "ui": { "enabled": false }
+  }
+}

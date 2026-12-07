@@ -1,0 +1,39 @@
+{
+  "rules": {
+    "data_webrtc": {
+      "v1": {
+        "rooms": {
+          "$room": {
+            ".read": "auth != null && (data.child('offererUid').val() === auth.uid || data.child('answererUid').val() === auth.uid)",
+            ".write": "auth != null && ((!data.exists() && newData.child('offererUid').val() === auth.uid && !newData.child('offer').exists() && !newData.child('answer').exists()) || (data.exists() && !newData.exists() && (data.child('offererUid').val() === auth.uid || data.child('answererUid').val() === auth.uid)))",
+            ".validate": "$room.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) && newData.hasChildren(['offererUid', 'answererUid', 'createdAt'])",
+            "offererUid": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128"
+            },
+            "answererUid": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128"
+            },
+            "createdAt": {
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now"
+            },
+            "offer": {
+              ".write": "auth != null && data.parent().child('offererUid').val() === auth.uid && newData.exists() && (!data.exists() || (newData.child('type').val() === data.child('type').val() && newData.child('sdp').val() === data.child('sdp').val()))",
+              ".validate": "newData.hasChildren(['type', 'sdp'])",
+              "type": { ".validate": "newData.val() === 'offer'" },
+              "sdp": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 65536" },
+              "$other": { ".validate": false }
+            },
+            "answer": {
+              ".write": "auth != null && data.parent().child('answererUid').val() === auth.uid && data.parent().child('offer').exists() && newData.exists() && (!data.exists() || (newData.child('type').val() === data.child('type').val() && newData.child('sdp').val() === data.child('sdp').val()))",
+              ".validate": "newData.hasChildren(['type', 'sdp'])",
+              "type": { ".validate": "newData.val() === 'answer'" },
+              "sdp": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 65536" },
+              "$other": { ".validate": false }
+            },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    }
+  }
+}

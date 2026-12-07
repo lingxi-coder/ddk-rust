@@ -29,8 +29,15 @@ ndk_tools="${linkers[0]%/*}"
 
 export CARGO_TARGET_DIR="$build_dir/rust"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${linkers[0]}"
+cargo_features=()
+if [[ "${DATA_GRAPH_ANDROID_WEBRTC:-0}" == 1 ]]; then
+  cargo_features+=(--features=webrtc)
+  export CC_aarch64_linux_android="${CC_aarch64_linux_android:-${linkers[0]}}"
+  export CXX_aarch64_linux_android="${CXX_aarch64_linux_android:-${linkers[0]}++}"
+  export AR_aarch64_linux_android="${AR_aarch64_linux_android:-$ndk_tools/llvm-ar}"
+fi
 cargo +1.95.0 build --release --locked --target aarch64-linux-android \
-  --manifest-path "$sample_dir/native/Cargo.toml"
+  --manifest-path "$sample_dir/native/Cargo.toml" ${cargo_features[@]+"${cargo_features[@]}"}
 
 # Use the project's MediaPipe workspace and add SDK rules in an isolated build directory.
 mkdir -p "$app_package"
@@ -88,6 +95,7 @@ EOF
 fi
 mv -f "$workspace/MODULE.bazel.in" "$workspace/MODULE.bazel"
 ln -sfn "$repo_dir/data-mediapipe/native/data_mediapipe" "$workspace/data_mediapipe"
+ln -sfn "$repo_dir/data-mediapipe/android" "$workspace/data_mediapipe_android"
 for entry in "$sample_dir/app"/*; do
   ln -sfn "$entry" "$app_package/${entry##*/}"
 done
@@ -167,6 +175,9 @@ if "$has_aot"; then
   fi
   apk_name="data-graph-camera-yolo26-sm8650.apk"
 fi
+if [[ "${DATA_GRAPH_ANDROID_WEBRTC:-0}" == 1 ]]; then
+  apk_name="${apk_name%.apk}-webrtc.apk"
+fi
 
 "$ndk_tools/llvm-strip" --strip-unneeded -o "$build_dir/libdata_graph_sample.so" \
   "$CARGO_TARGET_DIR/aarch64-linux-android/release/libdata_graph_sample.so"
@@ -190,7 +201,8 @@ fi
 
 cd "$workspace"
 bazelisk "${startup_flags[@]}" build -c opt --config=android_arm64 --jobs=8 \
-  --lockfile_mode=off "${runtime_flags[@]}" "${host_flags[@]}" "${detector_flags[@]}" \
+  --lockfile_mode=off ${runtime_flags[@]+"${runtime_flags[@]}"} \
+  ${host_flags[@]+"${host_flags[@]}"} ${detector_flags[@]+"${detector_flags[@]}"} \
   "$@" "//android_sample:$apk_target"
 install -m 0644 "bazel-bin/android_sample/$apk_target.apk" "$build_dir/$apk_name"
 printf 'APK: %s\n' "$build_dir/$apk_name"

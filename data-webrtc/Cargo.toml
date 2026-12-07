@@ -1,0 +1,19 @@
+[package]
+name = "data-webrtc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+readme = "README.md"
+description = "Embedded WebRTC transport for encoded media and binary data"
+
+[dependencies]
+bytes = "1"
+futures = "0.3"
+rand = "0.9"
+rtc = "=0.21.1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+webrtc = "=0.21.1"
+
+[dev-dependencies]
+pretty_assertions = "1"
