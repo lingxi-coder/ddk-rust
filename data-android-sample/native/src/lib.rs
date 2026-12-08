@@ -9,6 +9,8 @@ use jni::{EnvUnowned, jni_sig, jni_str};
 use serde_json::json;
 
 #[cfg(feature = "webrtc")]
+mod playout;
+#[cfg(feature = "webrtc")]
 mod publisher;
 #[cfg(feature = "webrtc")]
 mod receiver;

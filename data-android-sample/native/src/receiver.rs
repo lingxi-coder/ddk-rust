@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,12 +15,14 @@ use jni::sys::{jint, jlong};
 use jni::{EnvUnowned, jni_str};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
+use crate::playout::{PlayoutClock, Presentation};
 use crate::rtc::{Server, ice_config, runtime};
 
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
-const FRAME_QUEUE: usize = 4;
+const FRAME_QUEUE: usize = 8;
+const FRAME_QUEUE_BYTES: usize = 2 * MAX_FRAME_BYTES;
 const KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 static ACTIVE: Mutex<Option<Arc<Receiver>>> = Mutex::new(None);
 static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
@@ -41,11 +44,42 @@ struct Frame {
     height: u32,
     generation: i64,
     configuration: Option<[Vec<u8>; 2]>,
+    presentation: Presentation,
 }
 
+#[derive(Default)]
 struct ReadQueue {
-    frames: mpsc::Receiver<Frame>,
+    frames: VecDeque<Frame>,
     next: Option<Frame>,
+    bytes: usize,
+    last_taken: Option<Instant>,
+}
+
+impl ReadQueue {
+    fn clear_pending(&mut self) {
+        self.frames.clear();
+        // Java may still be reading this frame's configuration before copying it.
+        self.bytes = self.next.as_ref().map_or(0, |frame| frame.bytes.len());
+        self.last_taken = None;
+    }
+
+    fn push(&mut self, frame: Frame) {
+        self.bytes += frame.bytes.len();
+        self.frames.push_back(frame);
+    }
+
+    fn reserve(&mut self, now: Instant) -> Option<&Frame> {
+        if self.next.is_none() {
+            let head = self.frames.front()?;
+            let following = self.frames.get(1).map(|frame| &frame.presentation);
+            if head.presentation.ready_at(self.last_taken, following) > now {
+                return None;
+            }
+            self.next = self.frames.pop_front();
+            self.last_taken = Some(now);
+        }
+        self.next.as_ref()
+    }
 }
 
 struct Receiver {
@@ -82,10 +116,11 @@ impl RtpClock {
     }
 }
 
-async fn receive_frames(peer: &mut RtcSession, output: mpsc::Sender<Frame>) -> Result<(), String> {
+async fn receive_frames(peer: &mut RtcSession, receiver: &Receiver) -> Result<(), String> {
     let mut rtp = H264RtpReceiver::default();
     let mut annex_b = AnnexB::default();
     let mut clock = RtpClock::default();
+    let mut playout = PlayoutClock::default();
     let mut connection = peer.subscribe_connection_state();
     let mut needs_idr = true;
     let mut generation = 0;
@@ -125,34 +160,34 @@ async fn receive_frames(peer: &mut RtcSession, output: mpsc::Sender<Frame>) -> R
                 }
                 new_size = dimensions;
             }
-            let new_generation = if needs_idr || new_size != size {
-                generation + 1
-            } else {
-                generation
-            };
             if unit.bytes.len() > MAX_FRAME_BYTES {
                 needs_idr = true;
                 continue;
             }
-            let decoded_input = Frame {
+            let mut queue = receiver.queue.lock().unwrap();
+            needs_idr |= queue.frames.len() + usize::from(queue.next.is_some()) >= FRAME_QUEUE
+                || queue.bytes + unit.bytes.len() > FRAME_QUEUE_BYTES;
+            let discontinuity = needs_idr || new_size != size;
+            if discontinuity {
+                queue.clear_pending();
+            }
+            if needs_idr && !unit.idr {
+                continue;
+            }
+            if discontinuity {
+                generation += 1;
+            }
+            queue.push(Frame {
                 bytes: unit.bytes,
                 pts_us,
                 width: new_size.0,
                 height: new_size.1,
-                generation: new_generation,
-                configuration: (new_generation != generation)
-                    .then(|| annex_b.decoder_config())
-                    .flatten(),
-            };
-            match output.try_send(decoded_input) {
-                Ok(()) => {
-                    size = new_size;
-                    generation = new_generation;
-                    needs_idr = false;
-                }
-                Err(mpsc::error::TrySendError::Full(_)) => needs_idr = true,
-                Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
-            }
+                generation,
+                configuration: discontinuity.then(|| annex_b.decoder_config()).flatten(),
+                presentation: playout.observe(Instant::now(), pts_us, discontinuity),
+            });
+            size = new_size;
+            needs_idr = false;
         }
         if needs_idr
             && last_request.is_none_or(|last| last.elapsed() >= KEYFRAME_INTERVAL)
@@ -173,7 +208,6 @@ async fn receive(
     firebase: FirebaseSignaling,
     room: RoomId,
     config: SessionConfig,
-    output: mpsc::Sender<Frame>,
     mut cancel: watch::Receiver<bool>,
 ) {
     let mut session = None;
@@ -184,7 +218,7 @@ async fn receive(
             peer.set_video_suppressed(false).map_err(str::to_owned)?;
             firebase.negotiate_answerer(room, peer, Duration::from_secs(120)).await.map_err(|error| error.to_string())?;
             receiver.status("connected", "Connected. Waiting for a video keyframe");
-            receive_frames(peer, output).await
+            receive_frames(peer, &receiver).await
         } => result,
     };
     match result {
@@ -230,18 +264,15 @@ fn start(settings: Settings) -> Result<jlong, String> {
         return Err("A WebRTC receiver is already active".into());
     }
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    let (output, frames) = mpsc::channel(FRAME_QUEUE);
     let (cancel, cancelled) = watch::channel(false);
     let receiver = Arc::new(Receiver {
         handle,
         status: Mutex::new(("waiting", "Waiting for the WebRTC offer".into())),
         cancel,
-        queue: Mutex::new(ReadQueue { frames, next: None }),
+        queue: Mutex::new(ReadQueue::default()),
     });
     *active = Some(receiver.clone());
-    runtime.spawn(receive(
-        receiver, firebase, room_id, config, output, cancelled,
-    ));
+    runtime.spawn(receive(receiver, firebase, room_id, config, cancelled));
     Ok(handle)
 }
 
@@ -310,10 +341,7 @@ pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcReceiverNative_pee
             return Ok(0);
         };
         let mut queue = receiver.queue.lock().unwrap();
-        if queue.next.is_none() {
-            queue.next = queue.frames.try_recv().ok();
-        }
-        let Some(frame) = &queue.next else {
+        let Some(frame) = queue.reserve(Instant::now()) else {
             return Ok(0);
         };
         metadata.set_region(
@@ -354,6 +382,7 @@ pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcReceiverNative_cop
         // The decoder owns this checked input range until Java queues it.
         unsafe { std::ptr::copy_nonoverlapping(frame.bytes.as_ptr(), address, frame.bytes.len()) };
         let length = frame.bytes.len() as jint;
+        queue.bytes -= frame.bytes.len();
         queue.next = None;
         Ok(length)
     })
@@ -400,5 +429,42 @@ pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcReceiverNative_sto
         && let Some(receiver) = active.take()
     {
         receiver.cancel.send_replace(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reserved_picture_stays_available_when_pending_pictures_are_cleared() {
+        let start = Instant::now();
+        let mut clock = PlayoutClock::default();
+        let mut queue = ReadQueue::default();
+        for (index, length) in [4, 8].into_iter().enumerate() {
+            let pts = index as i64 * 33_333;
+            let arrival = start + Duration::from_micros(pts as u64);
+            queue.push(Frame {
+                bytes: vec![0; length],
+                pts_us: pts,
+                width: 640,
+                height: 360,
+                generation: 1,
+                configuration: None,
+                presentation: clock.observe(arrival, pts, false),
+            });
+        }
+        assert!(queue.reserve(start - Duration::from_millis(1)).is_none());
+        assert_eq!(queue.reserve(start).unwrap().pts_us, 0);
+        queue.clear_pending();
+        assert_eq!(
+            queue
+                .reserve(start + Duration::from_millis(100))
+                .unwrap()
+                .pts_us,
+            0
+        );
+        assert_eq!(queue.bytes, 4);
+        assert!(queue.frames.is_empty());
     }
 }
