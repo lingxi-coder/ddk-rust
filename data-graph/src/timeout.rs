@@ -152,6 +152,7 @@ pub async fn execute_with_timeout(
 
         match result {
             Ok(output) => return Ok(output),
+            Err(GraphError::NodeTimedOut { .. }) if node.is_stateful() => return result,
             Err(GraphError::NodeTimedOut { ref node, ref elapsed }) => {
                 match &policy.on_timeout {
                     OnTimeout::Fail => {
@@ -201,33 +202,39 @@ pub async fn execute_with_timeout(
 }
 
 /// Execute a single attempt of a node with timeout enforcement.
-async fn execute_once_with_timeout(
+pub(crate) async fn execute_once_with_timeout(
     node: &dyn Node,
     ctx: &NodeContext,
     policy: &TimeoutPolicy,
 ) -> Result<NodeOutput> {
-    let node_name = node.name().to_string();
-    let progress_handle = ProgressHandle::new();
+    if policy.idle_timeout.is_none() {
+        return run_with_timeouts(node.name(), policy, None, node.execute(ctx)).await;
+    }
+    let mut ctx = ctx.clone();
+    ctx.set_progress_handle(ProgressHandle::new());
+    run_with_timeouts(node.name(), policy, ctx.progress_handle(), node.execute(&ctx)).await
+}
 
-    // The node keeps everything the executor attached, such as its child invoker
-    // and its graph's schema, with a fresh progress handle so it can call
-    // `report_progress()` to reset the idle timeout.
-    let mut timeout_ctx = ctx.clone();
-    timeout_ctx.set_progress_handle(progress_handle.clone());
-
+pub(crate) async fn run_with_timeouts<T>(
+    node_name: &str,
+    policy: &TimeoutPolicy,
+    progress: Option<&ProgressHandle>,
+    call: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    if policy.run_timeout.is_none() && policy.idle_timeout.is_none() {
+        return call.await;
+    }
     tokio::select! {
-        result = node.execute(&timeout_ctx) => {
-            result
-        }
+        result = call => result,
         elapsed = wait_for_run_timeout(policy.run_timeout) => {
             Err(GraphError::NodeTimedOut {
-                node: node_name,
+                node: node_name.to_owned(),
                 elapsed,
             })
         }
-        elapsed = wait_for_idle_timeout(policy.idle_timeout, &progress_handle) => {
+        elapsed = wait_for_idle_timeout(policy.idle_timeout.zip(progress)) => {
             Err(GraphError::NodeTimedOut {
-                node: node_name,
+                node: node_name.to_owned(),
                 elapsed,
             })
         }
@@ -253,12 +260,9 @@ async fn wait_for_run_timeout(run_timeout: Option<Duration>) -> Duration {
 /// Poll for idle timeout expiry. Checks every 100ms whether the time since
 /// last progress exceeds the idle timeout. If no idle timeout is configured,
 /// this future never completes.
-async fn wait_for_idle_timeout(
-    idle_timeout: Option<Duration>,
-    progress_handle: &ProgressHandle,
-) -> Duration {
+async fn wait_for_idle_timeout(idle_timeout: Option<(Duration, &ProgressHandle)>) -> Duration {
     match idle_timeout {
-        Some(idle_duration) => {
+        Some((idle_duration, progress_handle)) => {
             let start_ms = current_time_ms();
             let idle_ms = idle_duration.as_millis() as u64;
             let poll_interval = Duration::from_millis(100);

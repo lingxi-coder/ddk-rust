@@ -160,6 +160,12 @@ impl ChildInvoker {
             .get(child)
             .ok_or_else(|| GraphError::NodeNotFound(child.to_string()))?
             .clone();
+        if node.is_stateful() {
+            return Err(GraphError::NodeExecutionFailed {
+                node: child.to_owned(),
+                message: "schedule stateful nodes directly in the graph so their calls can be recovered through the action ledger".into(),
+            });
+        }
 
         // The child sees the parent's state, with its input merged over it.
         let mut state = parent.state.clone();
@@ -192,7 +198,11 @@ impl ChildInvoker {
                 error = %error,
                 "child failed, retrying after backoff"
             );
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                biased;
+                () = child_ctx.config.cancelled() => return Err(GraphError::Cancelled),
+                () = tokio::time::sleep(delay) => {}
+            }
         }?;
 
         // An interrupt is not a result: the child has not finished, so nothing is

@@ -404,6 +404,7 @@ impl DataGraphBuilder {
     ///     })
     ///     .build()?;
     /// ```
+    /// Stateful nodes bypass ordinary result caching.
     #[cfg(feature = "node-cache")]
     pub fn node_cache(mut self, name: &str, policy: crate::cache::NodeCachePolicy) -> Self {
         self.cache_policies.insert(name.to_string(), policy);
@@ -498,14 +499,16 @@ impl DataGraphBuilder {
 
         #[cfg(feature = "node-cache")]
         {
-            compiled.node_caches = self
-                .cache_policies
+            let mut cache_policies = self.cache_policies;
+            cache_policies
+                .retain(|name, _| compiled.nodes.get(name).is_some_and(|node| !node.is_stateful()));
+            compiled.node_caches = cache_policies
                 .iter()
                 .map(|(name, policy)| {
                     (name.clone(), Arc::new(crate::cache::NodeCache::from_policy(policy)))
                 })
                 .collect();
-            compiled.cache_policies = self.cache_policies;
+            compiled.cache_policies = cache_policies;
         }
 
         Ok(DataGraph { name: self.name, description: self.description, graph: Arc::new(compiled) })

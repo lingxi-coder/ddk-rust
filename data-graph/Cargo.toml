@@ -17,7 +17,7 @@ async-stream = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde-saphyr = { version = "2.1", default-features = false, features = ["serialize", "deserialize"] }
-jsonschema = { version = "0.47", default-features = false }
+jsonschema = { version = "0.46.10", default-features = false }
 thiserror = "2.0"
 uuid = { version = "1.23", features = ["v4", "serde"] }
 chrono = { version = "0.4.44", features = ["serde"] }
@@ -98,7 +98,8 @@ node-cache = ["dep:blake3"]
 redis-cache = ["node-cache", "dep:fred"]
 delta-checkpoint = ["dep:similar"]
 time-travel = []
-functional = ["dep:tokio-util", "dep:data-graph-macros"]
+cancellation = ["dep:tokio-util"]
+functional = ["cancellation", "dep:data-graph-macros"]
 # The Checkpointer conformance suite (`data_graph::conformance`) for backend tests.
 conformance = []
 

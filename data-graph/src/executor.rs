@@ -16,13 +16,16 @@ use crate::record::{
     LINEAGE_METADATA_KEY, Lineage, NodeRecord, NodeStatus, OPEN_PAUSES_METADATA_KEY,
     RUN_METADATA_KEY, RunRecord, STEPS_METADATA_KEY, StepKind, StepRecord, now as record_now,
 };
+use crate::retry::RetryPolicy;
 use crate::state::{Checkpoint, PendingWrite, State};
 use crate::stream::{StreamEvent, StreamMode};
-use crate::timeout::{OnTimeout, ProgressHandle, execute_with_timeout, item_timeout_budget};
+use crate::timeout::{
+    OnTimeout, ProgressHandle, TimeoutPolicy, execute_once_with_timeout, item_timeout_budget,
+};
 use futures::stream::{self, StreamExt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Result of a super-step execution
 #[derive(Default)]
@@ -1508,35 +1511,47 @@ impl<'a> PregelExecutor<'a> {
                     }
                     let mut attempts = spent;
                     let output = loop {
+                        if node.is_stateful() && attempts != 0 {
+                            break Err(GraphError::NodeExecutionFailed {
+                                node: name.clone(),
+                                message: "the previous call may have taken effect. Recover stateful calls through a governed action ledger".into(),
+                            });
+                        }
                         begin_attempt(&ctx);
                         let result = match policy {
                             Some(ref timeout_policy) => {
-                                execute_with_timeout(node.as_ref(), &ctx, timeout_policy).await
+                                execute_once_with_timeout(node.as_ref(), &ctx, timeout_policy).await
                             }
                             None => node.execute(&ctx).await,
                         };
                         attempts += 1;
 
                         let Err(ref error) = result else { break result };
-                        let Some(ref retry) = retry else { break result };
-                        if !retry.allows_another_attempt(attempts)
-                            || !retry.retry_on.should_retry(error)
-                            || *failed.borrow()
+                        if matches!(error, GraphError::NodeTimedOut { .. })
+                            && policy.as_ref().is_some_and(|policy| matches!(policy.on_timeout, OnTimeout::Skip))
+                            && !node.is_stateful()
                         {
+                            break Ok(Default::default());
+                        }
+                        if node.is_stateful() || *failed.borrow() {
                             break result;
                         }
-
-                        let delay = retry.delay_for_attempt(attempts);
+                        let Some((max_attempts, delay)) =
+                            node_retry(error, attempts, policy.as_ref(), retry.as_ref())
+                        else {
+                            break result;
+                        };
                         tracing::warn!(
                             node = %name,
                             attempt = attempts,
-                            max_attempts = retry.max_attempts,
+                            max_attempts,
                             delay_ms = delay.as_millis(),
                             error = %error,
                             "node failed, retrying after backoff"
                         );
                         tokio::select! {
-                            () = tokio::time::sleep(delay) => {}
+                            biased;
+                            () = ctx.config.cancelled() => break Err(GraphError::Cancelled),
                             _ = failed.wait_for(|failed| *failed) => {
                                 tracing::debug!(
                                     node = %name,
@@ -1544,6 +1559,7 @@ impl<'a> PregelExecutor<'a> {
                                 );
                                 break result;
                             }
+                            () = tokio::time::sleep(delay) => {}
                         }
                     };
                     if output.is_err() && !recoverable {
@@ -1816,7 +1832,7 @@ impl<'a> PregelExecutor<'a> {
             checkpointer: self.graph.checkpointer.clone(),
             thread_id: self.config.thread_id.clone(),
             checkpoint_id: self.next_checkpoint_id.clone(),
-            run_timeout: self.graph.timeout_policy_for(name).and_then(|policy| policy.run_timeout),
+            timeout: self.graph.timeout_policy_for(name).cloned(),
         })
     }
 
@@ -2380,6 +2396,27 @@ pub(crate) fn begin_attempt(ctx: &NodeContext) {
     if let Some(invoker) = ctx.child_invoker() {
         invoker.begin_attempt();
     }
+}
+
+/// All retries share one attempt counter. When both policies match the same
+/// timeout, the narrower budget limits it and the node retry provides backoff.
+fn node_retry(
+    error: &GraphError,
+    attempts: u32,
+    timeout: Option<&TimeoutPolicy>,
+    retry: Option<&RetryPolicy>,
+) -> Option<(u32, Duration)> {
+    let timeout_limit = match (error, timeout.map(|policy| &policy.on_timeout)) {
+        (GraphError::NodeTimedOut { .. }, Some(OnTimeout::Retry { max_attempts })) => {
+            Some(u32::try_from(*max_attempts).unwrap_or(u32::MAX))
+        }
+        _ => None,
+    };
+    let retry = retry.filter(|policy| policy.retry_on.should_retry(error));
+    let limit =
+        [timeout_limit, retry.map(|policy| policy.max_attempts)].into_iter().flatten().min()?;
+    (attempts < limit)
+        .then(|| (limit, retry.map_or(Duration::ZERO, |policy| policy.delay_for_attempt(attempts))))
 }
 
 /// Saves a checkpoint, then trims the thread to its retention policy.
