@@ -1,0 +1,29 @@
+[package]
+name = "ddk-agent"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Harness Runtime agents for DDK workflows"
+readme = "README.md"
+publish = false
+
+[features]
+default = []
+graph = ["dep:data-graph", "data-graph/cancellation", "dep:serde_json"]
+
+[dependencies]
+async-stream = "0.3"
+async-trait = "0.1"
+futures-core = "0.3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
+# Use the same SDK and host types from the sibling Harness checkout.
+harness-runtime = { path = "../../harness-runtime/crates/runtime", default-features = false, features = ["engine"] }
+lingxi-core = { package = "core", path = "../../harness-runtime/crates/core" }
+data-graph = { path = "../data-graph", default-features = false, optional = true }
+serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+futures-util = "0.3"
+tokio = { version = "1", features = ["time"] }

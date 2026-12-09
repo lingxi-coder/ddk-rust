@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DDK Agent · Ollama</title>
+<style>
+  :root { font: 16px/1.55 system-ui, sans-serif; color: #172024; background: #edf2ef; }
+  body { margin: 0; }
+  main { width: min(760px, calc(100% - 40px)); margin: 44px auto; }
+  h1 { margin: 0; font-size: 1.85rem; letter-spacing: -.035em; }
+  aside { color: #43524d; margin: 4px 0 24px; font-size: .92rem; }
+  form, #runs > li { border-radius: 12px; background: #fff; border: 1px solid #d8e3dc; padding: 18px 20px; }
+  label, h2 { font-weight: 650; font-size: 1rem; display: block; margin: 0 0 8px; }
+  textarea { box-sizing: border-box; width: 100%; min-height: 74px; padding: 10px 12px; font: inherit; border: 1px solid #8f9f96; border-radius: 8px; resize: vertical; }
+  button { cursor: pointer; font: inherit; padding: 7px 14px; border: 1px solid #437260; border-radius: 7px; color: #234c3d; background: #f3f8f4; }
+  button[type=submit]:first-child, .allow { background: #245441; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  :is(button, textarea):focus-visible { outline: 3px solid #367d66; outline-offset: 2px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #status { min-height: 25px; color: #164e3c; margin: 10px 0 9px; font-weight: 650; }
+  #runs { display: grid; gap: 14px; padding: 0; margin: 0; list-style: none; }
+  #runs > li > h2 { color: #3b4c43; }
+  .prompt, .reply, pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .prompt { font-size: .9rem; color: #40524a; }
+  .reply { min-height: 1lh; margin: 12px 0 0; }
+  .tools { padding-left: 20px; }
+  .tools pre, .approval pre { font: .9rem/1.45 ui-monospace, monospace; margin: 5px 0; }
+  .approval { border: 1px solid #caaa60; background: #fff9e9; border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+</style>
+<main>
+  <h1>DDK Agent</h1>
+  <aside>Ollama · 本地运行</aside>
+  <form id="compose">
+    <label for="prompt">消息</label>
+    <textarea id="prompt" required autofocus></textarea>
+    <div class="actions">
+      <button type="submit" value="chat">发送</button>
+      <button type="submit" value="graph">通过 Data Graph 运行</button>
+      <button id="stop" type="button" disabled>停止</button>
+    </div>
+  </form>
+  <p id="status" role="status">就绪</p>
+  <ol id="runs" aria-label="运行记录"></ol>
+</main>
+<script>
+const form = document.querySelector('#compose');
+const prompt = document.querySelector('#prompt');
+const status = document.querySelector('#status');
+const stop = document.querySelector('#stop');
+const runs = document.querySelector('#runs');
+const submitters = form.querySelectorAll('button[type=submit]');
+const post = (url, body) => fetch(url, {
+  method: 'POST',
+  headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify(body),
+});
+stop.onclick = () => post('/api/stop', true);
+
+function add(parent, tag, text, className) {
+  const element = document.createElement(tag);
+  if (text) element.textContent = text;
+  if (className) element.className = className;
+  parent.append(element);
+  return element;
+}
+
+function appendCodeUnits(node, units) {
+  // The wire carries exact UTF-16 code units, including across packet boundaries.
+  const chunkSize = 8192;
+  let visible = false;
+  for (let offset = 0; offset < units.length; offset += chunkSize) {
+    const text = String.fromCharCode(...units.slice(offset, offset + chunkSize));
+    node.appendData(text);
+    visible ||= /\S/u.test(text);
+  }
+  return visible;
+}
+
+form.onsubmit = async (event) => {
+  event.preventDefault();
+  const text = prompt.value.trim();
+  if (!text) return;
+  const graph = event.submitter?.value === 'graph';
+  const run = document.createElement('li');
+  runs.prepend(run);
+  add(run, 'h2', graph ? 'Data Graph' : '对话');
+  add(run, 'p', text, 'prompt');
+  const tools = add(run, 'ul', '', 'tools');
+  const reply = add(run, 'p', '', 'reply');
+  const answer = document.createTextNode('');
+  reply.append(answer);
+  const activity = new Map();
+  function handle(packet) {
+    if (packet.type === 'text') {
+      if (appendCodeUnits(answer, packet.units)) {
+        run.dataset.streamedAnswer = 'true';
+      }
+      run.dataset.deltas = String(Number(run.dataset.deltas || 0) + 1);
+    } else if (packet.type === 'retracted') {
+      answer.data = '';
+    } else if (packet.type === 'call') {
+      answer.data = '';
+      const line = add(tools, 'li', packet.tool + (packet.path ? ' · ' + packet.path.split('/').at(-1) : ''));
+      line.dataset.tool = packet.tool;
+      activity.set(packet.id, line);
+    } else if (packet.type === 'result') {
+      const line = activity.get(packet.id) ?? add(tools, 'li', packet.tool);
+      add(line, 'pre', packet.result);
+    } else if (packet.type === 'approval') {
+      const panel = document.createElement('section');
+      panel.className = 'approval';
+      run.insertBefore(panel, reply);
+      add(panel, 'h2', '等待审批');
+      add(panel, 'p', packet.tool + ' · ' + packet.detail);
+      add(panel, 'pre', packet.content);
+      const actions = add(panel, 'div', '', 'actions');
+      for (const [label, allow] of [['允许一次', true], ['拒绝', false]]) {
+        const button = add(actions, 'button', label, allow ? 'allow' : '');
+        button.onclick = async () => {
+          const response = await post('/api/approve', {id: packet.id, allow});
+          if (response.ok) {
+            panel.replaceChildren();
+            add(panel, 'p', allow ? '已允许' : '已拒绝');
+          }
+        };
+      }
+    } else if (packet.type === 'notice') {
+      add(run, 'p', packet.text, 'notice');
+    } else if (packet.type === 'failed') {
+      status.textContent = '失败';
+      add(run, 'p', packet.error, 'error');
+      run.dataset.outcome = 'failed';
+    } else if (packet.type === 'done') {
+      run.dataset.outcome = packet.outcome;
+      if (packet.session) run.dataset.session = packet.session;
+      answer.data = packet.reply ?? '';
+      status.textContent = packet.outcome === 'Cancelled'
+        ? '已取消'
+        : packet.outcome === 'EndTurn' ? '已完成' : '达到轮次上限';
+    }
+  }
+  for (const button of submitters) button.disabled = true;
+  stop.disabled = false;
+  status.textContent = '运行中';
+  try {
+    const response = await post('/api/turn', {prompt: text, graph});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8', {fatal: true});
+    let carry = '';
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      carry += decoder.decode(value, {stream: true});
+      const lines = carry.split('\n');
+      carry = lines.pop();
+      for (const line of lines) if (line) handle(JSON.parse(line));
+    }
+    carry += decoder.decode();
+    if (carry.trim()) handle(JSON.parse(carry));
+  } catch (error) {
+    status.textContent = '连接失败';
+    add(run, 'p', error.message, 'error');
+  } finally {
+    for (const button of submitters) button.disabled = false;
+    stop.disabled = true;
+    prompt.focus();
+  }
+};
+</script>
