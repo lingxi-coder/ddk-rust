@@ -19,6 +19,11 @@ config_setting(
     define_values = {"sample_shared_vision": "enabled"},
 )
 
+config_setting(
+    name = "webrtc",
+    define_values = {"sample_webrtc": "enabled"},
+)
+
 cc_library(
     name = "shared_vision_calculators",
     srcs = ["shared_vision_calculators.cc"],
@@ -89,6 +94,7 @@ cc_library(
         "//mediapipe/util:render_data_cc_proto",
         "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/synchronization",
@@ -162,6 +168,9 @@ cc_binary(
     ] + select({
         ":shared_vision": [":camera_ocr_segmentation"],
         "//conditions:default": [],
+    }) + select({
+        ":webrtc": ["//data_mediapipe/codec:h264_calculators"],
+        "//conditions:default": [],
     }),
 )
 
@@ -208,6 +217,16 @@ mediapipe_binary_graph(
     deps = [":tiled_surface_dependencies"],
 )
 
+[
+    mediapipe_binary_graph(
+        name = "webrtc_h264_%s_graph" % direction,
+        graph = "webrtc_h264_%s.pbtxt" % direction,
+        output_name = "webrtc_h264_%s.binarypb" % direction,
+        deps = ["//data_mediapipe/codec:h264_calculators"],
+    )
+    for direction in ["send", "receive"]
+]
+
 genrule(
     name = "yolo26_manifest",
     srcs = ["AndroidManifest.xml"],
@@ -226,6 +245,9 @@ genrule(
             "//third_party/botsort:LICENSE",
         ] + select({
             ":yolo26_detector": ["detector_labels.txt"] + glob(["yolo26n_batch*.tflite"]),
+            "//conditions:default": [],
+        }) + select({
+            ":webrtc": [":webrtc_h264_send.binarypb", ":webrtc_h264_receive.binarypb"],
             "//conditions:default": [],
         }) + select({
             ":shared_vision": [

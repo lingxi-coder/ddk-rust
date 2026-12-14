@@ -4,7 +4,7 @@ use data_graph::prelude::*;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JClass, JObject, JString};
 use jni::strings::JNIString;
-use jni::sys::{JNI_FALSE, jboolean};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean};
 use jni::{EnvUnowned, jni_sig, jni_str};
 use serde_json::json;
 
@@ -18,6 +18,18 @@ mod receiver;
 mod rtc;
 #[cfg(feature = "webrtc")]
 mod video;
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_lingxi_datagraph_camera_DataGraphNative_hasWebRtc<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jboolean {
+    if cfg!(feature = "webrtc") {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_lingxi_datagraph_camera_DataGraphNative_setRunning<'local>(

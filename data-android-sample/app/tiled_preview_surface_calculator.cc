@@ -14,6 +14,7 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/synchronization/mutex.h"
 #include "mediapipe/framework/api2/node.h"
@@ -100,6 +101,29 @@ struct OverlayMesh {
   int height = 0;
 };
 
+constexpr std::array<float, 16> kFramebufferTransform{
+    1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+
+absl::StatusOr<bool> FitPreviewWindow(EGLDisplay display, EGLSurface window,
+                                      int frame_width, int frame_height) {
+  EGLint width = 0;
+  EGLint height = 0;
+  RET_CHECK(eglQuerySurface(display, window, EGL_WIDTH, &width));
+  RET_CHECK(eglQuerySurface(display, window, EGL_HEIGHT, &height));
+  if (width <= 0 || height <= 0) return false;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  const double scale = std::min(static_cast<double>(width) / frame_width,
+                                static_cast<double>(height) / frame_height);
+  const int fitted_w = static_cast<int>(std::round(scale * frame_width));
+  const int fitted_h = static_cast<int>(std::round(scale * frame_height));
+  if (fitted_w != width || fitted_h != height) {
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
+  glViewport((width - fitted_w) / 2, (height - fitted_h) / 2, fitted_w, fitted_h);
+  return true;
+}
+
 template <class Work>
 absl::Status UsePreviewWindow(EglSurfaceHolder& surface,
                               uint64_t expected_generation, Work&& work) {
@@ -132,10 +156,12 @@ class TiledPreviewSurfaceCalculator : public api2::Node {
       kAnnotations{"ANNOTATIONS"};
   static constexpr api2::SideInput<std::unique_ptr<EglSurfaceHolder>> kSurface{
       "SURFACE"};
-  static constexpr api2::Output<uint64_t> kReady{"READY"};
-  MEDIAPIPE_NODE_CONTRACT(kVideo, kAnnotations, kSurface, kReady);
+  static constexpr api2::Output<uint64_t>::Optional kReady{"READY"};
+  static constexpr api2::Output<GpuBuffer>::Optional kComposed{"COMPOSED"};
+  MEDIAPIPE_NODE_CONTRACT(kVideo, kAnnotations, kSurface, kReady, kComposed);
 
   static absl::Status UpdateContract(CalculatorContract* cc) {
+    RET_CHECK_NE(cc->Outputs().HasTag("READY"), cc->Outputs().HasTag("COMPOSED"));
     return GlCalculatorHelper::UpdateContract(cc);
   }
 
@@ -153,54 +179,52 @@ class TiledPreviewSurfaceCalculator : public api2::Node {
     auto annotations = annotations_->ForFrame(frame.width(), frame.height(),
                                               cc->InputTimestamp());
     uint64_t generation = 0;
+    GpuBuffer composed;
     ABSL_RETURN_IF_ERROR(helper_.RunInGlContext([&]() -> absl::Status {
-      return UsePreviewWindow(*surface_, 0, [&](EGLDisplay display, EGLSurface window)
-                                               -> absl::Status {
-        EGLint width = 0;
-        EGLint height = 0;
-        RET_CHECK(eglQuerySurface(display, window, EGL_WIDTH, &width));
-        RET_CHECK(eglQuerySurface(display, window, EGL_HEIGHT, &height));
-        if (width <= 0 || height <= 0) return absl::OkStatus();
-
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_BLEND);
-        const double scale = std::min(static_cast<double>(width) / frame.width(),
-                                      static_cast<double>(height) / frame.height());
-        const int fitted_w = static_cast<int>(std::round(scale * frame.width()));
-        const int fitted_h = static_cast<int>(std::round(scale * frame.height()));
-        if (fitted_w != width || fitted_h != height) {
-          glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-          glClear(GL_COLOR_BUFFER_BIT);
-        }
-        glViewport((width - fitted_w) / 2, (height - fitted_h) / 2, fitted_w,
-                   fitted_h);
-
+      auto draw = [&]() -> absl::Status {
         {
           const auto source = helper_.CreateSourceTexture(frame);
           const auto* transform = source.texture_transform();
           ABSL_RETURN_IF_ERROR(PrepareCameraProgram(transform != nullptr));
           AndroidTraceSection draw("DG surface draw");
           DrawCamera(source, transform);
-        }  // Release the camera read view and publish its GPU fence.
+        }  // Release the input read view before drawing the annotations.
         ABSL_RETURN_IF_ERROR(PrepareOverlay());
-        {
-          AndroidTraceSection overlay("DG overlay geometry");
-          const size_t previous_cell_count = cells_.vertices.size();
-          const bool cells_changed = UpdateMesh(
-              cells_, std::move(annotations.cells), frame.width(), frame.height());
-          const bool tracks_changed = UpdateMesh(
-              tracks_, std::move(annotations.tracks), frame.width(), frame.height());
-          DrawOverlay(cells_changed, tracks_changed ||
-                                         previous_cell_count != cells_.vertices.size());
-        }
-
+        AndroidTraceSection overlay("DG overlay geometry");
+        const size_t previous_cell_count = cells_.vertices.size();
+        const bool cells_changed = UpdateMesh(
+            cells_, std::move(annotations.cells), frame.width(), frame.height());
+        const bool tracks_changed = UpdateMesh(
+            tracks_, std::move(annotations.tracks), frame.width(), frame.height());
+        DrawOverlay(cells_changed, tracks_changed ||
+                                       previous_cell_count != cells_.vertices.size());
+        return absl::OkStatus();
+      };
+      glDisable(GL_DEPTH_TEST);
+      glDisable(GL_SCISSOR_TEST);
+      glDisable(GL_BLEND);
+      if (kComposed(cc).IsConnected()) {
+        AndroidTraceSection trace("DG AVC compose");
+        auto destination = helper_.CreateDestinationTexture(frame.width(), frame.height());
+        helper_.BindFramebuffer(destination);
+        ABSL_RETURN_IF_ERROR(draw());
+        composed = std::move(*destination.GetFrame<GpuBuffer>());
+        return absl::OkStatus();
+      }
+      return UsePreviewWindow(*surface_, 0, [&](EGLDisplay display, EGLSurface window)
+                                               -> absl::Status {
+        ABSL_ASSIGN_OR_RETURN(bool drawable, FitPreviewWindow(display, window, frame.width(), frame.height()));
+        if (!drawable) return absl::OkStatus();
+        ABSL_RETURN_IF_ERROR(draw());
         generation = surface_->generation;
         return absl::OkStatus();
       });
     }));
-    kReady(cc).Send(generation);
+    if (composed) {
+      kComposed(cc).Send(std::move(composed));
+    } else {
+      kReady(cc).Send(generation);
+    }
     return absl::OkStatus();
   }
 
@@ -440,18 +464,20 @@ class TiledPreviewSurfaceCalculator : public api2::Node {
 
 MEDIAPIPE_REGISTER_NODE(TiledPreviewSurfaceCalculator);
 
-// Runs on the draw calculator's GL context. The preview limiter permits only
-// one frame between draw and swap, and this node never receives a camera frame.
+// The direct path swaps on the draw context. During WebRTC the display uses a
+// separate context and a bounded queue of composed textures.
 class TiledPreviewPresentCalculator : public api2::Node {
  public:
-  static constexpr api2::Input<uint64_t> kReady{"READY"};
+  static constexpr api2::Input<uint64_t>::Optional kReady{"READY"};
+  static constexpr api2::Input<GpuBuffer>::Optional kComposed{"COMPOSED"};
   static constexpr api2::SideInput<std::unique_ptr<EglSurfaceHolder>> kSurface{
       "SURFACE"};
   static constexpr api2::Output<bool> kPresented{"PRESENTED"};
   static constexpr api2::Output<bool> kFirstFrame{"FIRST_PREVIEW"};
-  MEDIAPIPE_NODE_CONTRACT(kReady, kSurface, kPresented, kFirstFrame);
+  MEDIAPIPE_NODE_CONTRACT(kReady, kComposed, kSurface, kPresented, kFirstFrame);
 
   static absl::Status UpdateContract(CalculatorContract* cc) {
+    RET_CHECK_NE(cc->Inputs().HasTag("READY"), cc->Inputs().HasTag("COMPOSED"));
     return GlCalculatorHelper::UpdateContract(cc);
   }
 
@@ -461,13 +487,24 @@ class TiledPreviewPresentCalculator : public api2::Node {
   }
 
   absl::Status Process(CalculatorContext* cc) override {
-    const uint64_t generation = *kReady(cc);
+    const bool composed = kComposed(cc).IsConnected();
+    const uint64_t generation = composed ? 0 : *kReady(cc);
     bool presented = false;
-    if (generation != 0) {
+    if (composed || generation != 0) {
       ABSL_RETURN_IF_ERROR(helper_.RunInGlContext([&] {
         return UsePreviewWindow(
             *surface_, generation, [&](EGLDisplay display, EGLSurface window)
                                        -> absl::Status {
+              if (composed) {
+                const auto& frame = *kComposed(cc);
+                glDisable(GL_DEPTH_TEST);
+                glDisable(GL_SCISSOR_TEST);
+                glDisable(GL_BLEND);
+                ABSL_ASSIGN_OR_RETURN(bool drawable,
+                    FitPreviewWindow(display, window, frame.width(), frame.height()));
+                if (!drawable) return absl::OkStatus();
+                ABSL_RETURN_IF_ERROR(DrawComposed(frame));
+              }
 #ifdef EGL_ANDROID_presentation_time
               if (surface_->update_presentation_time) {
                 static const auto set_presentation_time =
@@ -497,9 +534,39 @@ class TiledPreviewPresentCalculator : public api2::Node {
     return absl::OkStatus();
   }
 
+  absl::Status Close(CalculatorContext*) override {
+    if (program_ == 0) return absl::OkStatus();
+    return helper_.RunInGlContext([this] {
+      glDeleteProgram(program_);
+      return absl::OkStatus();
+    });
+  }
+
  private:
+  absl::Status DrawComposed(const GpuBuffer& frame) {
+    AndroidTraceSection trace("DG AVC display draw");
+    if (program_ == 0) {
+      const std::string fragment = absl::StrCat("#version 300 es\n", kCameraFragment);
+      GlhCreateProgram(kCameraVertex, fragment.c_str(), 0, nullptr, nullptr, &program_);
+      RET_CHECK(program_ != 0) << "Could not compile the composed preview shader";
+      glUseProgram(program_);
+      glUniform1i(glGetUniformLocation(program_, "camera_texture"), 0);
+      glUniformMatrix4fv(glGetUniformLocation(program_, "camera_transform"), 1, GL_FALSE,
+                         kFramebufferTransform.data());
+    } else {
+      glUseProgram(program_);
+    }
+    const auto source = helper_.CreateSourceTexture(frame);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(source.target(), source.name());
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindTexture(source.target(), 0);
+    return absl::OkStatus();
+  }
+
   GlCalculatorHelper helper_;
   EglSurfaceHolder* surface_ = nullptr;
+  GLuint program_ = 0;
   bool first_frame_sent_ = false;
 };
 

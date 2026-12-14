@@ -85,7 +85,7 @@ async function join(event) {
     const answer = await receiveVideo(session, offer, iceServers);
     await fetch(answerUrl, {
       method: "PUT", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(answer), signal,
+      body: JSON.stringify(answer), signal: requestSignal(signal),
     }).then(verifyHttp);
     tokenInput.value = "";
   } catch (error) {

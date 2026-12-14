@@ -24,27 +24,44 @@ function verifyHttp(response) {
   throw new Error("Firebase returned HTTP " + response.status + ".");
 }
 
-async function readDescription(url, signal, kind) {
-  const value = await fetch(url, {signal, cache: "no-store"}).then(verifyHttp).then(r => r.json());
-  if (value !== null) return value;
+function requestSignal(signal, timeout = 10_000) {
+  if (typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
+    return AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  }
+  const combined = new AbortController();
+  const cancel = () => combined.abort(signal.reason);
+  const timer = setTimeout(() => combined.abort(new DOMException("The request timed out.", "TimeoutError")), timeout);
+  combined.signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }, {once: true});
+  if (signal.aborted) cancel();
+  else signal.addEventListener("abort", cancel, {once: true});
+  return combined.signal;
+}
 
+function readDescription(url, signal, kind) {
+  const deadline = requestSignal(signal, 120_000);
   return new Promise((resolve, reject) => {
+    if (deadline.aborted) throw deadline.reason;
     const listener = new EventSource(url);
-    const timer = setTimeout(() => finish(new Error("Timed out waiting for the WebRTC " + kind + ".")), 120_000);
-    const abort = () => finish(signal.reason);
+    let description = {};
+    const abort = () => finish(deadline.reason.name === "TimeoutError"
+      ? new Error("Timed out waiting for the WebRTC " + kind + ".") : deadline.reason);
     function finish(error, description) {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
+      deadline.removeEventListener("abort", abort);
       listener.close();
       if (error) reject(error);
       else resolve(description);
     }
-    async function onUpdate(event) {
+    function onUpdate(event) {
       try {
-        const update = JSON.parse(event.data);
-        const description = event.type === "put" && update.path === "/" ? update.data :
-          await fetch(url, {signal, cache: "no-store"}).then(verifyHttp).then(r => r.json());
-        if (description !== null) finish(null, description);
+        const {path, data} = JSON.parse(event.data);
+        // Firebase sends the current value as the first put at the root.
+        if (path === "/" && event.type === "put") description = data ?? {};
+        else if (path === "/") description = {...description, ...data};
+        else if (path === "/type" || path === "/sdp") description = {...description, [path.slice(1)]: data};
+        if (description.type != null && description.sdp != null) finish(null, description);
       } catch (error) {
         finish(error);
       }
@@ -56,8 +73,7 @@ async function readDescription(url, signal, kind) {
     listener.addEventListener("error", () => {
       if (listener.readyState === EventSource.CLOSED) finish(new Error("The Firebase listener closed."));
     });
-    signal.addEventListener("abort", abort, {once: true});
-    if (signal.aborted) abort();
+    deadline.addEventListener("abort", abort, {once: true});
   });
 }
 

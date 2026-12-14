@@ -21,6 +21,7 @@ import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.lingxi.datagraph.mediapipe.H264GraphCodec;
 
 /** The sample's foreground share controls. Room credentials live only in the call. */
 final class WebRtcShare {
@@ -179,15 +180,16 @@ final class WebRtcShare {
           return;
         }
         long call = handle;
-        node.startVideoOutput(size, (buffer, offset, length, ptsUs, config) ->
-            WebRtcNative.packet(call, buffer, offset, length, ptsUs, config), error -> {
-          if (handle == call) {
-            Log.e(TAG, "AVC output failed", error);
-            stop();
-            showMessage("The AVC encoder could not start or continue.");
-          }
+        long[] sample = new long[5];
+        node.startEncodedPackets(packet -> {
+          H264GraphCodec.retainAccessUnit(packet, sample);
+          return WebRtcNative.packet(call, sample[0], (int) sample[1], sample[2], sample[3],
+              packet.getTimestamp(), sample[4] != 0);
         });
         encoderStarted = true;
+      } else if (encoderStarted && WebRtcNative.takeKeyframeRequest(handle)) {
+        MediaPipeSurfaceNode node = source.get();
+        if (node != null) node.requestVideoKeyframe();
       }
       main.postDelayed(poll, 250);
     } catch (JSONException | RuntimeException error) {

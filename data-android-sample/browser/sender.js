@@ -33,7 +33,9 @@ function stop(session, message) {
   startButton.disabled = false;
   stopButton.disabled = true;
   showStatus(message);
-  session.created?.then(() => fetch(session.roomUrl, {method: "DELETE", keepalive: true}))
+  session.created?.finally(() => fetch(session.roomUrl, {
+    method: "DELETE", keepalive: true, signal: AbortSignal.timeout(4_000),
+  }))
     .catch(() => {});
 }
 
@@ -99,7 +101,7 @@ async function publish(event) {
     const offer = peer.localDescription;
     if (!offer?.sdp.includes("a=candidate:")) throw new Error("No ICE candidate gathered. Check STUN/TURN settings.");
     await fetch(offerUrl, {
-      method: "PUT", headers: {"Content-Type": "application/json"}, signal,
+      method: "PUT", headers: {"Content-Type": "application/json"}, signal: requestSignal(signal),
       body: JSON.stringify({type: offer.type, sdp: offer.sdp}),
     }).then(verifyHttp);
     roomInput.value = room;

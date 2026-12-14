@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto2";
+
+package mediapipe;
+
+import "mediapipe/framework/calculator.proto";
+
+message H264CodecOptions {
+  extend .mediapipe.CalculatorOptions {
+    optional H264CodecOptions ext = 431706291;
+  }
+
+  optional int32 width = 1 [default = 1280];
+  optional int32 height = 2 [default = 720];
+  optional int32 fps = 3 [default = 30];
+  optional int32 bit_rate = 4 [default = 2800000];
+  optional int32 keyframe_interval_seconds = 5 [default = 1];
+  optional bool orient_to_input = 6 [default = true];
+  optional bool start_enabled = 7 [default = true];
+  optional bool require_hardware = 8 [default = true];
+}

@@ -7,4 +7,8 @@ license = "Apache-2.0"
 description = "Video bitstream handling for platform media codecs"
 
 [dependencies]
+bytes = "1"
 h264-reader = "0.8"
+
+[lib]
+crate-type = ["rlib", "staticlib"]

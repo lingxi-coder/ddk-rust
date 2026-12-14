@@ -61,8 +61,7 @@ fn video_accepts_the_payload_type_negotiated_by_an_external_offer() {
             .take()
             .unwrap()
             .unwrap()
-            .packet()
-            .unwrap()
+            .into_packet()
             .header
             .payload_type,
         102

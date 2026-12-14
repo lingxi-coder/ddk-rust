@@ -6,6 +6,9 @@ android_library(
 
 android_library(
     name = "avc_surface_decoder",
-    srcs = ["src/org/lingxi/datagraph/codec/AvcSurfaceDecoder.java"],
+    srcs = [
+        "src/org/lingxi/datagraph/codec/AvcLinearInput.java",
+        "src/org/lingxi/datagraph/codec/AvcSurfaceDecoder.java",
+    ],
     visibility = ["//visibility:public"],
 )

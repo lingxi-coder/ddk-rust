@@ -8,4 +8,5 @@ final class DataGraphNative {
   private DataGraphNative() {}
 
   static native String setRunning(MediaPipeSurfaceNode endpoint, boolean running);
+  static native boolean hasWebRtc();
 }

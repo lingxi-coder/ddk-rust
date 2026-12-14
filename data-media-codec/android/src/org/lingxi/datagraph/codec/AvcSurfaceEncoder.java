@@ -5,13 +5,17 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Surface;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -39,12 +43,19 @@ public final class AvcSurfaceEncoder implements AutoCloseable {
 
   public static AvcSurfaceEncoder start(int width, int height, int fps, int bitRate, int level,
       EncodedOutput output, Consumer<Throwable> onFailure) throws IOException {
+    return start(width, height, fps, bitRate, level, 1, false, output, onFailure);
+  }
+
+  public static AvcSurfaceEncoder start(int width, int height, int fps, int bitRate, int level,
+      int keyframeIntervalSeconds, boolean requireHardware,
+      EncodedOutput output, Consumer<Throwable> onFailure) throws IOException {
     MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
     format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
         MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
     format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
     format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-    format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+    format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, keyframeIntervalSeconds);
+    if (Build.VERSION.SDK_INT >= 29) format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
     format.setInteger(MediaFormat.KEY_LEVEL, level);
     format.setInteger(MediaFormat.KEY_PROFILE,
         MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline);
@@ -63,6 +74,12 @@ public final class AvcSurfaceEncoder implements AutoCloseable {
     Drain drain = new Drain(output, onFailure);
     Surface input = null;
     try {
+      boolean hardware = Build.VERSION.SDK_INT >= 29 && codec.getCodecInfo().isHardwareAccelerated();
+      if (requireHardware && !hardware) {
+        throw new IllegalStateException("AVC hardware encoder is unavailable. Selected " + name);
+      }
+      Log.i("DataMediaCodec", "AVC encode " + name + " hardware=" + hardware
+          + " " + width + "x" + height);
       callbacks.start();
       codec.setCallback(drain, new Handler(callbacks.getLooper()));
       codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -83,6 +100,28 @@ public final class AvcSurfaceEncoder implements AutoCloseable {
   /** The encoder owns this Surface. Finish rendering before closing the encoder. */
   public Surface inputSurface() {
     return input;
+  }
+
+  public void requestKeyframe() {
+    if (!closed.get()) {
+      new Handler(callbackThread.getLooper()).post(() -> {
+        try {
+          if (!closed.get()) drain.requestKeyframe(codec);
+        } catch (RuntimeException | LinkageError failure) {
+          drain.fail(failure);
+        }
+      });
+    }
+  }
+
+  public void finish() throws InterruptedException {
+    if (!closed.get()) {
+      codec.signalEndOfInputStream();
+      if (!drain.eos.await(2, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("Timed out draining the AVC encoder");
+      }
+      if (drain.failure != null) throw new IllegalStateException("AVC encoding failed", drain.failure);
+    }
   }
 
   @Override public void close() {
@@ -120,6 +159,8 @@ public final class AvcSurfaceEncoder implements AutoCloseable {
     private final EncodedOutput output;
     private final Consumer<Throwable> onFailure;
     private final AtomicBoolean delivering = new AtomicBoolean(true);
+    private final CountDownLatch eos = new CountDownLatch(1);
+    private volatile Throwable failure;
     private long lastKeyframeRequestMs = -KEYFRAME_REQUEST_INTERVAL_MS;
 
     Drain(EncodedOutput output, Consumer<Throwable> onFailure) {
@@ -162,6 +203,7 @@ public final class AvcSurfaceEncoder implements AutoCloseable {
           codec.releaseOutputBuffer(index, false);
         }
         if (requestKeyframe && delivering.get()) requestKeyframe(codec);
+        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) eos.countDown();
       } catch (RuntimeException | LinkageError failure) {
         fail(failure);
       }
@@ -195,7 +237,10 @@ public final class AvcSurfaceEncoder implements AutoCloseable {
     }
 
     private void fail(Throwable failure) {
-      if (delivering.compareAndSet(true, false)) onFailure.accept(failure);
+      boolean notify = delivering.compareAndSet(true, false);
+      if (notify) this.failure = failure;
+      eos.countDown();
+      if (notify) onFailure.accept(failure);
     }
   }
 }

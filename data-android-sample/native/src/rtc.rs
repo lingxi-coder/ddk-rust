@@ -42,3 +42,26 @@ pub(super) fn runtime() -> Result<&'static Runtime, String> {
         .as_ref()
         .map_err(|error| error.to_string())
 }
+
+#[cfg(target_os = "android")]
+pub(super) fn trace_rtp(direction: &str, pts_us: u64, rtp_timestamp: u32) {
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn ATrace_isEnabled() -> bool;
+        fn ATrace_beginSection(section: *const std::ffi::c_char);
+        fn ATrace_endSection();
+    }
+
+    if unsafe { ATrace_isEnabled() } {
+        let name =
+            std::ffi::CString::new(format!("DG AVC RTP {direction} {pts_us} {rtp_timestamp}"))
+                .expect("trace marker has no nulls");
+        unsafe {
+            ATrace_beginSection(name.as_ptr());
+            ATrace_endSection();
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn trace_rtp(_: &str, _: u64, _: u32) {}

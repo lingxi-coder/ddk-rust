@@ -123,6 +123,31 @@ pub struct Transport {
     screen: Option<crate::video_track::VideoTrack>,
 }
 
+/// A separate handle so RTCP feedback never blocks the RTP receiver.
+#[derive(Clone)]
+pub struct VideoKeyframeRequester(Arc<dyn PeerConnection>);
+
+impl VideoKeyframeRequester {
+    pub async fn request(&self, ssrc: u32) -> Result<()> {
+        use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+
+        for receiver in self.0.get_receivers().await {
+            let track = receiver.track();
+            if track.ssrcs().await.contains(&ssrc) {
+                let pli = PictureLossIndication {
+                    sender_ssrc: 0,
+                    media_ssrc: ssrc,
+                };
+                return track
+                    .write_rtcp(vec![Box::new(pli)])
+                    .await
+                    .map_err(|_| "keyframe request failed");
+            }
+        }
+        Err("video track not available")
+    }
+}
+
 impl Transport {
     fn remote_candidate_limit(&self) -> usize {
         if self.video_incoming.is_some() {
@@ -193,19 +218,24 @@ impl Transport {
         if video {
             crate::video_track::VideoTrack::register_codec(&mut media, video_codec)?;
         }
-        let (incoming, ingress, video_incoming) = if video_receive {
+        let (incoming, mut ingress, video_incoming) = if video_receive {
             let (audio, ingress, video) = crate::incoming::Incoming::with_video();
             (audio, ingress, Some(video))
         } else {
             let (audio, ingress) = crate::incoming::Incoming::new();
             (audio, ingress, None)
         };
-        let camera = video_send
-            .then(|| crate::video_track::VideoTrack::new(crate::VideoSource::Camera, video_codec))
-            .transpose()?;
-        let screen = (video_send && screen_track)
-            .then(|| crate::video_track::VideoTrack::new(crate::VideoSource::Screen, video_codec))
-            .transpose()?;
+        let mut outgoing_video = |enabled: bool, source| {
+            enabled
+                .then(|| {
+                    let (track, notify) = crate::video_track::VideoTrack::new(source, video_codec)?;
+                    ingress.observe_keyframes(track.ssrc, notify);
+                    Ok::<_, &'static str>(track)
+                })
+                .transpose()
+        };
+        let camera = outgoing_video(video_send, crate::VideoSource::Camera)?;
+        let screen = outgoing_video(video_send && screen_track, crate::VideoSource::Screen)?;
         let gathered = Arc::new(Notify::new());
         let (accepted_tx, mut accepted_rx) = tokio::sync::mpsc::channel(1);
         // Upstream defaults exhaust checks after 1.4s, including checks sent before
@@ -269,7 +299,7 @@ impl Transport {
                     ..Default::default()
                 };
                 if connection
-                    .add_transceiver_from_track(track.track.clone(), Some(init))
+                    .add_transceiver_from_track(track.track(), Some(init))
                     .await
                     .is_err()
                 {
@@ -768,18 +798,41 @@ impl Transport {
         bytes: Vec<u8>,
         duration: Duration,
     ) -> Result<()> {
+        self.outgoing_video(source)?.send(bytes, duration).await
+    }
+
+    /// Send one Annex B picture stamped with its capture PTS in microseconds.
+    /// Returns the associated 90 kHz RTP timestamp for measurement or correlation.
+    pub async fn send_h264_at(
+        &self,
+        source: crate::VideoSource,
+        bytes: bytes::Bytes,
+        pts_us: u64,
+    ) -> Result<u32> {
+        self.outgoing_video(source)?.send_at(bytes, pts_us).await
+    }
+
+    /// Coalesced PLI/FIR feedback addressed to this outgoing track.
+    pub fn subscribe_video_keyframes(
+        &self,
+        source: crate::VideoSource,
+    ) -> Result<watch::Receiver<()>> {
+        Ok(self.outgoing_video(source)?.keyframes.clone())
+    }
+
+    fn outgoing_video(
+        &self,
+        source: crate::VideoSource,
+    ) -> Result<&crate::video_track::VideoTrack> {
         if self.closed {
             return Err("peer closed");
         }
-        let track = match source {
+        match source {
             crate::VideoSource::Camera => &self.camera,
             crate::VideoSource::Screen => &self.screen,
-        };
-        track
-            .as_ref()
-            .ok_or("video not enabled")?
-            .send(bytes, duration)
-            .await
+        }
+        .as_ref()
+        .ok_or("video not enabled")
     }
     pub fn set_video_suppressed(&self, suppressed: bool) -> Result<()> {
         self.video_incoming
@@ -803,22 +856,11 @@ impl Transport {
     }
 
     pub async fn request_video_keyframe(&self, ssrc: u32) -> Result<()> {
-        use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+        self.video_keyframe_requester().request(ssrc).await
+    }
 
-        for receiver in self.connection.get_receivers().await {
-            let track = receiver.track();
-            if track.ssrcs().await.contains(&ssrc) {
-                let pli = PictureLossIndication {
-                    sender_ssrc: 0,
-                    media_ssrc: ssrc,
-                };
-                return track
-                    .write_rtcp(vec![Box::new(pli)])
-                    .await
-                    .map_err(|_| "keyframe request failed");
-            }
-        }
-        Err("video track not available")
+    pub fn video_keyframe_requester(&self) -> VideoKeyframeRequester {
+        VideoKeyframeRequester(self.connection.clone())
     }
 
     pub fn set_playback_suppressed(&self, suppressed: bool) -> Result<()> {

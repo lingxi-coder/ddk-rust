@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "composed_video"
+input_stream: "h264_control"
+output_stream: "h264_output"
+
+node {
+  calculator: "H264EncodeCalculator"
+  input_stream: "VIDEO:composed_video"
+  input_stream: "CONTROL:h264_control"
+  output_stream: "H264:h264_output"
+  options {
+    [mediapipe.H264CodecOptions.ext] {
+      width: 1280
+      height: 720
+      fps: 30
+      bit_rate: 2800000
+      keyframe_interval_seconds: 1
+      start_enabled: false
+    }
+  }
+}

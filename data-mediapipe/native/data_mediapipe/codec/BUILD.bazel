@@ -1,0 +1,65 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//mediapipe/framework/port:build_config.bzl", "mediapipe_proto_library")
+
+package(default_visibility = ["//visibility:public"])
+
+mediapipe_proto_library(
+    name = "h264_codec_options_proto",
+    srcs = ["h264_codec_options.proto"],
+    deps = ["//mediapipe/framework:calculator_proto"],
+)
+
+cc_library(
+    name = "h264_calculators",
+    srcs = [
+        "h264_backend.cc",
+        "h264_calculators.cc",
+    ] + select({
+        "//mediapipe:android": ["h264_android.cc"],
+        "//conditions:default": [],
+    }),
+    hdrs = [
+        "h264_access_unit.h",
+        "h264_backend.h",
+    ],
+    alwayslink = 1,
+    deps = [
+        ":h264_codec_options_cc_proto",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework:graph_service",
+        "//mediapipe/framework:subgraph",
+        "//mediapipe/framework/stream_handler:immediate_input_stream_handler",
+        "//mediapipe/framework/tool:status_util",
+        "//mediapipe/gpu:gpu_buffer",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+    ] + select({
+        "//mediapipe:android": [
+            "//data_media_codec_native:annex_b",
+            "//mediapipe/framework/port:android_trace_section",
+            "//mediapipe/gpu:gl_base",
+            "//mediapipe/gpu:gl_context",
+            "//mediapipe/gpu:gl_context_options_cc_proto",
+            "//mediapipe/gpu:gl_texture_buffer",
+            "//mediapipe/gpu:gpu_service",
+            "//mediapipe/gpu:gpu_shared_data_internal",
+            "//mediapipe/java/com/google/mediapipe/framework/jni:mediapipe_framework_jni",
+            "@com_google_absl//absl/strings",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "h264_calculators_test",
+    srcs = ["h264_calculators_test.cc"],
+    deps = [
+        ":h264_calculators",
+        "//mediapipe/framework:calculator_framework",
+        "//mediapipe/framework/port:parse_text_proto",
+        "//mediapipe/gpu:gpu_buffer",
+        "@com_google_googletest//:gtest_main",
+    ],
+)

@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [features]
 webrtc = [
+    "dep:bytes",
     "dep:data-media-codec",
     "dep:data-webrtc",
     "dep:data-webrtc-firebase",
@@ -24,6 +25,7 @@ webrtc = [
 ]
 
 [dependencies]
+bytes = { version = "1", optional = true }
 data-graph = { path = "../../data-graph" }
 data-media-codec = { path = "../../data-media-codec", optional = true }
 data-webrtc = { path = "../../data-webrtc", optional = true }

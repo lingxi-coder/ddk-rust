@@ -1,14 +1,13 @@
 # Android detection over WebRTC
 
-The Android sample runs the existing CameraX and MediaPipe vision graph as a
-Data Graph surface node. MediaPipe composites the latest detections, track
-labels and tile boundaries into one GPU texture. The Android display consumes
-that texture, and the [MediaPipe AVC output adapter](../../data-mediapipe/android)
-renders it into a `MediaCodec` input Surface from a separate shared EGL
-context. The encoder branch can keep one pending GPU frame, so it can discard
-late frames without waiting for the network. [Data Media Codec](../../data-media-codec)
-owns the Android AVC encoder and converts its compressed output to Annex B.
-The sample queues the access units for `data-webrtc` to send as H.264 RTP.
+The Android sample keeps CameraX and detection on the existing MediaPipe graph.
+While sharing, it draws the latest tracks and tile boundaries once into a GPU
+texture. The local display and `H264EncodeCalculator` use that texture.
+The encoder draws into a `MediaCodec` input Surface on its own EGL context.
+The encoder branch can keep one pending GPU frame, allowing it to discard
+late frames without waiting for the network. The sample queues the resulting
+Annex B access units for `data-webrtc` to send as H.264 RTP.
+[Send graph](../app/webrtc_h264_send.pbtxt)
 
 The sample sends video. The browser uses its native WebRTC H.264 decoder.
 [Firebase Realtime Database](../../data-webrtc-firebase) exchanges SDP and ICE
@@ -27,9 +26,11 @@ adb shell am start -n org.lingxi.datagraph.camera/.MainActivity --ez webrtc_rece
    URL, the browser UID and ID token, and the invited Android UID. Select **Start camera**.
 2. On Android choose **Receive WebRTC**. Enter the same database URL, the Room ID
    from the sender, and the invited Android user's Firebase ID token.
-3. Android answers the offer, uses `MediaCodec` to decode into MediaPipe's input
-   Surface, and displays the composited detection and tracking output. The receiver
-   mode works without camera permission. Copy a fresh room ID for each new session.
+3. Android answers the offer and passes received H.264 pictures to
+   `H264DecodeCalculator`. The node decodes to a Surface and publishes its GPU
+   frames for detection, tracking and display. The receiver mode works without
+   camera permission. Copy a fresh room ID for each new session.
+   [Receive graph](../app/webrtc_h264_receive.pbtxt)
 
 Other WebRTC publishers can use this same Firebase room format. Send one H.264
 Constrained Baseline video track using packetization mode 1, carry SPS/PPS in the

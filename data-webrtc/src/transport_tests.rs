@@ -11,6 +11,67 @@ use webrtc::data_channel::RTCDataChannelState;
 struct RemoteEvents(mpsc::Sender<Arc<dyn DataChannel>>, Arc<Notify>);
 
 #[tokio::test]
+async fn h264_capture_timestamps_and_pli_cross_the_rtp_transport_in_both_directions() {
+    timeout(Duration::from_secs(12), async {
+        let config = |answerer| crate::SessionConfig {
+            audio: false,
+            video: true,
+            data_channel: false,
+            video_codec: crate::VideoCodec::H264,
+            screen_track: false,
+            bind_addresses: vec!["127.0.0.1:0".into()],
+            answerer,
+            ..Default::default()
+        };
+        let mut caller = Transport::with_config(config(false)).await.unwrap();
+        let mut callee = Transport::with_config(config(true)).await.unwrap();
+        let answer = callee.answer(caller.offer().await.unwrap()).await.unwrap();
+        assert_eq!(
+            caller.apply_answer(answer).await.unwrap(),
+            AnswerOutcome::Ready
+        );
+        callee.wait_ready().await.unwrap();
+        verify_h264_and_feedback(&caller, &mut callee).await;
+        verify_h264_and_feedback(&callee, &mut caller).await;
+        caller.close().await.unwrap();
+        callee.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+async fn verify_h264_and_feedback(sender: &Transport, receiver: &mut Transport) {
+    use crate::{H264RtpReceiver, VideoSource};
+    use bytes::Bytes;
+
+    let mut feedback = sender
+        .subscribe_video_keyframes(VideoSource::Camera)
+        .unwrap();
+    receiver.set_video_suppressed(false).unwrap();
+    let mut rtp = H264RtpReceiver::default();
+    let mut previous = None;
+    for (pts, expected_delta) in [(1_000_000, 0), (1_033_333, 2_999), (1_100_000, 6_001)] {
+        let idr = Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x80]);
+        sender
+            .send_h264_at(VideoSource::Camera, idr.clone(), pts)
+            .await
+            .unwrap();
+        rtp.push(receiver.receive_video_packet().await.unwrap().unwrap());
+        let picture = rtp.pop().expect("one marked packet completes the picture");
+        assert_eq!(picture.bytes, idr);
+        if let Some(previous) = previous {
+            assert_eq!(picture.timestamp.wrapping_sub(previous), expected_delta);
+        }
+        previous = Some(picture.timestamp);
+    }
+    receiver
+        .request_video_keyframe(rtp.ssrc().unwrap())
+        .await
+        .unwrap();
+    feedback.changed().await.unwrap();
+}
+
+#[tokio::test]
 async fn embedded_offer_and_answer_roles_exchange_exact_bytes() {
     timeout(Duration::from_secs(30), async {
         let mut host = Transport::new_with_video().await.unwrap();
@@ -350,10 +411,10 @@ async fn camera_and_screen_rtp_do_not_poison_audio_ingress() {
             .build();
         let (mut media, mut audio) = crate::audio_track::AudioTrack::new().unwrap();
         crate::video_track::VideoTrack::register_codec(&mut media, crate::VideoCodec::Vp8).unwrap();
-        let camera =
+        let (camera, _) =
             crate::video_track::VideoTrack::new(crate::VideoSource::Camera, crate::VideoCodec::Vp8)
                 .unwrap();
-        let screen =
+        let (screen, _) =
             crate::video_track::VideoTrack::new(crate::VideoSource::Screen, crate::VideoCodec::Vp8)
                 .unwrap();
         let remote = PeerConnectionBuilder::new()
@@ -365,8 +426,8 @@ async fn camera_and_screen_rtp_do_not_poison_audio_ingress() {
             .await
             .unwrap();
         remote.add_track(audio.track.clone()).await.unwrap();
-        remote.add_track(camera.track.clone()).await.unwrap();
-        remote.add_track(screen.track.clone()).await.unwrap();
+        remote.add_track(camera.track()).await.unwrap();
+        remote.add_track(screen.track()).await.unwrap();
         let mut local = Transport::new_with_video().await.unwrap();
         remote
             .set_remote_description(

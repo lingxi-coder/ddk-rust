@@ -32,14 +32,20 @@ ndk_tools="${linkers[0]%/*}"
 export CARGO_TARGET_DIR="$build_dir/rust"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${linkers[0]}"
 cargo_features=()
+webrtc_flags=()
 if [[ "${DATA_GRAPH_ANDROID_WEBRTC:-0}" == 1 ]]; then
   cargo_features+=(--features=webrtc)
+  webrtc_flags+=(--define=sample_webrtc=enabled)
   export CC_aarch64_linux_android="${CC_aarch64_linux_android:-${linkers[0]}}"
   export CXX_aarch64_linux_android="${CXX_aarch64_linux_android:-${linkers[0]}++}"
   export AR_aarch64_linux_android="${AR_aarch64_linux_android:-$ndk_tools/llvm-ar}"
 fi
 cargo +1.95.0 build --release --locked --target aarch64-linux-android \
   --manifest-path "$sample_dir/native/Cargo.toml" ${cargo_features[@]+"${cargo_features[@]}"}
+if [[ "${DATA_GRAPH_ANDROID_WEBRTC:-0}" == 1 ]]; then
+  cargo +1.95.0 build --release --locked --target aarch64-linux-android \
+    --manifest-path "$repo_dir/data-media-codec/Cargo.toml"
+fi
 
 # Use the project's MediaPipe workspace and add SDK rules in an isolated build directory.
 mkdir -p "$app_package"
@@ -99,6 +105,13 @@ mv -f "$workspace/MODULE.bazel.in" "$workspace/MODULE.bazel"
 ln -sfn "$repo_dir/data-mediapipe/native/data_mediapipe" "$workspace/data_mediapipe"
 ln -sfn "$repo_dir/data-mediapipe/android" "$workspace/data_mediapipe_android"
 ln -sfn "$repo_dir/data-media-codec/android" "$workspace/data_media_codec_android"
+mkdir -p "$workspace/data_media_codec_native"
+ln -sfn "$repo_dir/data-media-codec/native/BUILD.bazel" "$workspace/data_media_codec_native/BUILD.bazel"
+ln -sfn "$repo_dir/data-media-codec/native/annex_b.h" "$workspace/data_media_codec_native/annex_b.h"
+if [[ "${DATA_GRAPH_ANDROID_WEBRTC:-0}" == 1 ]]; then
+  ln -sfn "$CARGO_TARGET_DIR/aarch64-linux-android/release/libdata_media_codec.a" \
+    "$workspace/data_media_codec_native/libdata_media_codec.a"
+fi
 ln -sfn "$repo_dir/data-ocr/native/data_ocr" "$workspace/data_ocr"
 for entry in "$sample_dir/app"/*; do
   ln -sfn "$entry" "$app_package/${entry##*/}"
@@ -230,6 +243,6 @@ cd "$workspace"
 bazelisk "${startup_flags[@]}" build -c opt --config=android_arm64 --jobs=8 \
   --lockfile_mode=off ${runtime_flags[@]+"${runtime_flags[@]}"} \
   ${host_flags[@]+"${host_flags[@]}"} ${detector_flags[@]+"${detector_flags[@]}"} \
-  "$@" "//android_sample:$apk_target"
+  ${webrtc_flags[@]+"${webrtc_flags[@]}"} "$@" "//android_sample:$apk_target"
 install -m 0644 "bazel-bin/android_sample/$apk_target.apk" "$build_dir/$apk_name"
 printf 'APK: %s\n' "$build_dir/$apk_name"

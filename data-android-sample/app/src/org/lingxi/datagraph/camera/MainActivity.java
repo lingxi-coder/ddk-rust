@@ -19,6 +19,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.activity.ComponentActivity;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission;
@@ -36,7 +37,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
   private MediaPipeSurfaceNode session;
   private WebRtcShare sharing;
   private WebRtcReceive receiving;
-  private WebRtcSurfaceInput remoteInput;
+  private WebRtcVideoInput remoteInput;
   private long remoteVersion;
   private boolean remoteVideoVisible;
   private boolean resumed;
@@ -90,12 +91,16 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
           view.setPadding(padding, padding, padding, padding + bottom);
           return insets;
         });
-    if (getIntent().getBooleanExtra("webrtc_receive", false)) {
+    boolean receiveWebRtc = getIntent().getBooleanExtra("webrtc_receive", false);
+    boolean sendWebRtc = getIntent().getBooleanExtra("webrtc", false);
+    if ((receiveWebRtc || sendWebRtc) && !DataGraphNative.hasWebRtc()) {
+      Toast.makeText(this, "Build the sample with DATA_GRAPH_ANDROID_WEBRTC=1.", Toast.LENGTH_LONG).show();
+    } else if (receiveWebRtc) {
       receiving = new WebRtcReceive(this, this::joinRemote, this::leaveRemote);
       status.setText("Join a WebRTC room");
       container.addView(receiving.view(),
           new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP));
-    } else if (getIntent().getBooleanExtra("webrtc", false)) {
+    } else if (sendWebRtc) {
       sharing = new WebRtcShare(this, () -> session, () -> previewFrameSize);
       container.addView(sharing.view(),
           new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP));
@@ -189,7 +194,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
   private void joinRemote(String settings) {
     long version = ++remoteVersion;
     remoteVideoVisible = false;
-    remoteInput = new WebRtcSurfaceInput(settings, message -> runOnUiThread(() -> {
+    remoteInput = new WebRtcVideoInput(getApplicationContext(), settings, message -> runOnUiThread(() -> {
       if (remoteVersion == version && !remoteVideoVisible && !message.contentEquals(status.getText())) {
         status.setText(message);
       }

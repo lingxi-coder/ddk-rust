@@ -1,23 +1,27 @@
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use data_webrtc::{RtcSession, SessionConfig, VideoCodec, VideoDirection, VideoSource};
+use bytes::Bytes;
+use data_webrtc::{
+    MAX_H264_FRAME_BYTES, RTCPeerConnectionState, RtcSession, SessionConfig, VideoCodec,
+    VideoDirection, VideoSource,
+};
 use data_webrtc_firebase::{FirebaseSignaling, RoomId};
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{JByteBuffer, JClass, JString};
+use jni::objects::{JClass, JString};
 use jni::strings::JNIString;
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
 use jni::{EnvUnowned, jni_str};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
-use crate::rtc::{Server, ice_config, runtime};
-use crate::video::{EncodedFrame, VideoQueue};
+use crate::rtc::{Server, ice_config, runtime, trace_rtp};
+use crate::video::VideoQueue;
 
-const MAX_PACKET_BYTES: usize = 4 * 1024 * 1024;
-const FRAME_DURATION_US: i64 = 33_333;
+const SEND_RECOVERY_BUDGET: Duration = Duration::from_secs(3);
 static PUBLISHER: Mutex<Option<Arc<Publisher>>> = Mutex::new(None);
 static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
 
@@ -54,12 +58,12 @@ async fn publish(
     offerer: String,
     answerer: String,
     mut cancel: watch::Receiver<bool>,
-    mut frames: mpsc::Receiver<EncodedFrame>,
 ) {
     let room = publisher.room;
     let mut session = None;
     let mut created = false;
     let result: Result<(), String> = tokio::select! {
+        biased;
         _ = cancel.wait_for(|cancel| *cancel) => Ok(()),
         result = async {
             let peer = session.insert(RtcSession::with_config(config).await.map_err(str::to_owned)?);
@@ -68,16 +72,7 @@ async fn publish(
             firebase.create_room(room, &offerer, &answerer).await.map_err(|e| e.to_string())?;
             publisher.status("waiting", "Waiting for the browser");
             firebase.negotiate_offerer(room, peer, Duration::from_secs(120)).await.map_err(|e| e.to_string())?;
-            publisher.ready.store(true, Ordering::Release);
-            publisher.status("live", "Sharing detection video");
-            let mut previous_pts = None;
-            while let Some(frame) = frames.recv().await {
-                let delta = previous_pts.map_or(FRAME_DURATION_US, |pts| frame.pts_us.saturating_sub(pts));
-                previous_pts = Some(frame.pts_us);
-                let duration = Duration::from_micros(delta.clamp(1, 1_000_000) as u64);
-                peer.send_video(VideoSource::Camera, frame.bytes, duration).await.map_err(str::to_owned)?;
-            }
-            Ok(())
+            send_frames(&publisher, peer).await
         } => result,
     };
     publisher.ready.store(false, Ordering::Release);
@@ -90,6 +85,46 @@ async fn publish(
     }
     if created {
         let _ = tokio::time::timeout(Duration::from_secs(4), firebase.delete_room(room)).await;
+    }
+}
+
+async fn send_frames(publisher: &Publisher, peer: &RtcSession) -> Result<(), String> {
+    let mut keyframes = peer
+        .subscribe_video_keyframes(VideoSource::Camera)
+        .map_err(str::to_owned)?;
+    let mut connection = peer.subscribe_connection_state();
+    let mut send_failure_at: Option<Instant> = None;
+    publisher.ready.store(true, Ordering::Release);
+    publisher.status("live", "Sharing detection video");
+    loop {
+        tokio::select! {
+            biased;
+            state = connection.changed() => {
+                if state.is_err() || matches!(*connection.borrow_and_update(), RTCPeerConnectionState::Closed | RTCPeerConnectionState::Failed) {
+                    return Err("The remote WebRTC connection ended".into());
+                }
+            }
+            feedback = keyframes.changed() => {
+                feedback.map_err(|_| "WebRTC keyframe feedback ended".to_owned())?;
+                publisher.video.next_idr();
+            }
+            frame = publisher.video.receive() => {
+                // A timeout can leave part of an access unit on the wire.
+                // Flush dependent pictures and resume with an IDR in the same room.
+                match peer.send_h264_at(VideoSource::Camera, frame.bytes, frame.pts_us).await {
+                    Ok(timestamp) => {
+                        send_failure_at = None;
+                        trace_rtp("send", frame.pts_us, timestamp);
+                    }
+                    Err(error) => {
+                        publisher.video.next_idr();
+                        if send_failure_at.get_or_insert_with(Instant::now).elapsed() >= SEND_RECOVERY_BUDGET {
+                            return Err(error.into());
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -130,7 +165,7 @@ fn start(settings: Settings) -> Result<jlong, String> {
         return Err("A WebRTC publisher is already active".to_owned());
     }
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    let (video, frames) = VideoQueue::new();
+    let video = VideoQueue::new();
     let (cancel, cancelled) = watch::channel(false);
     let publisher = Arc::new(Publisher {
         handle,
@@ -148,7 +183,6 @@ fn start(settings: Settings) -> Result<jlong, String> {
         offerer_uid,
         answerer_uid,
         cancelled,
-        frames,
     ));
     Ok(handle)
 }
@@ -205,45 +239,87 @@ pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcNative_status<'loc
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// The codec owns the direct buffer until this JNI call returns.
+struct RetainedPicture {
+    data: *const u8,
+    len: usize,
+    owner: *mut c_void,
+    release: unsafe extern "C" fn(*mut c_void),
+}
+
+// The graph hands over an independent reference to immutable bytes. Only the
+// originating library releases it, and its reference count is thread-safe.
+unsafe impl Send for RetainedPicture {}
+
+impl AsRef<[u8]> for RetainedPicture {
+    fn as_ref(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }
+    }
+}
+
+impl Drop for RetainedPicture {
+    fn drop(&mut self) {
+        unsafe { (self.release)(self.owner) };
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcNative_packet<'local>(
-    mut env: EnvUnowned<'local>,
+    _env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    buffer: JByteBuffer<'local>,
-    offset: jint,
+    data: jlong,
     length: jint,
+    owner: jlong,
+    release: jlong,
     pts_us: jlong,
-    config_only: jboolean,
+    idr: jboolean,
 ) -> jboolean {
-    env.with_env(|env| -> jni::errors::Result<_> {
-        let Some(publisher) = current(handle) else {
-            return Ok(JNI_FALSE);
-        };
-        let config_only = config_only != JNI_FALSE;
-        if !config_only && !publisher.ready.load(Ordering::Acquire) {
-            return Ok(JNI_FALSE);
-        }
-        let (Ok(offset), Ok(length)) = (usize::try_from(offset), usize::try_from(length)) else {
-            return Ok(JNI_FALSE);
-        };
-        if length == 0
-            || length > MAX_PACKET_BYTES
-            || offset.saturating_add(length) > env.get_direct_buffer_capacity(&buffer)?
-        {
-            return Ok(JNI_FALSE);
-        }
-        let address = env.get_direct_buffer_address(&buffer)?;
-        // A checked range in the Java buffer remains live for this call. Nothing retains the slice.
-        let data = unsafe { std::slice::from_raw_parts(address.add(offset), length) };
-        Ok(if publisher.video.accept(data, pts_us, config_only) {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        })
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    if owner == 0 || release == 0 {
+        return JNI_FALSE;
+    }
+    // This function pointer comes from H264GraphCodec in the same process.
+    let frame = RetainedPicture {
+        data: data as *const u8,
+        len: usize::try_from(length).unwrap_or(0),
+        owner: owner as *mut c_void,
+        release: unsafe {
+            std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void)>(release as usize)
+        },
+    };
+    let Some(publisher) = current(handle) else {
+        return JNI_FALSE;
+    };
+    if !publisher.ready.load(Ordering::Acquire)
+        || frame.data.is_null()
+        || frame.len == 0
+        || frame.len > MAX_H264_FRAME_BYTES
+        || pts_us < 0
+    {
+        return JNI_FALSE;
+    }
+    if publisher
+        .video
+        .accept(Bytes::from_owner(frame), pts_us as u64, idr != JNI_FALSE)
+    {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_lingxi_datagraph_camera_WebRtcNative_takeKeyframeRequest<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jboolean {
+    if current(handle).is_some_and(|publisher| {
+        publisher.ready.load(Ordering::Acquire) && publisher.video.take_keyframe_request()
+    }) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[unsafe(no_mangle)]

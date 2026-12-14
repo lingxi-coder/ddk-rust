@@ -33,6 +33,7 @@ import com.google.mediapipe.components.FrameProcessor;
 import com.google.mediapipe.formats.proto.DetectionProto.Detection;
 import com.google.mediapipe.framework.AndroidAssetUtil;
 import com.google.mediapipe.framework.Graph;
+import com.google.mediapipe.framework.MediaPipeException;
 import com.google.mediapipe.framework.Packet;
 import com.google.mediapipe.framework.PacketCreator.SyncMode;
 import com.google.mediapipe.framework.PacketGetter;
@@ -44,6 +45,7 @@ import com.google.mediapipe.proto.CalculatorProto.InputStreamInfo;
 import com.google.protobuf.ExtensionRegistryLite;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -58,14 +60,25 @@ import mediapipe.DetectionLabelIdToTextCalculator.DetectionLabelIdToTextCalculat
 import mediapipe.GlContextOptionsOuterClass.GlContextOptions;
 import mediapipe.VisionGraphOptions.DataGraphVisionOptions;
 import mediapipe.YoloTensorsToDetectionsCalculator.YoloTensorsToDetectionsCalculatorOptions;
-import org.lingxi.datagraph.mediapipe.MediaPipeAvcEncoder;
+import org.lingxi.datagraph.mediapipe.H264GraphCodec;
 
 /** One in-process MediaPipe graph from a Surface input to an Android preview surface. */
 final class MediaPipeSurfaceNode {
-  interface SurfaceInput {
-    void start(Surface surface, Consumer<Size> onSize, Consumer<Throwable> onError);
+  interface RemoteVideoInput {
+    void start(Graph graph, Consumer<Size> onSize, Consumer<Throwable> onError);
+    default void requestKeyframe() {}
     void close();
     void awaitClosed();
+  }
+
+  @FunctionalInterface
+  interface EncodedOutput {
+    boolean packet(ByteBuffer bytes, long ptsUs);
+  }
+
+  @FunctionalInterface
+  interface EncodedPacketOutput {
+    boolean packet(Packet packet);
   }
 
   private static final String TAG = "MediaPipeSurfaceNode";
@@ -75,6 +88,12 @@ final class MediaPipeSurfaceNode {
   private static final String OCR_RESULTS = "ocr_results";
   private static final String SEGMENTATION_RESULTS = "segmentation_results";
   private static final String GRAPH = "tiled_detection_surface.binarypb";
+  private static final String SEND_GRAPH = "webrtc_h264_send.binarypb";
+  private static final String RECEIVE_GRAPH = "webrtc_h264_receive.binarypb";
+  private static final String H264_OUTPUT = "h264_output";
+  private static final String H264_CONTROL = "h264_control";
+  private static final String H264_KEYFRAME_REQUEST = "h264_keyframe_request";
+  private static final String COMPOSED = "composed_video";
   private static final String SURFACE = "preview_surface";
   private static final String FIRST_PREVIEW = "first_preview";
   private static final String GPU_PERFORMANCE_CORES = "gpu_performance_cores";
@@ -92,7 +111,7 @@ final class MediaPipeSurfaceNode {
 
   private final ComponentActivity owner;
   private final Surface outputSurface;
-  private final SurfaceInput surfaceInput;
+  private final RemoteVideoInput remoteInput;
   private int targetRotation;
   private final Executor mainExecutor;
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -105,12 +124,15 @@ final class MediaPipeSurfaceNode {
   private final Runnable startupDeadline = this::onStartupTimeout;
   private final Runnable cancelDeadline = this::cancelGraph;
   private final Runnable closeDeadline = this::onCloseTimeout;
+  private final Runnable retryVideoControl = this::flushVideoControl;
   private final AtomicBoolean receivedFrame = new AtomicBoolean();
   private final boolean directPreview;
   private final boolean directCamera;
   private final boolean frameStatsEnabled;
   private final boolean streamPreview;
-  private volatile MediaPipeAvcEncoder videoOutput;
+  private volatile EncodedPacketOutput videoOutput;
+  private long videoControlTimestamp;
+  private int pendingVideoControl = -1;
 
   private ListenableFuture<ProcessCameraProvider> cameraProviderFuture;
   private ProcessCameraProvider cameraProvider;
@@ -121,7 +143,6 @@ final class MediaPipeSurfaceNode {
   private SurfaceOutput previewOutput;
   private ExternalTextureConverter converter;
   private int cameraSurfaces;
-  private Surface inputSurface;
   private boolean startRequested;
   private boolean preparing;
   private volatile boolean previewAttached;
@@ -142,7 +163,7 @@ final class MediaPipeSurfaceNode {
       Surface outputSurface,
       int targetRotation,
       boolean streamPreview,
-      SurfaceInput surfaceInput,
+      RemoteVideoInput remoteInput,
       Consumer<Size> onPreviewFrameSize,
       Runnable onFirstFrame,
       Consumer<String> onVisionStatus,
@@ -151,7 +172,7 @@ final class MediaPipeSurfaceNode {
       Consumer<MediaPipeSurfaceNode> onClosed) {
     this.owner = owner;
     this.outputSurface = outputSurface;
-    this.surfaceInput = surfaceInput;
+    this.remoteInput = remoteInput;
     this.targetRotation = targetRotation;
     this.onPreviewFrameSize = onPreviewFrameSize;
     this.onFirstFrame = onFirstFrame;
@@ -160,9 +181,8 @@ final class MediaPipeSurfaceNode {
     this.onCloseTimedOut = onCloseTimedOut;
     this.onClosed = onClosed;
     this.streamPreview = streamPreview;
-    // The streaming graph publishes the composed texture. The normal preview can render
-    // directly to its window without materializing that texture.
-    directPreview = !streamPreview && !owner.getIntent().getBooleanExtra("copy_surface_pipeline", false);
+    directPreview = streamPreview || remoteInput != null
+        || !owner.getIntent().getBooleanExtra("copy_surface_pipeline", false);
     directCamera = directPreview
         && !"boxtracker".equals(owner.getIntent().getStringExtra("tracker"))
         && !owner.getIntent().getBooleanExtra("copy_camera_texture", false);
@@ -178,7 +198,7 @@ final class MediaPipeSurfaceNode {
     startRequested = true;
     preparing = true;
     mainHandler.postDelayed(startupDeadline, STARTUP_TIMEOUT_MS);
-    if (surfaceInput == null) {
+    if (remoteInput == null) {
       try {
         cameraProviderFuture = ProcessCameraProvider.getInstance(owner.getApplicationContext());
       } catch (RuntimeException | LinkageError failure) {
@@ -215,35 +235,47 @@ final class MediaPipeSurfaceNode {
       }
       assetManagerInitialized = true;
     }
+    if (streamPreview || remoteInput != null) H264GraphCodec.initialize();
     graphPhase = "creating the EGL context and camera texture";
     egl = new EglManager(null);
-    converter = new ExternalTextureConverter(egl.getContext(), 2);
-    converter.setBufferPoolMaxSize(6);
-    converter.setFlipY(true);
-    converter.setUseExternalTexture(directCamera);
-    converter.setUncaughtExceptionHandler((thread, error) -> reportError(error));
+    if (remoteInput == null) {
+      converter = new ExternalTextureConverter(egl.getContext(), 2);
+      converter.setBufferPoolMaxSize(6);
+      converter.setFlipY(true);
+      converter.setUseExternalTexture(directCamera);
+      converter.setUncaughtExceptionHandler((thread, error) -> reportError(error));
+    }
     if (stopped) {
       return;
     }
     graphPhase = "assembling the graph";
-    boolean useDirectCamera = directCamera && converter.supportsExternalTexture();
+    boolean useDirectCamera = remoteInput != null
+        || (directCamera && converter.supportsExternalTexture());
     processor = createProcessor(useDirectCamera);
     if (!useDirectCamera) {
       // The processor imports the 2D texture on the converter's GL thread.
       processor.setInputGpuBufferSyncMode(SyncMode.MAYBE_SYNC_OR_FINISH);
       converter.setDoExplicitCpuSync(false);
     }
-    processor.setAsynchronousErrorListener(this::reportError);
-    processor.addVideoStreams(egl.getNativeContext(), INPUT, directPreview ? null : OUTPUT);
+    processor.setAsynchronousErrorListener(error -> {
+      if (!streamPreview || !isGraphThrottled(error)) reportError(error);
+    });
+    processor.addVideoStreams(egl.getNativeContext(), remoteInput == null ? INPUT : null,
+        directPreview ? null : OUTPUT);
     previewOutput = directPreview
         ? processor.getGraph().createSurfaceOutput(SURFACE)
         : processor.getVideoSurfaceOutput();
     previewOutput.setFlipY(true);
+    if (remoteInput != null) {
+      processor.addPacketCallback(H264_KEYFRAME_REQUEST, packet -> remoteInput.requestKeyframe());
+    }
     if (streamPreview) {
-      processor.addPacketCallback(OUTPUT, packet -> {
-        MediaPipeAvcEncoder encoder = videoOutput;
-        if (encoder != null) {
-          encoder.offer(packet);
+      processor.addPacketCallback(H264_OUTPUT, packet -> {
+        EncodedPacketOutput output = videoOutput;
+        if (output != null && output.packet(packet)) {
+          mainExecutor.execute(() -> {
+            if (!stopped && videoOutput == output) setVideoControl(2);
+          });
         }
       });
     }
@@ -295,7 +327,7 @@ final class MediaPipeSurfaceNode {
       }
     });
 
-    converter.setConsumer(processor);
+    if (converter != null) converter.setConsumer(processor);
   }
 
   private void onGraphPrepared(Throwable error) {
@@ -316,6 +348,9 @@ final class MediaPipeSurfaceNode {
         return;
       }
       graphPhase = "starting the graph";
+      if (streamPreview || remoteInput != null) {
+        processor.getGraph().setGraphInputStreamBlockingMode(false);
+      }
       processor.preheat();
     }, this::completeStartup);
   }
@@ -332,13 +367,13 @@ final class MediaPipeSurfaceNode {
       onError.accept(error);
       return;
     }
-    if (surfaceInput != null) {
+    if (remoteInput != null) {
       graphPhase = "waiting for the external video source";
       mainHandler.removeCallbacks(startupDeadline);
-      SurfaceTexture texture = converter.getSurfaceTexture();
       try {
-        inputSurface = new Surface(texture);
-        surfaceInput.start(inputSurface, size -> configureExternalSize(texture, size), this::reportError);
+        remoteInput.start(processor.getGraph(), size -> mainExecutor.execute(() -> {
+          if (!stopped) onPreviewFrameSize.accept(size);
+        }), this::reportError);
       } catch (RuntimeException | LinkageError failure) {
         onError.accept(failure);
       }
@@ -358,13 +393,18 @@ final class MediaPipeSurfaceNode {
     }
   }
 
-  private void configureExternalSize(SurfaceTexture texture, Size size) {
-    if (stopped) return;
-    texture.setDefaultBufferSize(size.getWidth(), size.getHeight());
-    converter.setRotationAndDestinationSize(Surface.ROTATION_0, size.getWidth(), size.getHeight());
-    mainExecutor.execute(() -> {
-      if (!stopped) onPreviewFrameSize.accept(size);
-    });
+  private void addVideoCodecGraph(CalculatorGraphConfig.Builder graph) throws IOException {
+    if (streamPreview) {
+      CalculatorGraphConfig send = CalculatorGraphConfig.parseFrom(
+          AndroidAssetUtil.getAssetBytes(owner.getAssets(), SEND_GRAPH));
+      graph.addInputStream(H264_CONTROL).addOutputStream(H264_OUTPUT).addAllNode(send.getNodeList());
+    } else if (remoteInput != null) {
+      CalculatorGraphConfig receive = CalculatorGraphConfig.parseFrom(
+          AndroidAssetUtil.getAssetBytes(owner.getAssets(), RECEIVE_GRAPH));
+      graph.clearInputStream().addAllInputStream(receive.getInputStreamList())
+          .addOutputStream(H264_KEYFRAME_REQUEST)
+          .addAllNode(receive.getNodeList());
+    }
   }
 
   private FrameProcessor createProcessor(boolean useDirectCamera) {
@@ -404,6 +444,7 @@ final class MediaPipeSurfaceNode {
         int detectorFramesInFlight = backend != null && backend.hasNpu() ? 2 : gpuFramesInFlight;
         configureDirectPreview(graph, detectorFramesInFlight, useDirectCamera, preferHighPriority);
       }
+      addVideoCodecGraph(graph);
 
       boolean bound = false;
       for (int i = 0; i < graph.getNodeCount(); i++) {
@@ -855,8 +896,8 @@ final class MediaPipeSurfaceNode {
     int annotationsIndex = -1;
     for (int i = 0; i < graph.getNodeCount(); i++) {
       CalculatorGraphConfig.Node node = graph.getNode(i);
-      if (useDirectCamera && node.getCalculator().equals("FlowLimiterCalculator")) {
-        if (node.getOutputStreamList().contains("detect_frame")) {
+      if (node.getCalculator().equals("FlowLimiterCalculator")) {
+        if (useDirectCamera && node.getOutputStreamList().contains("detect_frame")) {
           // The queued input would hold the sole latched frame and stall preview.
           FlowLimiterCalculatorOptions limiter = node.getOptions()
               .getExtension(FlowLimiterCalculatorOptions.ext).toBuilder()
@@ -867,11 +908,16 @@ final class MediaPipeSurfaceNode {
               + " max_in_queue=0");
           graph.setNode(i, node.toBuilder().setOptions(node.getOptions().toBuilder()
               .setExtension(FlowLimiterCalculatorOptions.ext, limiter)));
-        } else if (node.getOutputStreamList().contains("preview_frame")) {
+        } else if ((useDirectCamera || streamPreview) && node.getOutputStreamList().contains("preview_frame")) {
           FlowLimiterCalculatorOptions limiter = node.getOptions()
               .getExtension(FlowLimiterCalculatorOptions.ext).toBuilder().setMaxInQueue(0).build();
-          graph.setNode(i, node.toBuilder().setOptions(node.getOptions().toBuilder()
-              .setExtension(FlowLimiterCalculatorOptions.ext, limiter)));
+          CalculatorGraphConfig.Node.Builder previewLimiter = node.toBuilder()
+              .setOptions(node.getOptions().toBuilder().setExtension(FlowLimiterCalculatorOptions.ext, limiter));
+          if (streamPreview) {
+            int finished = node.getInputStreamList().indexOf("FINISHED:" + OUTPUT);
+            previewLimiter.setInputStream(finished, "FINISHED:" + COMPOSED);
+          }
+          graph.setNode(i, previewLimiter);
         }
       }
       if (node.getCalculator().equals("LatestDetectionAnnotationsCalculator")) {
@@ -886,6 +932,9 @@ final class MediaPipeSurfaceNode {
             .setGlContextName("data_graph_preview")
             .setPreferHighPriority(preferHighPriority)
             .build();
+        GlContextOptions drawContext = streamPreview
+            ? previewContext.toBuilder().setGlContextName("data_graph_composition").build()
+            : previewContext;
         graph.addInputSidePacket(SURFACE);
         graph.addOutputStream(FIRST_PREVIEW);
         graph.addNode(CalculatorGraphConfig.Node.newBuilder()
@@ -902,18 +951,30 @@ final class MediaPipeSurfaceNode {
         graph.setNode(i, node.toBuilder()
             .setCalculator("TiledPreviewSurfaceCalculator")
             .setOptions(CalculatorOptions.newBuilder()
-                .setExtension(GlContextOptions.ext, previewContext))
+                .setExtension(GlContextOptions.ext, drawContext))
             .clearInputStream()
             .addInputStream("PREVIEW:preview_frame")
             .addInputSidePacket("SURFACE:" + SURFACE)
             .addInputSidePacket("ANNOTATIONS:surface_annotations")
             .clearOutputStream()
-            .addOutputStream("READY:preview_ready"));
+            .addOutputStream(streamPreview ? "COMPOSED:" + COMPOSED : "READY:preview_ready"));
+        if (streamPreview) {
+          // A blocked window must never retain the camera texture or encoder credit.
+          graph.addNode(CalculatorGraphConfig.Node.newBuilder()
+              .setCalculator("FlowLimiterCalculator")
+              .addInputStream(COMPOSED)
+              .addInputStream("FINISHED:" + OUTPUT)
+              .addInputStreamInfo(InputStreamInfo.newBuilder()
+                  .setTagIndex("FINISHED").setBackEdge(true))
+              .addOutputStream("composed_preview")
+              .setOptions(CalculatorOptions.newBuilder().setExtension(FlowLimiterCalculatorOptions.ext,
+                  FlowLimiterCalculatorOptions.newBuilder().setMaxInFlight(1).setMaxInQueue(0).build())));
+        }
         graph.addNode(CalculatorGraphConfig.Node.newBuilder()
             .setCalculator("TiledPreviewPresentCalculator")
             .setOptions(CalculatorOptions.newBuilder()
                 .setExtension(GlContextOptions.ext, previewContext))
-            .addInputStream("READY:preview_ready")
+            .addInputStream(streamPreview ? "COMPOSED:composed_preview" : "READY:preview_ready")
             .addInputSidePacket("SURFACE:" + SURFACE)
             .addOutputStream("PRESENTED:" + OUTPUT)
             .addOutputStream("FIRST_PREVIEW:" + FIRST_PREVIEW));
@@ -1037,23 +1098,57 @@ final class MediaPipeSurfaceNode {
     });
   }
 
-  void startVideoOutput(Size size, MediaPipeAvcEncoder.EncodedOutput output,
-      Consumer<Throwable> onFailure) {
+  void startVideoOutput(EncodedOutput output) {
+    startEncodedPackets(packet -> output.packet(H264GraphCodec.bytes(packet), packet.getTimestamp()));
+  }
+
+  void startEncodedPackets(EncodedPacketOutput output) {
     if (!streamPreview || stopped || !receivedFrame.get()) {
       throw new IllegalStateException("Wait for the composed preview before starting WebRTC");
     }
-    if (videoOutput != null && videoOutput.isRunning()) {
-      throw new IllegalStateException("The previous encoder is still closing. Try again in a moment.");
+    videoOutput = output;
+    setVideoControl(1);
+  }
+
+  void requestVideoKeyframe() {
+    if (!stopped && videoOutput != null) setVideoControl(2);
+  }
+
+  private void setVideoControl(int command) {
+    // Start and Stop take precedence over a pending sync-frame request.
+    if (command == 2 && (pendingVideoControl == 0 || pendingVideoControl == 1)) return;
+    pendingVideoControl = command;
+    flushVideoControl();
+  }
+
+  private void flushVideoControl() {
+    mainHandler.removeCallbacks(retryVideoControl);
+    if (stopped || pendingVideoControl < 0) return;
+    videoControlTimestamp = Math.max(System.nanoTime() / 1_000, videoControlTimestamp + 1);
+    try {
+      H264GraphCodec.control(processor.getGraph(), H264_CONTROL, pendingVideoControl,
+          videoControlTimestamp);
+      pendingVideoControl = -1;
+    } catch (MediaPipeException rejected) {
+      if (!isGraphThrottled(rejected)) {
+        pendingVideoControl = -1;
+        reportError(rejected);
+        return;
+      }
+      mainHandler.postDelayed(retryVideoControl, 16);
     }
-    videoOutput = new MediaPipeAvcEncoder(egl.getContext(), size.getHeight() > size.getWidth(),
-        output,
-        error -> mainExecutor.execute(() -> { if (!stopped) onFailure.accept(error); }));
+  }
+
+  private static boolean isGraphThrottled(Throwable error) {
+    return error instanceof MediaPipeException
+        && ((MediaPipeException) error).getStatusCode() == MediaPipeException.StatusCode.UNAVAILABLE
+        && ((MediaPipeException) error).getStatusMessage().contains("Graph is throttled");
   }
 
   void stopVideoOutput() {
-    MediaPipeAvcEncoder encoder = videoOutput;
-    if (encoder != null) {
-      encoder.close();
+    if (videoOutput != null) {
+      videoOutput = null;
+      if (!stopped) setVideoControl(0);
     }
   }
 
@@ -1063,8 +1158,9 @@ final class MediaPipeSurfaceNode {
       return;
     }
     stopped = true;
+    mainHandler.removeCallbacks(retryVideoControl);
     stopVideoOutput();
-    if (surfaceInput != null) surfaceInput.close();
+    if (remoteInput != null) remoteInput.close();
     mainHandler.removeCallbacks(startupDeadline);
     mainHandler.postDelayed(closeDeadline, CLOSE_TIMEOUT_MS);
     if (cancellableGraph != null) {
@@ -1139,14 +1235,7 @@ final class MediaPipeSurfaceNode {
 
   private void releaseGraph() {
     try {
-      if (surfaceInput != null) {
-        surfaceInput.awaitClosed();
-        if (inputSurface != null) inputSurface.release();
-      }
-      MediaPipeAvcEncoder encoder = videoOutput;
-      if (encoder != null) {
-        encoder.awaitClosed();
-      }
+      if (remoteInput != null) remoteInput.awaitClosed();
       graphPhase = "disconnecting the camera texture";
       if (converter != null) {
         converter.setConsumer(null);

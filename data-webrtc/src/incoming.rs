@@ -2,10 +2,10 @@
 //! Packet and byte permits follow owned data through the consumer, not merely through this queue.
 //! Stale or saturated media is discarded so a slow worker can resume with fresh speaker audio.
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -16,14 +16,16 @@ use rtc::interceptor::Interceptor;
 use rtc::interceptor::Packet;
 use rtc::interceptor::StreamInfo;
 use rtc::interceptor::TaggedPacket;
+use rtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
+use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
 use rtc::sansio::Protocol;
 use rtc::shared::error::Error;
 use rtc::shared::marshal::Marshal;
 use rtc::shared::marshal::MarshalSize;
-use rtc::shared::marshal::Unmarshal;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 const PACKETS: usize = 64;
 const BYTES: usize = 2 * 1024 * 1024;
@@ -37,7 +39,8 @@ struct State {
 }
 
 pub struct ReceivedRtp {
-    data: Bytes,
+    packet: rtc::rtp::Packet,
+    wire: OnceLock<Bytes>,
     pub at: Instant,
     epoch: u64,
     _packet: OwnedSemaphorePermit,
@@ -45,14 +48,15 @@ pub struct ReceivedRtp {
 }
 
 impl ReceivedRtp {
-    pub(crate) fn packet(&self) -> Result<rtc::rtp::Packet, Error> {
-        rtc::rtp::Packet::unmarshal(&mut self.data.clone())
+    pub(crate) fn into_packet(self) -> rtc::rtp::Packet {
+        self.packet
     }
 }
 
 impl AsRef<[u8]> for ReceivedRtp {
     fn as_ref(&self) -> &[u8] {
-        &self.data
+        self.wire
+            .get_or_init(|| self.packet.marshal().unwrap_or_default().freeze())
     }
 }
 
@@ -71,6 +75,7 @@ pub struct Ingress {
     streams: std::collections::HashSet<u32>,
     stream_limit: usize,
     video: Option<Box<Ingress>>,
+    keyframes: Vec<(u32, watch::Sender<()>)>,
 }
 
 impl Incoming {
@@ -96,6 +101,7 @@ impl Incoming {
                 streams: Default::default(),
                 stream_limit: 1,
                 video: None,
+                keyframes: Vec::new(),
             },
         )
     }
@@ -160,6 +166,26 @@ impl Incoming {
 }
 
 impl Ingress {
+    pub(crate) fn observe_keyframes(&mut self, ssrc: u32, sender: watch::Sender<()>) {
+        self.keyframes.push((ssrc, sender));
+    }
+
+    fn receive_feedback(&self, packets: &[Box<dyn rtc::rtcp::Packet>]) {
+        for (ssrc, notify) in &self.keyframes {
+            if packets.iter().any(|packet| {
+                let feedback = packet.as_any();
+                feedback
+                    .downcast_ref::<PictureLossIndication>()
+                    .is_some_and(|pli| pli.media_ssrc == *ssrc)
+                    || feedback
+                        .downcast_ref::<FullIntraRequest>()
+                        .is_some_and(|fir| fir.fir.iter().any(|entry| entry.ssrc == *ssrc))
+            }) {
+                notify.send_replace(());
+            }
+        }
+    }
+
     fn expected_payload(&self, ssrc: u32) -> u8 {
         self.negotiated_payloads
             .get(&ssrc)
@@ -176,6 +202,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Ingress {
     type Time = Instant;
 
     fn handle_read(&mut self, message: TaggedPacket) -> Result<(), Self::Error> {
+        if let Packet::Rtcp(packets) = &message.message.packet {
+            self.receive_feedback(packets);
+            return Ok(());
+        }
         if let Packet::Rtp(packet) = &message.message.packet
             && let Some(video) = &mut self.video
             && packet.header.payload_type == video.expected_payload(packet.header.ssrc)
@@ -208,13 +238,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Ingress {
         let Ok(bytes_permit) = self.state.bytes.clone().try_acquire_many_owned(size as u32) else {
             return Ok(());
         };
-        let mut data = vec![0; size];
-        if packet.marshal_to(&mut data).ok() != Some(size) {
-            self.state.failed.store(true, Ordering::Release);
-            return Ok(());
-        }
         let _ = self.sender.try_send(ReceivedRtp {
-            data: data.into(),
+            packet,
+            wire: OnceLock::new(),
             at: message.now,
             epoch,
             _packet: packet_permit,

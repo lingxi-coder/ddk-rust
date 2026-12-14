@@ -1,0 +1,15 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# build.sh links the Rust archive into the generated MediaPipe workspace.
+cc_import(
+    name = "rust",
+    static_library = "libdata_media_codec.a",
+)
+
+cc_library(
+    name = "annex_b",
+    hdrs = ["annex_b.h"],
+    visibility = ["//visibility:public"],
+    deps = [":rust"],
+)

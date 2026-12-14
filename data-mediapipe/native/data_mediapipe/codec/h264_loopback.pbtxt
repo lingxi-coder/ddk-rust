@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "source_video"
+output_stream: "decoded_video"
+
+node {
+  calculator: "H264EncodeCalculator"
+  input_stream: "VIDEO:source_video"
+  output_stream: "H264:encoded_video"
+}
+node {
+  calculator: "H264DecodeCalculator"
+  input_stream: "H264:encoded_video"
+  output_stream: "VIDEO:decoded_video"
+}
