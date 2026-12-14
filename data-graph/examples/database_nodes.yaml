@@ -1,0 +1,30 @@
+version: 1
+name: database_nodes
+nodes:
+  local:
+    action:
+      type: sqlite
+      connection: {credentialRef: local}
+      sql: {query: "SELECT ? AS id", params: ["{{user.id}}"]}
+  pg:
+    action:
+      type: postgres
+      connection: {credentialRef: pg}
+      sql: {query: "SELECT $1::bigint AS id", params: ["{{user.id}}"]}
+  my:
+    action:
+      type: mysql
+      connection: {credentialRef: my}
+      sql: {query: "SELECT ? AS id", params: ["{{user.id}}"]}
+  docs:
+    action:
+      type: mongodb
+      connection: {credentialRef: docs}
+      mongo: {collection: users, operation: findOne, filter: {id: "{{user.id}}"}}
+  cache:
+    action:
+      type: redis
+      connection: {credentialRef: cache}
+      redis: {command: GET, key: "ddk:example"}
+edges:
+  - [START, local, pg, my, docs, cache, END]

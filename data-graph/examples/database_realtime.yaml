@@ -1,0 +1,34 @@
+version: 1
+name: database_realtime
+nodes:
+  documents:
+    action:
+      type: firestore_watch
+      connection: {credentialRef: docs}
+      path: users
+      filter: {tenant: "{{tenantId}}", active: true}
+      includeInitial: false
+      resumeAfter: "{{firestoreCursor}}"
+      execution: {timeout: 60000}
+  items:
+    action:
+      type: supabase_watch
+      connection: {credentialRef: api}
+      schema: public
+      table: items
+      event: UPDATE
+      filter: "status=eq.ready"
+      execution: {timeout: 60000}
+  metrics:
+    action:
+      type: scylla_watch
+      connection: {credentialRef: cluster}
+      keyspace: ddk
+      table: metrics
+      filter: {tenant: "{{tenantId}}"}
+      startTimeMs: "{{startMs}}"
+      execution: {timeout: 60000}
+edges:
+  - [START, documents, END]
+  - [START, items, END]
+  - [START, metrics, END]

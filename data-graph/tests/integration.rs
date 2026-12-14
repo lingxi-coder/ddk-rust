@@ -4,6 +4,7 @@
 
 mod action_capability_tests;
 mod action_confinement_tests;
+mod action_database_tests;
 mod action_error_mode_property_tests;
 mod action_switch_property_tests;
 mod cache_property_tests;
@@ -47,6 +48,7 @@ mod node_defaults_and_handlers_tests;
 mod node_tests;
 mod recursion_limit_tests;
 mod rerun_semantics_tests;
+mod resource_tests;
 mod resume_value_tests;
 mod retry_tests;
 mod state_graph_fan_in;

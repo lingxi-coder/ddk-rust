@@ -38,6 +38,7 @@ readme = "README.md"
 autotests = false
 
 [dependencies]
+ddk-core = { path = "../ddk-core", version = "3" }
 async-trait.workspace = true
 async-stream.workspace = true
 futures.workspace = true
@@ -55,7 +56,15 @@ jsonschema = { workspace = true }
 sqlx = { workspace = true, features = ["runtime-tokio"], optional = true }
 
 # Optional shared-database checkpointers.
-mongodb = { version = "3", optional = true }
+mongodb = { version = "3", optional = true, default-features = false, features = ["compat-3-0-0", "dns-resolver", "rustls-tls-aws-lc"] }
+scylla = { version = "1", optional = true }
+scylla-cdc = { version = "0.7", optional = true }
+anyhow = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
+tonic = { version = "0.14", optional = true, default-features = false, features = ["tls-aws-lc"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = { version = "1", optional = true }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"], optional = true }
 neo4rs = { version = "0.8", optional = true }
 firestore = { version = "0.48", optional = true }
 # Already a dependency of `firestore`; named directly for the emulator token source.
@@ -109,6 +118,16 @@ action-trigger = ["action", "dep:tokio-cron-scheduler"]
 # Network actions use the graph's outbound address policy.
 action-http = ["action", "dep:reqwest", "dep:url", "tokio/net"]
 action-db = ["action"]
+action-db-sqlite = ["action-db", "dep:sqlx", "sqlx/sqlite"]
+action-db-postgres = ["action-db", "dep:sqlx", "sqlx/postgres", "sqlx/chrono", "sqlx/json", "sqlx/tls-rustls-aws-lc-rs"]
+action-db-mysql = ["action-db", "dep:sqlx", "sqlx/mysql", "sqlx/chrono", "sqlx/json", "sqlx/tls-rustls-aws-lc-rs"]
+action-db-mongodb = ["action-db", "dep:mongodb"]
+action-db-redis = ["action-db", "dep:fred", "fred/i-scripts"]
+action-db-firebase = ["action-db", "dep:reqwest"]
+action-db-firestore = ["action-db", "dep:reqwest", "dep:base64", "dep:gcloud-sdk", "gcloud-sdk/google-firestore-v1", "gcloud-sdk/tls-roots", "dep:tonic"]
+action-db-supabase = ["action-db", "dep:reqwest", "dep:tokio-tungstenite", "dep:rustls", "dep:webpki-roots"]
+action-db-scylla = ["action-db", "dep:scylla", "dep:scylla-cdc", "dep:anyhow"]
+action-db-full = ["action-db-firebase", "action-db-firestore", "action-db-supabase", "action-db-scylla", "action-db-sqlite", "action-db-postgres", "action-db-mysql", "action-db-mongodb", "action-db-redis"]
 action-email = ["action"]
 action-rss = ["action-http"]
 action-full = ["action", "action-trigger", "action-http", "action-db", "action-email", "action-rss"]
@@ -130,3 +149,11 @@ path = "tests/integration.rs"
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[example]]
+name = "database_nodes"
+required-features = ["action-db-sqlite", "action-db-postgres", "action-db-mysql", "action-db-mongodb", "action-db-redis", "yaml"]
+
+[[example]]
+name = "shared_resources"
+required-features = ["action-db-sqlite"]

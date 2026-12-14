@@ -1248,7 +1248,12 @@ impl<'a> PregelExecutor<'a> {
     /// state, an invoker for the children the node may run, and a progress handle
     /// when the node has an idle timeout.
     fn node_context(&self, node: &str) -> NodeContext {
-        let mut ctx = NodeContext::new(self.state.clone(), self.config.clone(), self.step);
+        let mut ctx = NodeContext::in_scope(
+            self.state.clone(),
+            self.config.clone(),
+            self.step,
+            self.graph.resources.clone(),
+        );
         // A subgraph's governed nodes key their records by this run's lineage.
         ctx.config.lineage_root = Some(self.lineage_root());
         if self.graph.is_governed(node) {

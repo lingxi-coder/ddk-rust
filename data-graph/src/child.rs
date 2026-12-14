@@ -174,7 +174,12 @@ impl ChildInvoker {
                 state.insert(key, value);
             }
         }
-        let mut child_ctx = NodeContext::new(state, parent.config.clone(), parent.step);
+        let mut child_ctx = NodeContext::in_scope(
+            state,
+            parent.config.clone(),
+            parent.step,
+            parent.resources.clone(),
+        );
         if let Some(schema) = parent.parent_schema() {
             child_ctx.set_parent_schema(schema);
         }

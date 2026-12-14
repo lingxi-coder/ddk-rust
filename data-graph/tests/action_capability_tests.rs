@@ -2,7 +2,7 @@
 //! A node whose backend does not exist must be rejected before the graph runs.
 //!
 //! Several action variants accept and validate a configuration while their backend is
-//! still a placeholder: database drivers are not integrated, IMAP monitoring and SMTP
+//! still a placeholder: IMAP monitoring and SMTP
 //! sending are not implemented, and JavaScript/TypeScript code has no sandboxed
 //! runtime. A workflow could deserialize, validate, and compile, then fail only when
 //! that node executed — after earlier nodes had already had their side effects. That is
@@ -52,7 +52,7 @@ fn compile_with(config: ActionNodeConfig) -> Result<(), String> {
 }
 
 #[test]
-fn a_database_node_is_rejected_at_build_time() {
+fn an_unconfigured_database_node_is_rejected_at_build_time() {
     let config = ActionNodeConfig::Database(DatabaseNodeConfig {
         standard: standard("db"),
         connection: DatabaseConnection {
@@ -65,7 +65,7 @@ fn a_database_node_is_rejected_at_build_time() {
         redis: None,
     });
 
-    let error = compile_with(config).expect_err("a placeholder backend must not compile");
+    let error = compile_with(config).expect_err("an unavailable backend must not compile");
     assert!(
         error.contains("placeholder") || error.contains("cannot execute"),
         "the rejection must say why: {error}"

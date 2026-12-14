@@ -351,7 +351,7 @@ async fn an_rss_redirect_to_an_unlisted_host_is_not_followed() {
 }
 
 #[tokio::test]
-async fn unimplemented_nodes_say_so_when_executed() {
+async fn unregistered_database_and_unsupported_code_fail_closed() {
     let database = ActionNodeExecutor::new(ActionNodeConfig::Database(DatabaseNodeConfig {
         standard: standard("db"),
         connection: DatabaseConnection {
@@ -374,10 +374,48 @@ async fn unimplemented_nodes_say_so_when_executed() {
         sandbox: None,
     }));
 
-    for message in
-        [failure(&database, State::new()).await, failure(&javascript, State::new()).await]
-    {
-        assert!(message.contains("not implemented"), "{message}");
-        assert!(!message.contains("feature is reserved"), "{message}");
-    }
+    let message = failure(&database, State::new()).await;
+    assert!(message.contains("driver") || message.contains("credentialRef"), "{message}");
+    assert!(!message.contains("postgres://"));
+    assert!(failure(&javascript, State::new()).await.contains("not implemented"));
+}
+
+#[cfg(all(feature = "action-db-sqlite", feature = "action-http"))]
+#[tokio::test]
+async fn http_status_flows_into_sqlite() {
+    use data_graph::{
+        DataGraph, END, START,
+        action::{
+            database::{DatabaseRegistry, SqliteNode},
+            http::HttpActionPolicy,
+        },
+    };
+    let internal = Internal::start().await;
+    let fetch = ActionNodeExecutor::new(fetch_node()).with_http_policy(
+        HttpActionPolicy::new().allow_hosts(["127.0.0.1"]).allow_private_networks(),
+    );
+    let db = DatabaseRegistry::new().register("db", DatabaseType::Sqlite, "sqlite::memory:");
+    let read = SqliteNode::new(
+        "read",
+        &db,
+        "db",
+        SqlConfig {
+            operation: "query".into(),
+            query: "SELECT ? AS status".into(),
+            params: vec![json!("{{result.status}}")],
+        },
+        "rows",
+    );
+    let graph = DataGraph::builder("fetch_db")
+        .channels(&["url", "result", "rows"])
+        .node(fetch)
+        .node(read)
+        .edge(START, "fetch")
+        .edge("fetch", "read")
+        .edge("read", END)
+        .build()
+        .unwrap();
+    let state = State::from([("url".into(), json!(format!("{}/status", internal.base)))]);
+    let result = graph.invoke(state, ExecutionConfig::new("http-db")).await.unwrap();
+    assert_eq!(result["rows"]["rows"][0]["status"], 200);
 }

@@ -119,6 +119,7 @@ pub use functional::{
 // Re-exports
 pub use checkpoint::{Checkpointer, Durability, MemoryCheckpointer, RetentionPolicy};
 pub use data_graph::{DataGraph, DataGraphBuilder};
+pub use ddk_core::{ResourceError, ResourceRegistry, ResourceStats};
 
 #[cfg(feature = "sqlite")]
 pub use action_ledger::SqliteActionLedger;
@@ -177,6 +178,7 @@ pub mod prelude {
     pub use crate::node::{ExecutionConfig, FunctionNode, Node, NodeContext, NodeOutput};
     pub use crate::state::{Channel, Checkpoint, Reducer, State, StateSchema, StateSchemaBuilder};
     pub use crate::stream::{StreamEvent, StreamMode};
+    pub use crate::{ResourceError, ResourceRegistry, ResourceStats};
 
     #[cfg(feature = "sqlite")]
     pub use crate::checkpoint::SqliteCheckpointer;

@@ -41,6 +41,20 @@ use serde_json::Value;
 use crate::error::{GraphError, Result};
 use crate::node::{Node, NodeContext, NodeOutput};
 
+macro_rules! database_action {
+    () => {
+        ActionNodeConfig::Database(_)
+            | ActionNodeConfig::Firebase(_)
+            | ActionNodeConfig::Firestore(_)
+            | ActionNodeConfig::Supabase(_)
+            | ActionNodeConfig::Scylla(_)
+            | ActionNodeConfig::MongoWatch(_)
+            | ActionNodeConfig::FirestoreWatch(_)
+            | ActionNodeConfig::SupabaseWatch(_)
+            | ActionNodeConfig::ScyllaWatch(_)
+    };
+}
+
 /// Executor that wraps an `ActionNodeConfig` and implements the `Node` trait.
 ///
 /// Applies `StandardProperties` uniformly:
@@ -50,6 +64,8 @@ use crate::node::{Node, NodeContext, NodeOutput};
 /// 4. Apply error handling (stop/continue/retry/fallback)
 pub struct ActionNodeExecutor {
     config: ActionNodeConfig,
+    #[cfg(feature = "action-db")]
+    databases: database::DatabaseRegistry,
     /// Directories a file node may touch; empty means the working directory.
     file_roots: Vec<std::path::PathBuf>,
     /// URLs the HTTP, notification, and RSS nodes may request.
@@ -67,6 +83,8 @@ impl ActionNodeExecutor {
         Self {
             config,
             file_roots: Vec::new(),
+            #[cfg(feature = "action-db")]
+            databases: Default::default(),
             #[cfg(feature = "action-http")]
             http_policy: http::HttpActionPolicy::default(),
         }
@@ -114,6 +132,14 @@ impl ActionNodeExecutor {
         self
     }
 
+    /// Use host-registered database connections for this action.
+    #[cfg(feature = "action-db")]
+    #[must_use]
+    pub fn with_databases(mut self, databases: database::DatabaseRegistry) -> Self {
+        self.databases = databases;
+        self
+    }
+
     /// Returns a reference to the inner config.
     pub fn config(&self) -> &ActionNodeConfig {
         &self.config
@@ -127,11 +153,16 @@ impl ActionNodeExecutor {
     /// configuration rejected before the workflow starts.
     pub fn unavailable_reason(&self) -> Option<String> {
         match &self.config {
-            ActionNodeConfig::Database(config) => Some(format!(
-                "database node '{}' cannot execute: database action nodes are not \
-                 implemented in any feature configuration",
-                config.standard.id
-            )),
+            #[cfg(feature = "action-db")]
+            config @ database_action!() => {
+                self.databases.validate_action(config).err().map(|reason| {
+                    format!("database node '{}' cannot execute: {reason}", config.standard().id)
+                })
+            }
+            #[cfg(not(feature = "action-db"))]
+            database_action!() => {
+                Some("database node cannot execute without an action-db driver".into())
+            }
             ActionNodeConfig::Email(config) => Some(format!(
                 "email node '{}' cannot execute: email action nodes are not implemented \
                  in any feature configuration",
@@ -201,15 +232,11 @@ impl ActionNodeExecutor {
             }),
 
             #[cfg(feature = "action-db")]
-            ActionNodeConfig::Database(c) => database::execute_database(c, ctx).await,
-            // Not "enable the feature": the feature compiles a placeholder that
-            // fails the same way, so naming it would send the caller nowhere.
+            c @ database_action!() => self.databases.execute_action(c, ctx).await,
             #[cfg(not(feature = "action-db"))]
-            ActionNodeConfig::Database(_) => Err(GraphError::NodeExecutionFailed {
+            database_action!() => Err(GraphError::NodeExecutionFailed {
                 node: self.config.standard().id.clone(),
-                message: "database action nodes are not implemented; no database driver is \
-                          integrated"
-                    .into(),
+                message: "database node requires an action-db driver".into(),
             }),
 
             #[cfg(feature = "action-email")]
@@ -363,6 +390,10 @@ impl ActionNodeExecutor {
 
 #[async_trait]
 impl Node for ActionNodeExecutor {
+    fn is_stateful(&self) -> bool {
+        matches!(self.config, database_action!())
+    }
+
     fn validate(&self) -> Result<()> {
         match self.unavailable_reason() {
             Some(message) => Err(GraphError::InvalidGraph(message)),
@@ -388,7 +419,7 @@ impl Node for ActionNodeExecutor {
             ActionNodeConfig::Merge(_) => NodeKind::Merge,
             ActionNodeConfig::Wait(_) => NodeKind::Wait,
             ActionNodeConfig::Code(_) => NodeKind::Code,
-            ActionNodeConfig::Database(_) => NodeKind::Database,
+            database_action!() => NodeKind::Database,
             ActionNodeConfig::Email(_) => NodeKind::Email,
             ActionNodeConfig::Notification(_) => NodeKind::Notification,
             ActionNodeConfig::Rss(_) => NodeKind::Rss,
@@ -424,7 +455,15 @@ impl Node for ActionNodeExecutor {
     }
 
     async fn execute(&self, ctx: &NodeContext) -> Result<NodeOutput> {
-        self.run_guarded(ctx, || self.dispatch(ctx)).await
+        if matches!(self.config, database_action!()) {
+            tokio::select! {
+                biased;
+                _ = ctx.config.cancelled() => Err(GraphError::Cancelled),
+                result = self.run_guarded(ctx, || self.dispatch(ctx)) => result,
+            }
+        } else {
+            self.run_guarded(ctx, || self.dispatch(ctx)).await
+        }
     }
 
     /// Sends exactly the approved HTTP call, with each credential digest replaced by the

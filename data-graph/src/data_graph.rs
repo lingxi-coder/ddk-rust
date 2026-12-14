@@ -81,6 +81,7 @@ impl DataGraph {
 }
 /// Builder for DataGraph
 pub struct DataGraphBuilder {
+    resources: crate::ResourceRegistry,
     name: String,
     description: String,
     schema: StateSchema,
@@ -101,9 +102,17 @@ pub struct DataGraphBuilder {
 }
 
 impl DataGraphBuilder {
+    /// Bind host resources to every run of this graph.
+    #[must_use]
+    pub fn with_resources(mut self, resources: crate::ResourceRegistry) -> Self {
+        self.resources = resources;
+        self
+    }
+
     /// Create a new builder
     pub fn new(name: &str) -> Self {
         Self {
+            resources: Default::default(),
             name: name.to_string(),
             description: String::new(),
             schema: StateSchema::simple(&["input", "output"]),
@@ -482,7 +491,7 @@ impl DataGraphBuilder {
         graph.deferred_configs = self.deferred_configs;
 
         // Compile
-        let mut compiled = graph.compile()?;
+        let mut compiled = graph.compile()?.with_resources(self.resources);
 
         // Configure
         if let Some(cp) = self.checkpointer {

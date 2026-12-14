@@ -13,6 +13,10 @@ pub type Result<T> = std::result::Result<T, GraphError>;
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum GraphError {
+    /// A node requested a missing, incompatible or unavailable host resource.
+    #[error(transparent)]
+    Resource(#[from] ddk_core::ResourceError),
+
     /// Graph structure is invalid
     #[error("Invalid graph structure: {0}")]
     InvalidGraph(String),

@@ -35,6 +35,9 @@ pub type FunctionNodeFn = Arc<
 
 #[derive(Clone, Default)]
 pub struct WorkflowRegistry {
+    resources: crate::ResourceRegistry,
+    #[cfg(feature = "action-db")]
+    databases: crate::action::database::DatabaseRegistry,
     functions: BTreeMap<String, FunctionNodeFn>,
     checkpointer: Option<Arc<dyn Checkpointer>>,
 }
@@ -52,6 +55,28 @@ impl WorkflowRegistry {
     /// An empty registry.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Select the host scope for function nodes and typed database grants.
+    /// This replaces a previously supplied scope, including database options.
+    #[must_use]
+    pub fn with_resources(mut self, resources: crate::ResourceRegistry) -> Self {
+        #[cfg(feature = "action-db")]
+        {
+            self.databases =
+                crate::action::database::DatabaseRegistry::from_resources(resources.clone());
+        }
+        self.resources = resources;
+        self
+    }
+
+    /// Use this database registry and its resource scope for the workflow.
+    #[cfg(feature = "action-db")]
+    #[must_use]
+    pub fn with_databases(mut self, databases: crate::action::database::DatabaseRegistry) -> Self {
+        self.resources = databases.resources().clone();
+        self.databases = databases;
+        self
     }
 
     /// Registers a function node under `name`, for `function:` nodes.
@@ -118,6 +143,7 @@ impl WorkflowDefinition {
             .compile()
             .map_err(|error| self.source.error(vec![(String::new(), error.to_string())]))?;
 
+        compiled = compiled.with_resources(registry.resources.clone());
         let checkpointer = match &registry.checkpointer {
             Some(checkpointer) => Some(Arc::clone(checkpointer)),
             None => self.store().await?,
@@ -243,7 +269,10 @@ impl WorkflowDefinition {
         if let Some(action) = &node.action {
             let config = action_config(id, action, node.output_key.as_deref())
                 .map_err(|message| (format!("{path}.action"), message))?;
-            return Ok(Arc::new(ActionNodeExecutor::new(config)));
+            let executor = ActionNodeExecutor::new(config);
+            #[cfg(feature = "action-db")]
+            let executor = executor.with_databases(registry.databases.clone());
+            return Ok(Arc::new(executor));
         }
         if let Some(interrupt) = &node.interrupt {
             let message = interrupt.message.clone();
@@ -383,6 +412,26 @@ pub(crate) fn action_config(
         return Err(format!("the action's id '{given}' differs from its node id '{id}'; omit it"));
     }
     let mut fields: Map<String, Value> = fields.clone();
+    if fields.get("type").and_then(Value::as_str) == Some("supabase_watch")
+        && (fields.contains_key("resumeAfter") || fields.contains_key("startTimeMs"))
+    {
+        return Err("Supabase Postgres Changes supports live events only".into());
+    }
+    // The short forms select exactly one driver. Keep database as the wire format.
+    if let Some(kind) = fields.get("type").and_then(Value::as_str)
+        && matches!(kind, "sqlite" | "postgres" | "postgresql" | "mysql" | "mongodb" | "redis")
+    {
+        let kind = if kind == "postgres" { "postgresql" } else { kind }.to_owned();
+        let connection = fields
+            .get_mut("connection")
+            .and_then(Value::as_object_mut)
+            .ok_or("database action requires a connection mapping")?;
+        if connection.get("databaseType").is_some_and(|v| v != &kind) {
+            return Err("databaseType conflicts with action type".into());
+        }
+        connection.insert("databaseType".into(), json!(kind));
+        fields.insert("type".into(), json!("database"));
+    }
     let defaults = [
         ("id", json!(id)),
         ("name", json!(id)),

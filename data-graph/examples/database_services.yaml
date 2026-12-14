@@ -1,0 +1,42 @@
+version: 1
+name: database_services
+nodes:
+  presence:
+    action:
+      type: firebase
+      connection: {credentialRef: live}
+      operation: get
+      path: rooms/main
+  profile:
+    action:
+      type: firestore
+      connection: {credentialRef: docs}
+      operation: get
+      path: users/example
+  items:
+    action:
+      type: supabase
+      connection: {credentialRef: api}
+      operation: select
+      table: items
+      orderBy: id
+      pageSize: 100
+      filter: {id: "{{itemId}}"}
+  metrics:
+    action:
+      type: scylla
+      connection: {credentialRef: cluster}
+      operation: query
+      query: "SELECT * FROM ddk.metrics WHERE id = ?"
+      params: ["{{user.id}}"]
+  change:
+    action:
+      type: mongo_watch
+      connection: {credentialRef: mongo}
+      collection: items
+      deltaOnly: true
+      filter: {operationType: {$in: [insert, update, replace, delete]}}
+      resumeAfter: "{{cursor}}"
+      execution: {timeout: 60000}
+edges:
+  - [START, presence, profile, items, metrics, change, END]

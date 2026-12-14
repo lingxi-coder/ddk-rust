@@ -238,6 +238,8 @@ impl Default for ExecutionConfig {
 /// Context passed to nodes during execution
 #[derive(Clone)]
 pub struct NodeContext {
+    /// Host resources for this graph. Never serialized into state or checkpoints.
+    pub resources: crate::ResourceRegistry,
     /// Current graph state (read-only view)
     pub state: State,
     /// Configuration for this execution
@@ -259,12 +261,29 @@ pub struct NodeContext {
 }
 
 impl NodeContext {
+    /// Supply a scope for direct node execution outside a graph.
+    #[must_use]
+    pub fn with_resources(mut self, resources: crate::ResourceRegistry) -> Self {
+        self.resources = resources;
+        self
+    }
+
     /// Create a new node context
     pub fn new(state: State, config: ExecutionConfig, step: usize) -> Self {
+        Self::in_scope(state, config, step, Default::default())
+    }
+
+    pub(crate) fn in_scope(
+        state: State,
+        config: ExecutionConfig,
+        step: usize,
+        resources: crate::ResourceRegistry,
+    ) -> Self {
         Self {
             state,
             config,
             step,
+            resources,
             progress_handle: None,
             children: None,
             parent_schema: None,

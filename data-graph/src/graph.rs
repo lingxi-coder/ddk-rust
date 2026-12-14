@@ -177,6 +177,7 @@ impl StateGraph {
         self.defer_unconditional_fan_in();
 
         Ok(CompiledGraph {
+            resources: Default::default(),
             schema: self.schema,
             nodes: self.nodes,
             edges: self.edges,
@@ -384,6 +385,7 @@ impl NodeDefaults {
 
 /// A compiled graph ready for execution
 pub struct CompiledGraph {
+    pub(crate) resources: crate::ResourceRegistry,
     pub(crate) schema: StateSchema,
     pub(crate) nodes: HashMap<String, Arc<dyn Node>>,
     pub(crate) edges: Vec<Edge>,
@@ -425,6 +427,18 @@ pub struct CompiledGraph {
 }
 
 impl CompiledGraph {
+    /// Bind host resources to every run of this graph.
+    #[must_use]
+    pub fn with_resources(mut self, resources: crate::ResourceRegistry) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// The graph's resource scope, including shared acquisition counters.
+    pub fn resources(&self) -> &crate::ResourceRegistry {
+        &self.resources
+    }
+
     /// Configure checkpointing
     pub fn with_checkpointer<C: Checkpointer + 'static>(mut self, checkpointer: C) -> Self {
         self.checkpointer = Some(Arc::new(checkpointer));

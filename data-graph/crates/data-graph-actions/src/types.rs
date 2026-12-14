@@ -125,7 +125,7 @@ pub enum CodeLanguage {
 }
 
 /// Database type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Hash, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DatabaseType {
     Postgresql,
@@ -731,7 +731,7 @@ pub struct CodeNodeConfig {
 // ── Database node types ───────────────────────────────────────────────
 
 /// Database connection configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseConnection {
     pub database_type: DatabaseType,
@@ -739,6 +739,16 @@ pub struct DatabaseConnection {
     pub connection_string: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_ref: Option<String>,
+}
+
+impl std::fmt::Debug for DatabaseConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseConnection")
+            .field("database_type", &self.database_type)
+            .field("connection_string", &self.connection_string.as_ref().map(|_| "[redacted]"))
+            .field("credential_ref", &self.credential_ref)
+            .finish()
+    }
 }
 
 /// SQL query configuration.
@@ -768,6 +778,10 @@ pub struct MongoConfig {
     pub document: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<Box<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delta_only: bool,
 }
 
 /// Redis command configuration.
@@ -797,6 +811,110 @@ pub struct DatabaseNodeConfig {
     pub mongo: Option<MongoConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redis: Option<RedisConfig>,
+}
+
+/// Named host grant. Workflows never supply the service URL or authentication.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceConnection {
+    pub credential_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceNodeConfig<T> {
+    #[serde(flatten)]
+    pub standard: StandardProperties,
+    pub connection: ServiceConnection,
+    #[serde(flatten)]
+    pub request: T,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirebaseConfig {
+    pub operation: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirestoreConfig {
+    pub operation: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_token: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupabaseConfig {
+    pub operation: String,
+    pub table: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_size: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<serde_json::Value>,
+}
+
+/// Document or collection listen. Resume tokens identify a complete snapshot boundary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirestoreWatchConfig {
+    pub path: String,
+    #[serde(default)]
+    pub include_initial: bool,
+    /// Equality predicates for a collection target, resolved for each listener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_after: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SupabaseWatchConfig {
+    pub table: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScyllaWatchConfig {
+    pub keyspace: String,
+    pub table: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time_ms: Option<serde_json::Value>,
+    /// Equality predicates on columns present in each CDC delta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<serde_json::Value>,
+}
+
+/// Wait for the next matching collection change, optionally after a previous event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoWatchConfig {
+    pub collection: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_after: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delta_only: bool,
 }
 
 // ── Email node types ──────────────────────────────────────────────────
@@ -1049,7 +1167,7 @@ pub struct FileNodeConfig {
 
 // ── ActionNodeConfig tagged union ─────────────────────────────────────
 
-/// Tagged union of all 14 action node types.
+/// Tagged union of action node types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ActionNodeConfig {
@@ -1063,6 +1181,14 @@ pub enum ActionNodeConfig {
     Wait(WaitNodeConfig),
     Code(CodeNodeConfig),
     Database(DatabaseNodeConfig),
+    MongoWatch(ServiceNodeConfig<MongoWatchConfig>),
+    ScyllaWatch(ServiceNodeConfig<ScyllaWatchConfig>),
+    SupabaseWatch(ServiceNodeConfig<SupabaseWatchConfig>),
+    FirestoreWatch(ServiceNodeConfig<FirestoreWatchConfig>),
+    Firebase(ServiceNodeConfig<FirebaseConfig>),
+    Firestore(ServiceNodeConfig<FirestoreConfig>),
+    Supabase(ServiceNodeConfig<SupabaseConfig>),
+    Scylla(ServiceNodeConfig<SqlConfig>),
     Email(EmailNodeConfig),
     Notification(NotificationNodeConfig),
     Rss(RssNodeConfig),
@@ -1083,6 +1209,14 @@ impl ActionNodeConfig {
             Self::Wait(c) => &c.standard,
             Self::Code(c) => &c.standard,
             Self::Database(c) => &c.standard,
+            Self::MongoWatch(c) => &c.standard,
+            Self::ScyllaWatch(c) => &c.standard,
+            Self::SupabaseWatch(c) => &c.standard,
+            Self::FirestoreWatch(c) => &c.standard,
+            Self::Firebase(c) => &c.standard,
+            Self::Firestore(c) => &c.standard,
+            Self::Supabase(c) => &c.standard,
+            Self::Scylla(c) => &c.standard,
             Self::Email(c) => &c.standard,
             Self::Notification(c) => &c.standard,
             Self::Rss(c) => &c.standard,
@@ -1103,6 +1237,14 @@ impl ActionNodeConfig {
             Self::Wait(_) => "wait",
             Self::Code(_) => "code",
             Self::Database(_) => "database",
+            Self::MongoWatch(_) => "mongo_watch",
+            Self::ScyllaWatch(_) => "scylla_watch",
+            Self::SupabaseWatch(_) => "supabase_watch",
+            Self::FirestoreWatch(_) => "firestore_watch",
+            Self::Firebase(_) => "firebase",
+            Self::Firestore(_) => "firestore",
+            Self::Supabase(_) => "supabase",
+            Self::Scylla(_) => "scylla",
             Self::Email(_) => "email",
             Self::Notification(_) => "notification",
             Self::Rss(_) => "rss",
