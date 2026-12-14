@@ -49,6 +49,7 @@ macro_rules! database_action {
             | ActionNodeConfig::Supabase(_)
             | ActionNodeConfig::Scylla(_)
             | ActionNodeConfig::MongoWatch(_)
+            | ActionNodeConfig::FirebaseWatch(_)
             | ActionNodeConfig::FirestoreWatch(_)
             | ActionNodeConfig::SupabaseWatch(_)
             | ActionNodeConfig::ScyllaWatch(_)

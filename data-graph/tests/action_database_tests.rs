@@ -102,6 +102,30 @@ async fn sqlite_crud_binds_state_and_enforces_limits() {
     assert!(slow.execute(&ctx()).await.err().unwrap().to_string().contains("timed out"));
 }
 
+#[cfg(feature = "action-db-sqlite")]
+#[tokio::test]
+async fn sqlite_reuses_the_registration_with_fresh_bindings() {
+    let db = memory();
+    let query = sql("query", "SELECT ? AS value", vec![json!("{{input}}")]);
+    let first = SqliteNode::new("one", &db, "db", query.clone(), "out");
+    let other = SqliteNode::new("two", &db.clone(), "db", query, "out");
+    for v in [json!(1), json!("two"), Value::Null, json!(3.5)] {
+        let mut cx = ctx();
+        cx.state.insert("input".into(), v.clone());
+        let (a, b) = tokio::try_join!(first.execute(&cx), other.execute(&cx)).unwrap();
+        for output in [a, b] {
+            assert_eq!(output.updates["out"]["rows"][0]["value"], v);
+        }
+    }
+    assert_eq!(db.resources().stats("db").unwrap().initializations, 1);
+    assert_eq!(db.pool_stats("db").unwrap().connections, 1);
+    for invalid in [json!([1, 2]), json!({"x":1})] {
+        let mut cx = ctx();
+        cx.state.insert("input".into(), invalid);
+        assert!(first.execute(&cx).await.is_err());
+    }
+}
+
 #[cfg(all(feature = "action-db-sqlite", feature = "cancellation"))]
 #[tokio::test]
 async fn cancelled_writes_do_not_start() {
@@ -620,6 +644,7 @@ fn service_rejects_path_traversal_and_wrong_driver() {
 
 #[cfg(any(
     feature = "action-db-mongodb",
+    feature = "action-db-firebase",
     feature = "action-db-firestore",
     feature = "action-db-scylla",
     feature = "action-db-supabase"
@@ -800,6 +825,9 @@ fn realtime_config_roundtrip() {
     assert!(data.contains("tenantId"));
     let bad = yaml.replace("event: UPDATE", "resumeAfter: not_supported");
     assert!(WorkflowDefinition::from_yaml_str(&bad).is_err());
+    assert!(data.contains("firebase_watch"));
+    let bad = yaml.replace("path: presence", "path: presence\n      resumeAfter: invalid");
+    assert!(WorkflowDefinition::from_yaml_str(&bad).is_err());
 }
 
 #[cfg(all(feature = "action-db-supabase", feature = "action-db-firestore"))]
@@ -953,6 +981,7 @@ async fn realtime_supabase_filter_lifetimes() {
 
 #[cfg(any(
     feature = "action-db-mongodb",
+    feature = "action-db-firebase",
     feature = "action-db-firestore",
     feature = "action-db-scylla"
 ))]
@@ -1184,4 +1213,102 @@ async fn scylla_invalid_filter_fails_before_session_initialization() {
         db.watch_scylla("db", &c, &tenant(1)).await.err(),
         Some("Scylla subscription timed out")
     );
+}
+
+#[cfg(feature = "action-db-firebase")]
+#[tokio::test]
+#[ignore = "requires a dedicated Firebase RTDB emulator"]
+async fn realtime_firebase() {
+    let db = DatabaseRegistry::new()
+        .register_firebase("db", &std::env::var("DDK_FIREBASE_URL").unwrap(), None)
+        .unwrap();
+    let path = format!("ddk/{}", uuid::Uuid::new_v4());
+    let write = |op: &str, value| {
+        FirebaseNode::new(
+            "write",
+            &db,
+            "db",
+            FirebaseConfig { operation: op.into(), path: path.clone(), value },
+            "out",
+        )
+    };
+    let watch = FirebaseWatchConfig { path: path.clone(), include_initial: true, filter: None };
+    let node = |request| FirebaseWatchNode::new("watch", &db, "db", request, "out");
+    let first = run(node(watch.clone())).await;
+    assert_eq!(first, json!({"operationType":"put","initial":true,"path":"/","data":null}));
+    run(write("set", Some(json!({"a":1,"b":2})))).await;
+    let mut stream = db.watch_firebase("db", &watch, &ctx().state).await.unwrap();
+    assert_eq!(read_change(&mut stream).await["data"], json!({"a":1,"b":2}));
+    let filter = Some(json!({"$key":"a"}));
+    let snapshot = run(node(FirebaseWatchConfig { filter, ..watch.clone() })).await;
+    assert_eq!(snapshot["data"], json!({"a":1}));
+    let changes = FirebaseWatchConfig { include_initial: false, ..watch };
+    // A node timeout cancels only its own listen request.
+    assert!(node(changes.clone()).with_timeout_ms(150).execute(&ctx()).await.is_err());
+    let mut updates = db.watch_firebase("db", &changes, &ctx().state).await.unwrap();
+    run(write("update", Some(json!({"b":3})))).await;
+    let patch = read_change(&mut stream).await;
+    assert_eq!(patch, json!({"operationType":"patch","initial":false,"path":"/","data":{"b":3}}));
+    assert_eq!(read_change(&mut updates).await, patch);
+    drop(updates);
+    run(write("delete", None)).await;
+    assert_eq!(
+        read_change(&mut stream).await,
+        json!({"operationType":"put","initial":false,"path":"/","data":null})
+    );
+}
+
+#[cfg(feature = "action-db-firebase")]
+#[tokio::test]
+#[ignore = "requires a dedicated RTDB emulator with owner indexed under /ddk/$id"]
+async fn realtime_firebase_filter_lifetimes() {
+    let db = DatabaseRegistry::new()
+        .register_firebase("db", &std::env::var("DDK_FIREBASE_URL").unwrap(), None)
+        .unwrap();
+    let path = format!("ddk/{}", uuid::Uuid::new_v4());
+    let write = |child: &str, operation: &str, value| {
+        FirebaseNode::new(
+            "write",
+            &db,
+            "db",
+            FirebaseConfig { operation: operation.into(), path: format!("{path}{child}"), value },
+            "out",
+        )
+    };
+    run(write("", "set", Some(json!({"a":{"owner":1,"n":11},"b":{"owner":2,"n":21}})))).await;
+    let watch = FirebaseWatchConfig {
+        path: path.clone(),
+        filter: Some(json!({"owner":"{{tenant}}"})),
+        include_initial: true,
+    };
+    let a = tenant(1);
+    let b = tenant(2);
+    let other = DatabaseRegistry::from_resources(db.resources().clone());
+    let (mut first, mut second, mut duplicate) = tokio::try_join!(
+        db.watch_firebase("db", &watch, &a),
+        other.watch_firebase("db", &watch, &b),
+        db.watch_firebase("db", &watch, &a)
+    )
+    .unwrap();
+    assert_eq!(db.resources().stats("db").unwrap().reuses, 4);
+    for stream in [&mut first, &mut duplicate] {
+        assert_eq!(read_change(stream).await["data"], json!({"a":{"owner":1,"n":11}}));
+    }
+    assert_eq!(read_change(&mut second).await["data"], json!({"b":{"owner":2,"n":21}}));
+    run(write("/a/n", "set", Some(json!(12)))).await;
+    let update = read_change(&mut first).await;
+    assert_eq!(update["data"], json!({"a":{"owner":1,"n":12}}));
+    drop(first);
+    assert_eq!(read_change(&mut duplicate).await, update);
+    run(write("/a", "set", Some(json!({"owner":2,"n":22})))).await;
+    assert_eq!(read_change(&mut duplicate).await["data"], json!({"a":null}));
+    assert_eq!(read_change(&mut second).await["data"], json!({"a":{"owner":2,"n":22}}));
+    run(write("", "update", Some(json!({"a":{"owner":1,"n":13},"b":{"owner":2,"n":23}})))).await;
+    assert_eq!(read_change(&mut duplicate).await["data"], json!({"a":{"owner":1,"n":13}}));
+    assert_eq!(read_change(&mut second).await["data"], json!({"a":null,"b":{"owner":2,"n":23}}));
+    drop(duplicate);
+    run(write("/b/n", "set", Some(json!(24)))).await;
+    assert_eq!(read_change(&mut second).await["data"], json!({"b":{"owner":2,"n":24}}));
+    drop(second);
+    run(write("", "delete", None)).await;
 }

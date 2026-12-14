@@ -1,6 +1,14 @@
 version: 1
 name: database_realtime
 nodes:
+  presence:
+    action:
+      type: firebase_watch
+      connection: {credentialRef: live}
+      path: presence
+      filter: {tenant: "{{tenantId}}"}
+      includeInitial: false
+      execution: {timeout: 60000}
   documents:
     action:
       type: firestore_watch
@@ -29,6 +37,7 @@ nodes:
       startTimeMs: "{{startMs}}"
       execution: {timeout: 60000}
 edges:
+  - [START, presence, END]
   - [START, documents, END]
   - [START, items, END]
   - [START, metrics, END]

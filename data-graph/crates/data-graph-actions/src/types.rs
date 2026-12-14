@@ -866,6 +866,18 @@ pub struct SupabaseConfig {
     pub offset: Option<serde_json::Value>,
 }
 
+/// Firebase Realtime Database subscription to a fixed path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirebaseWatchConfig {
+    pub path: String,
+    #[serde(default)]
+    pub include_initial: bool,
+    /// One equality predicate on a child path, `$key` or `$value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<serde_json::Value>,
+}
+
 /// Document or collection listen. Resume tokens identify a complete snapshot boundary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1184,6 +1196,7 @@ pub enum ActionNodeConfig {
     MongoWatch(ServiceNodeConfig<MongoWatchConfig>),
     ScyllaWatch(ServiceNodeConfig<ScyllaWatchConfig>),
     SupabaseWatch(ServiceNodeConfig<SupabaseWatchConfig>),
+    FirebaseWatch(ServiceNodeConfig<FirebaseWatchConfig>),
     FirestoreWatch(ServiceNodeConfig<FirestoreWatchConfig>),
     Firebase(ServiceNodeConfig<FirebaseConfig>),
     Firestore(ServiceNodeConfig<FirestoreConfig>),
@@ -1212,6 +1225,7 @@ impl ActionNodeConfig {
             Self::MongoWatch(c) => &c.standard,
             Self::ScyllaWatch(c) => &c.standard,
             Self::SupabaseWatch(c) => &c.standard,
+            Self::FirebaseWatch(c) => &c.standard,
             Self::FirestoreWatch(c) => &c.standard,
             Self::Firebase(c) => &c.standard,
             Self::Firestore(c) => &c.standard,
@@ -1240,6 +1254,7 @@ impl ActionNodeConfig {
             Self::MongoWatch(_) => "mongo_watch",
             Self::ScyllaWatch(_) => "scylla_watch",
             Self::SupabaseWatch(_) => "supabase_watch",
+            Self::FirebaseWatch(_) => "firebase_watch",
             Self::FirestoreWatch(_) => "firestore_watch",
             Self::Firebase(_) => "firebase",
             Self::Firestore(_) => "firestore",

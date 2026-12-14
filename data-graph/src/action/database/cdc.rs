@@ -1,10 +1,9 @@
 //! Consume Scylla's CDC log using stream generations, not repeated base table queries.
 use super::{
-    DatabaseRegistry, DatabaseStream, DbResult, MAX_BYTES, QueuedEvent,
+    DatabaseRegistry, DatabaseStream, DbResult,
     cql::decode,
-    encoded_size,
-    params::{resolve, resolve_watch_filter, watch_filter},
-    queue_budget,
+    limits::{MAX_BYTES, QueuedEvent, encoded_size, queue_budget},
+    params::{parameter, resolve_watch_filter, watch_filter},
 };
 use crate::state::State;
 use data_graph_actions::ScyllaWatchConfig;
@@ -51,11 +50,22 @@ impl Consumer for Sink {
             if matches!(actual, CqlValue::Blob(_) | CqlValue::List(_) | CqlValue::Set(_)) {
                 return Ok(());
             }
+            if let CqlValue::Text(text) | CqlValue::Ascii(text) = actual {
+                if expected.as_str() != Some(text) {
+                    return Ok(());
+                }
+                continue;
+            }
             let mut budget = MAX_BYTES;
             if decode(actual, &mut budget).map_err(anyhow::Error::msg)? != *expected {
                 return Ok(());
             }
         }
+        // Reserve space before expanding any row. All workers for this listener
+        // share the same budget, including events currently being converted.
+        let slot =
+            self.events.reserve().await.map_err(|_| anyhow::anyhow!("subscription closed"))?;
+        let mut permit = self.budget.clone().acquire_many_owned(MAX_BYTES as u32).await?;
         let mut remaining = MAX_BYTES;
         let mut values = serde_json::Map::new();
         let mut deleted = Vec::new();
@@ -78,21 +88,25 @@ impl Consumer for Sink {
             "deletedColumns":deleted});
         event["values"] = Value::Object(values);
         let size = encoded_size(&event).map_err(anyhow::Error::msg)?;
-        let permit = self.budget.clone().acquire_many_owned(size as u32).await?;
-        self.events.send((event, permit)).await.map_err(|_| anyhow::anyhow!("subscription closed"))
+        let used = permit.split(size).ok_or_else(|| anyhow::anyhow!("invalid CDC event size"))?;
+        slot.send((event, used));
+        Ok(())
     }
 }
 
 impl DatabaseRegistry {
-    pub(super) fn validate_scylla_watch(&self, name: &str, c: &ScyllaWatchConfig) -> DbResult<()> {
+    pub(super) fn validate_scylla_watch<'a>(
+        &self,
+        name: &str,
+        c: &'a ScyllaWatchConfig,
+    ) -> DbResult<Option<&'a serde_json::Map<String, Value>>> {
         if !self.resources.contains::<scylla::client::session::Session>(name) {
             return Err("unknown Scylla session");
         }
         if !identifier(&c.keyspace) || !identifier(&c.table) {
             return Err("expected lowercase Scylla keyspace and table");
         }
-        watch_filter(c.filter.as_ref(), identifier)?;
-        Ok(())
+        watch_filter(c.filter.as_ref(), identifier)
     }
 
     /// Follow a CDC-enabled table from now or a supplied Unix millisecond timestamp.
@@ -112,9 +126,9 @@ impl DatabaseRegistry {
         c: &ScyllaWatchConfig,
         state: &State,
     ) -> DbResult<DatabaseStream> {
-        self.validate_scylla_watch(name, c)?;
-        let filter = resolve_watch_filter(c.filter.as_ref(), identifier, state)?;
-        let (tx, mut rx) = mpsc::channel(16);
+        let fields = self.validate_scylla_watch(name, c)?;
+        let filter = resolve_watch_filter(fields, state)?;
+        let (tx, rx) = mpsc::channel(16);
         let mut builder = CDCLogReaderBuilder::new()
             .session(
                 self.resources
@@ -132,7 +146,7 @@ impl DatabaseRegistry {
             .safety_interval(Duration::from_secs(2))
             .sleep_interval(Duration::from_millis(500));
         if let Some(start) = &c.start_time_ms {
-            let start = resolve(start, state)?;
+            let start = parameter(start, state)?;
             if !start.is_null() {
                 let ms = start
                     .as_u64()
@@ -141,20 +155,51 @@ impl DatabaseRegistry {
                 builder = builder.start_timestamp(Duration::from_millis(ms));
             }
         }
-        let (reader, mut completion) =
+        let (reader, completion) =
             builder.build().await.map_err(|_| "cannot open Scylla CDC log")?;
-        // Keep the remote handle alive only while the subscriber exists.
-        Ok(Box::pin(async_stream::try_stream! {
-            let _reader = reader;
-            loop {
-                let item = tokio::select! {
-                    result = &mut completion => result.map_err(|_| "Scylla CDC read failed").map(|_| None),
-                    value = rx.recv() => value.map(Some).ok_or("Scylla CDC channel closed"),
-                }?;
-                let Some((value, permit)) = item else { break };
+        Ok(changes(rx, reader, completion))
+    }
+}
+
+// The worker owns the factory and all senders. Closing the channel therefore
+// precedes completion. Deliver queued events before reporting the worker result.
+fn changes(
+    rx: mpsc::Receiver<QueuedEvent>,
+    reader: impl Send + 'static,
+    completion: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+) -> DatabaseStream {
+    Box::pin(futures::stream::try_unfold(
+        (rx, reader, completion),
+        |(mut rx, reader, completion)| async move {
+            if let Some((event, permit)) = rx.recv().await {
                 drop(permit);
-                yield value;
+                return Ok(Some((event, (rx, reader, completion))));
             }
-        }))
+            completion.await.map_err(|_| "Scylla CDC read failed")?;
+            Ok(None)
+        },
+    ))
+}
+
+#[tokio::test]
+async fn worker_completion_drains_accepted_events_and_releases_reader() {
+    use futures::StreamExt;
+    for success in [true, false] {
+        let (tx, rx) = mpsc::channel(2);
+        let budget = queue_budget();
+        for i in 0..2 {
+            tx.send((json!(i), budget.clone().acquire_owned().await.unwrap())).await.unwrap();
+        }
+        drop(tx);
+        let reader = Arc::new(());
+        let mut stream = changes(rx, reader.clone(), async move {
+            if success { Ok(()) } else { Err(anyhow::anyhow!("private error")) }
+        });
+        for i in 0..2 {
+            assert_eq!(stream.next().await, Some(Ok(json!(i))));
+        }
+        assert_eq!(stream.next().await, (!success).then_some(Err("Scylla CDC read failed")));
+        assert_eq!(Arc::strong_count(&reader), 1);
+        assert_eq!(budget.available_permits(), 2 * MAX_BYTES);
     }
 }

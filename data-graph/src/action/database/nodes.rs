@@ -113,6 +113,7 @@ node!(FirestoreNode, Firestore, _, _, FirestoreConfig);
 node!(SupabaseNode, Supabase, _, _, SupabaseConfig);
 node!(ScyllaNode, Scylla, _, _, SqlConfig);
 node!(MongoWatchNode, MongoWatch, _, _, MongoWatchConfig);
+node!(FirebaseWatchNode, FirebaseWatch, _, _, FirebaseWatchConfig);
 node!(FirestoreWatchNode, FirestoreWatch, _, _, FirestoreWatchConfig);
 node!(SupabaseWatchNode, SupabaseWatch, _, _, SupabaseWatchConfig);
 node!(ScyllaWatchNode, ScyllaWatch, _, _, ScyllaWatchConfig);

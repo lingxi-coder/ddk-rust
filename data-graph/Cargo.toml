@@ -23,7 +23,7 @@ uuid = { version = "1.23", features = ["v4", "serde"] }
 chrono = { version = "0.4.44", features = ["serde"] }
 regex = "1.10"
 tracing = "0.1"
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "multipart", "query", "form"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "query"] }
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
 
@@ -74,7 +74,7 @@ sha2 = { workspace = true }
 
 # Optional node caching dependencies
 blake3 = { version = "1", optional = true }
-fred = { version = "10", optional = true }
+fred = { version = "10", optional = true, default-features = false, features = ["i-keys"] }
 
 # Optional delta checkpoint dependency
 similar = { version = "3", optional = true }
@@ -99,7 +99,7 @@ default = []
 sqlite = ["dep:sqlx", "sqlx/sqlite"]
 # Checkpointers for shared databases; each passes the `conformance` suite.
 postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/chrono", "sqlx/tls-rustls-aws-lc-rs"]
-redis = ["dep:fred", "fred/i-scripts"]
+redis = ["dep:fred", "fred/i-hashes", "fred/i-scripts"]
 mongodb = ["dep:mongodb"]
 neo4j = ["dep:neo4rs"]
 firestore = ["dep:firestore", "dep:gcloud-sdk"]
@@ -116,15 +116,15 @@ conformance = []
 action = ["dep:data-graph-actions", "dep:regex"]
 action-trigger = ["action", "dep:tokio-cron-scheduler"]
 # Network actions use the graph's outbound address policy.
-action-http = ["action", "dep:reqwest", "dep:url", "tokio/net"]
+action-http = ["action", "dep:reqwest", "reqwest/form", "dep:url", "tokio/net"]
 action-db = ["action"]
 action-db-sqlite = ["action-db", "dep:sqlx", "sqlx/sqlite"]
 action-db-postgres = ["action-db", "dep:sqlx", "sqlx/postgres", "sqlx/chrono", "sqlx/json", "sqlx/tls-rustls-aws-lc-rs"]
 action-db-mysql = ["action-db", "dep:sqlx", "sqlx/mysql", "sqlx/chrono", "sqlx/json", "sqlx/tls-rustls-aws-lc-rs"]
 action-db-mongodb = ["action-db", "dep:mongodb"]
-action-db-redis = ["action-db", "dep:fred", "fred/i-scripts"]
+action-db-redis = ["action-db", "dep:fred", "fred/i-hashes", "fred/i-scripts"]
 action-db-firebase = ["action-db", "dep:reqwest"]
-action-db-firestore = ["action-db", "dep:reqwest", "dep:base64", "dep:gcloud-sdk", "gcloud-sdk/google-firestore-v1", "gcloud-sdk/tls-roots", "dep:tonic"]
+action-db-firestore = ["action-db", "dep:reqwest", "dep:base64", "dep:gcloud-sdk", "gcloud-sdk/google-firestore-v1", "tonic/tls-native-roots", "dep:tonic"]
 action-db-supabase = ["action-db", "dep:reqwest", "dep:tokio-tungstenite", "dep:rustls", "dep:webpki-roots"]
 action-db-scylla = ["action-db", "dep:scylla", "dep:scylla-cdc", "dep:anyhow"]
 action-db-full = ["action-db-firebase", "action-db-firestore", "action-db-supabase", "action-db-scylla", "action-db-sqlite", "action-db-postgres", "action-db-mysql", "action-db-mongodb", "action-db-redis"]

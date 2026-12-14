@@ -1,16 +1,17 @@
-use super::{DatabaseRegistry, DatabaseStream, encoded_size, params::MAX_ROWS};
-use data_graph_actions::{DatabaseType, MongoWatchConfig};
-use futures::StreamExt;
-use mongodb::change_stream::event::ResumeToken;
-use mongodb::options::FullDocumentType;
-
-use super::{DbResult, params::substitute, rows::Rows};
+use super::{
+    DatabaseRegistry, DatabaseStream, DbResult,
+    limits::{MAX_ROWS, checked},
+    params::substitute,
+    rows::Rows,
+};
 use crate::state::State;
-use data_graph_actions::MongoConfig;
-use futures::TryStreamExt;
+use data_graph_actions::{DatabaseType, MongoConfig, MongoWatchConfig};
+use futures::{TryStreamExt, stream};
 use mongodb::{
     Database,
     bson::{self, Document},
+    change_stream::event::ResumeToken,
+    options::FullDocumentType,
 };
 use serde_json::{Value, json};
 
@@ -34,14 +35,43 @@ fn failed<T>(_: T) -> &'static str {
     "MongoDB operation failed"
 }
 
+fn document(v: Option<&Value>, state: &State) -> DbResult<Document> {
+    match v {
+        Some(v) => bson::to_document(&substitute(v, state, literal)?).map_err(failed),
+        None => Ok(Document::new()),
+    }
+}
+
+pub(super) fn validate(m: &MongoConfig) -> DbResult<()> {
+    if m.collection.trim().is_empty() || m.collection.contains("{{") {
+        return Err("expected a fixed collection");
+    }
+    if m.delta_only && m.operation != "watch"
+        || m.projection
+            .as_ref()
+            .is_some_and(|v| !v.is_object() || !matches!(m.operation.as_str(), "find" | "findOne"))
+    {
+        return Err("invalid MongoDB projection or deltaOnly operation");
+    }
+    let update = m.update.as_ref().is_some_and(Value::is_object);
+    match m.operation.as_str() {
+        "find" | "findOne" | "count" | "watch" => (),
+        "insertOne" if m.document.as_ref().is_some_and(Value::is_object) => (),
+        "updateOne" if update && m.filter.is_some() => (),
+        "deleteOne" if m.filter.is_some() => (),
+        _ => {
+            return Err("invalid MongoDB operation or missing document, filter or update");
+        }
+    }
+    if m.filter.as_ref().is_some_and(|v| !v.is_object()) {
+        return Err("expected a filter object");
+    }
+    Ok(())
+}
+
 pub(super) async fn run(db: &Database, m: &MongoConfig, state: &State) -> DbResult<Value> {
     let coll = db.collection::<Document>(&m.collection);
-    let doc = |v: Option<&Value>| -> DbResult<Document> {
-        match v {
-            Some(v) => bson::to_document(&substitute(v, state, literal)?).map_err(failed),
-            None => Ok(Document::new()),
-        }
-    };
+    let doc = |v: Option<&Value>| document(v, state);
     let filter = doc(m.filter.as_ref())?;
     let mut rows = Rows::default();
     match m.operation.as_str() {
@@ -53,7 +83,7 @@ pub(super) async fn run(db: &Database, m: &MongoConfig, state: &State) -> DbResu
                 .await
                 .map_err(failed)?;
             while let Some(row) = cursor.try_next().await.map_err(failed)? {
-                rows.push(serde_json::to_value(row).map_err(failed)?)?;
+                rows.push(|_| serde_json::to_value(row).map_err(failed))?;
             }
         }
         "findOne" => {
@@ -63,13 +93,13 @@ pub(super) async fn run(db: &Database, m: &MongoConfig, state: &State) -> DbResu
                 .await
                 .map_err(failed)?
             {
-                rows.push(serde_json::to_value(row).map_err(failed)?)?;
+                rows.push(|_| serde_json::to_value(row).map_err(failed))?;
             }
         }
         "count" => return Ok(json!({"value":coll.count_documents(filter).await.map_err(failed)?})),
         "insertOne" => {
             let r = coll.insert_one(doc(m.document.as_ref())?).await.map_err(failed)?;
-            return Ok(json!({"affectedRows":1,"insertId":r.inserted_id}));
+            return checked(json!({"affectedRows":1,"insertId":r.inserted_id}));
         }
         "updateOne" => {
             let r = coll.update_one(filter, doc(m.update.as_ref())?).await.map_err(failed)?;
@@ -108,13 +138,13 @@ async fn open(
     }
     let stream =
         watch.await.map_err(|_| "MongoDB watch failed; check replica set and resume token")?;
-    Ok(Box::pin(stream.map(|event| {
-        let mut value = serde_json::to_value(event.map_err(failed)?).map_err(failed)?;
+    Ok(Box::pin(stream::try_unfold(stream, |mut stream| async move {
+        let Some(event) = stream.try_next().await.map_err(failed)? else { return Ok(None) };
+        let mut value = serde_json::to_value(event).map_err(failed)?;
         let id =
             value.as_object_mut().and_then(|o| o.remove("_id")).ok_or("missing change token")?;
         value["resumeToken"] = id;
-        encoded_size(&value)?;
-        Ok(value)
+        Ok(Some((checked(value)?, stream)))
     })))
 }
 
@@ -140,8 +170,37 @@ impl DatabaseRegistry {
         request: &MongoWatchConfig,
         state: &State,
     ) -> DbResult<DatabaseStream> {
+        self.validate_watch(name, request)?;
         self.start_subscription(
-            self.open_mongodb(name, request, state),
+            self.open_mongodb(
+                name,
+                &request.collection,
+                request.filter.as_ref(),
+                request.resume_after.as_ref(),
+                request.delta_only,
+                state,
+            ),
+            "MongoDB subscription timed out",
+        )
+        .await
+    }
+
+    // The legacy MongoDbNode watch is already validated by validated_entry.
+    pub(super) async fn watch_mongo_action(
+        &self,
+        name: &str,
+        request: &MongoConfig,
+        state: &State,
+    ) -> DbResult<DatabaseStream> {
+        self.start_subscription(
+            self.open_mongodb(
+                name,
+                &request.collection,
+                request.filter.as_ref(),
+                None,
+                request.delta_only,
+                state,
+            ),
             "MongoDB subscription timed out",
         )
         .await
@@ -150,29 +209,20 @@ impl DatabaseRegistry {
     async fn open_mongodb(
         &self,
         name: &str,
-        request: &MongoWatchConfig,
+        collection: &str,
+        filter: Option<&Value>,
+        resume: Option<&Value>,
+        delta_only: bool,
         state: &State,
     ) -> DbResult<DatabaseStream> {
-        self.validate_watch(name, request)?;
-        let filter = request
-            .filter
-            .as_ref()
-            .map(|v| substitute(v, state, literal))
-            .transpose()?
-            .map(|v| bson::to_document(&v).map_err(failed))
-            .transpose()?
-            .unwrap_or_default();
-        let after = request
-            .resume_after
-            .as_ref()
-            .map(|v| substitute(v, state, |_| true))
-            .transpose()?
-            .filter(|v| !v.is_null());
+        let filter = document(filter, state)?;
+        let after =
+            resume.map(|v| substitute(v, state, |_| true)).transpose()?.filter(|v| !v.is_null());
         let db = self
             .resources
             .resolve::<Database>(name)
             .await
             .map_err(|_| "database connection failed")?;
-        open(&db, &request.collection, filter, after, request.delta_only).await
+        open(&db, collection, filter, after, delta_only).await
     }
 }

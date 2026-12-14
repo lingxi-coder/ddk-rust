@@ -97,6 +97,7 @@ Choose the driver features independently of the checkpoint store. The default bu
 | `SupabaseNode` | `supabase` | `action-db-supabase` | PostgREST select, insert, upsert, update, delete |
 | `ScyllaNode` | `scylla` | `action-db-scylla` | Prepared CQL query and execute with `?` |
 | `MongoWatchNode` | `mongo_watch` | `action-db-mongodb` | Wait for a matching collection change, optionally with resumeAfter |
+| `FirebaseWatchNode` | `firebase_watch` | `action-db-firebase` | Listen to a Firebase Realtime Database path or filtered children |
 | `FirestoreWatchNode` | `firestore_watch` | `action-db-firestore` | Listen to a document or collection |
 | `SupabaseWatchNode` | `supabase_watch` | `action-db-supabase` | Supabase Realtime Postgres Changes |
 | `ScyllaWatchNode` | `scylla_watch` | `action-db-scylla` | Consume a Scylla CDC log |
@@ -128,9 +129,9 @@ edges:
 
 For the five original drivers, YAML and JSON also accept `type: database` with `connection.databaseType` (use `postgresql` for PostgreSQL). Rust callers with an existing action config can use `ActionNodeExecutor::with_databases`. The graph rejects missing drivers, unknown references and mismatched operations before execution. Connection failures occur on first use. Inline `connectionString` is disabled unless the host calls `allow_registered_urls()`, which admits only exact registered URLs. Keep secrets out of workflow definitions.
 
-- Supply whole `{{state.path}}` references for parameters. Missing paths fail. SQL binds null, booleans, signed integers, floats and strings. Keep SQL static and use unique column aliases. Cast unsupported result types to text. Use `sql.operation: execute` for DDL, inserts, updates, deletes and native upserts. For PostgreSQL generated keys use `query` with `RETURNING`.
+- Supply whole `{{state.path}}` references for parameters. Missing paths fail. SQL binds null, booleans, signed integers, floats and strings. SQLite and MySQL reuse prepared statements through the connection cache. PostgreSQL prepares per call because the inferred parameter types may change between runs. Keep SQL static and use unique column aliases. Cast unsupported result types to text. Use `sql.operation: execute` for DDL, inserts, updates, deletes and native upserts. For PostgreSQL generated keys use `query` with `RETURNING`.
 - SQL queries and MongoDB reads return `rows` and `rowCount`. Writes return `affectedRows` and an `insertId` when available. MongoDB updates include `matchedRows`. Use a MongoDB URL with a database name. Specify a filter for updateOne and deleteOne. Only fixed workflow objects may introduce MongoDB operators.
-- MongoDB count and Redis commands return `value`. Redis GET and HGET return strings or null. Non-string Redis values are stored as JSON text. TTLs are positive seconds for SET and EXPIRE. The bounded HGETALL uses a fixed Lua script. Grant EVAL, HLEN, HKEYS, HSTRLEN and HGETALL for that operation. It checks field count and raw size atomically before returning values. The final JSON limit also accounts for escaping.
+- MongoDB count and Redis commands return `value`. Redis GET and HGET return strings or null. For a Redis DSN, keep a registry snapshot alive while using the native client. Dropping the last snapshot stops its connection task. A host-injected Fred client stays under host control. Non-string Redis values are stored as JSON text. TTLs are positive seconds for SET and EXPIRE. The bounded HGETALL uses a fixed Lua script. Grant EVAL, HLEN, HKEYS, HSTRLEN and HGETALL for that operation. It checks field count and raw size atomically before returning values. The final JSON limit also accounts for escaping.
 - Results over 1,000 rows or hash fields, or 4 MiB serialized, fail the node. Limit results in the database too. A single field or Redis response can be larger before validation.
 - Grant access only to trusted workflow authors. The host selects the connection and the workflow controls SQL, including file access through SQLite statements. Use least-privilege accounts. Nodes bypass the graph result cache. The default timeout is 30 seconds with no automatic node retries. Timeout or cancellation cannot undo a write already accepted by the database. Only opt into retries for idempotent operations.
 
@@ -143,7 +144,7 @@ cargo test --locked --all-features --test integration action_database_tests -- -
 
 ### Service connections
 
-The host registers credentials and sessions. REST roots must use HTTPS except for loopback emulators. Redirects are disabled. Tokens are supplied by the host at registration time. Replace the registry and rebuild the workflow when credentials rotate. Never store credentials in graph state.
+The host registers credentials and sessions. REST roots must use HTTPS except for loopback emulators. Redirects are disabled except for Firebase streaming requests, which accept HTTP 307 on the same origin or between HTTPS Firebase database hosts with the same path. Tokens are supplied by the host at registration time. Replace the registry and rebuild the workflow when credentials rotate. Never store credentials in graph state.
 
 ```rust
 let db = DatabaseRegistry::new()
@@ -158,7 +159,7 @@ Use the node's `connection.credentialRef` to select a registration. The four new
 
 - `FirebaseConfig` uses a fixed `path` and optional JSON `value`. Reads return `value` and push returns `insertId`. Use delete to remove a path.
 - `FirestoreConfig` uses a fixed document path and JSON `document`. Create requires a missing document. Set replaces the document. Update changes only the supplied top-level fields of an existing document. Get returns `id` and `value` or a null value on a missing document. List takes a collection path and optional `pageToken`, returning rows and `nextPageToken`.
-- `SupabaseConfig` uses a fixed `table`, optional equality `filter` object and JSON `data`. Update and delete require a nonempty filter. Insert and upsert also take arrays. Writes request returned rows, so the caller needs read permission for those rows. Use a publishable API key and the intended user's JWT for user-scoped access.
+- `SupabaseConfig` uses a fixed `table`, optional equality `filter` object and JSON `data`. Update and delete require a nonempty filter. Insert and upsert accept batches of up to 1,000 rows. Larger arrays fail before the request is sent. Writes request returned rows, so the caller needs read permission for those rows. Use a publishable API key and the intended user's JWT for user-scoped access.
 - Supabase select requires an exact Content-Range total. It returns `rowCount`, `rows`, `totalCount`, `complete` and `nextOffset`. To page, set `orderBy` to a unique, stable column such as `id`, optionally set `pageSize` (1–1,000) and start at `offset: 0`. Feed the returned `nextOffset` into the next call, e.g. `offset: "{{page.nextOffset}}"`, until `complete` is true. The server may return fewer rows than requested. A truncated response without an order or a response with unknown total fails explicitly. Exact counts may be costly on large tables.
 - `ScyllaNode` accepts `SqlConfig` with CQL in `query`. The host supplies a configured Scylla Rust driver session, including topology, TLS and authentication. Bind scalar parameters, UUIDs as strings, timestamps as milliseconds and blobs as byte arrays. Execute returns `acknowledged` and any returned rows. Check the returned `[applied]` column for conditional writes.
 
@@ -204,6 +205,7 @@ Every watch call owns a separate subscription, including two calls with identica
 | Backend | Shared per registration | Owned by each subscription | Example filter |
 |---|---|---|---|
 | MongoDB | Client pool | Change Stream cursor, pipeline and resume token | `{"fullDocument.tenant":"{{tenantId}}"}` |
+| Firebase RTDB | REST client and connection pool | SSE response, filter and matching children | `{tenant: "{{tenantId}}"}` |
 | Firestore | gRPC channel | Listen RPC, query, snapshot members and resume token | `{tenant: "{{tenantId}}", active: true}` |
 | Supabase | WebSocket and heartbeat | Phoenix topic, binding and event queue | `"tenant=eq.{{tenantId}}"` |
 | Scylla | Session | CDC reader, start time, filter and event queue | `{tenant: "{{tenantId}}"}` |
@@ -213,9 +215,9 @@ Firestore collection and Scylla filters are optional nonempty objects. All field
 - Firestore evaluates the query on the server. Use simple field paths such as `profile.owner`. A document leaving the query can generate a `remove` event without exposing its new contents. A fixed document path does not accept a collection filter.
 - Scylla checks the columns present in each CDC delta before enqueueing it. Prefer primary key filters. If an update omits a filtered column, the delta does not match. Each reader still reads its own log, so extra subscriptions add read load. Apply permissions separately from filtering.
 
-All four drivers apply a 20-second deadline to subscription setup. Override it with `DatabaseRegistry::with_subscription_timeout(Duration)`. The deadline does not limit an established stream. Firestore listeners on a registered endpoint share a gRPC channel. Each Supabase or Scylla subscription queues at most 16 events and 8 MiB of encoded data. Supabase reports overflow after draining buffered events. Scylla applies backpressure. Scylla caches up to 128 prepared statements per registered session, keyed by keyspace and CQL. Keep the session keyspace stable while requests are in flight.
+All five drivers apply a 20-second deadline to subscription setup. Override it with `DatabaseRegistry::with_subscription_timeout(Duration)`. The deadline does not limit an established stream. Firestore listeners on a registered endpoint share a gRPC channel. Each Supabase or Scylla subscription queues at most 16 events and 8 MiB of encoded data. Supabase reports overflow after draining buffered events. Scylla reserves queue capacity before decoding each matching row and drains accepted events before reporting a reader failure. Scylla caches up to 128 prepared statements per registered session, keyed by keyspace and CQL. Keep the session keyspace stable while requests are in flight.
 
-Each watch node waits for one event or batch under the normal node timeout and cancellation policy. The [parallel example](examples/database_realtime.yaml) waits for all three branches. Supply `tenantId` for the two tenant filters and set `firestoreCursor` and `startMs` to null for a new subscription. For continuous consumption keep the stream open and use `futures::TryStreamExt::try_next`. Dropping it stops the subscription. Reopen after an error according to the backend's recovery semantics.
+Each watch node waits for one event or batch under the normal node timeout and cancellation policy. The [parallel example](examples/database_realtime.yaml) waits for all four branches. Supply `tenantId` for the three tenant filters, index `tenant` under the Firebase `presence` path and set `firestoreCursor` and `startMs` to null for a new subscription. For continuous consumption keep the stream open and use `futures::TryStreamExt::try_next`. Dropping it stops the subscription. Reopen after an error according to the backend's recovery semantics.
 
 - **Firestore** uses the existing documents root and bearer token with gRPC Listen. A fixed `path` names one document or a collection. By default only subsequent changes are emitted. Set `includeInitial: true` to include existing documents. Each batch contains `changes` (operationType, path, id, value) and a base64 `resumeToken`. Save it only after handling the complete batch and supply it as `resumeAfter` for the same target. If the server resets a resumed target, the next batch has `reset: true` and replaces the previous view, including when empty. A reset during an uncommitted batch also returns a replacement snapshot. If a resumed listener receives a membership check without a local baseline, it returns an explicit rebuild error. Clear the cursor, listen with `includeInitial: true` and replace the previous view, including clearing it if the target is empty. Use targets with at most 1,000 documents.
 - **Supabase** uses the project's Realtime WebSocket endpoint and the registered API key and optional JWT. See [Supabase subscription lifetimes](#supabase-subscription-lifetimes) for sharing and cancellation. Enable the table in the `supabase_realtime` publication and grant read access. Provide `table`, optional `schema` (default public), `event` (*, INSERT, UPDATE or DELETE), and an optional Postgres Changes `filter`. The stream returns the server's data object with `type`, `record` and `old_record`. It does not replay offline changes. After disconnect or queue overflow, resubscribe first, buffer events, read all pages and reconcile by primary key and version. Offset pagination across concurrent writes is not a transactional snapshot. Repeat reconciliation if the source changes during the scan, or use a server-side consistent snapshot when required. For standalone deployments use `register_supabase_realtime` with the HTTP(S) upgrade URL ending in `/socket/websocket`.
@@ -236,7 +238,29 @@ while let Some(batch) = batches.try_next().await? {
 
 `watch_supabase` and `watch_scylla` have the same arguments with `SupabaseWatchConfig` and `ScyllaWatchConfig`. Credentials are host-owned. Re-register refreshed tokens before reopening streams.
 
-For dedicated test services set `DDK_MONGODB_URL` (replica set), `DDK_FIRESTORE_URL`, `DDK_SCYLLA_ADDR` (single node with the ddk keyspace), `DDK_REALTIME_URL`, `DDK_REALTIME_KEY`, and `DDK_REALTIME_PG_URL`. The last URL is the write connection for a published `public.items(id text primary key, title text)` table. Run `cargo test --locked --all-features --test integration action_database_tests::realtime_ -- --include-ignored`.
+For dedicated test services set `DDK_MONGODB_URL` (replica set), `DDK_FIREBASE_URL` (RTDB emulator with `owner` indexed at `/ddk/$id`), `DDK_FIRESTORE_URL`, `DDK_SCYLLA_ADDR` (single node with the ddk keyspace), `DDK_REALTIME_URL`, `DDK_REALTIME_KEY`, and `DDK_REALTIME_PG_URL`. The last URL is the write connection for a published `public.items(id text primary key, title text)` table. Run `cargo test --locked --all-features --test integration action_database_tests::realtime_ -- --include-ignored`.
+
+### Firebase Realtime Database subscriptions
+
+`FirebaseWatchNode` and `watch_firebase` use the same `register_firebase` client as CRUD. Each call opens a separate [Server-Sent Events stream](https://firebase.google.com/docs/database/rest/retrieve-data#streaming_from_the_rest_api), even for identical paths and filters. Setup waits for the first snapshot. By default consumers receive only changes after that snapshot. Set `includeInitial: true` to receive it as the first event, including an empty snapshot.
+
+Each listener waits up to 90 seconds for the next HTTP chunk. Heartbeats restart the wait. To change this for one consumer, use `db.clone().with_firebase_idle_timeout(duration)`. The clone keeps the shared client. Use `Duration::ZERO` to disable the idle limit. The separate setup deadline and workflow node timeout still apply. A terminal error releases that listener before it is reported. Handshake errors distinguish rate limiting (429), server failures (5xx), rejected queries and denied access.
+
+```rust
+use futures::TryStreamExt;
+let watch = FirebaseWatchConfig {
+    path: "presence".into(), include_initial: true,
+    filter: Some(serde_json::json!({"tenant":"{{tenantId}}"})),
+};
+let mut events = db.watch_firebase("live", &watch, &state).await?;
+while let Some(event) = events.try_next().await? {
+    handle_event(&event).await?;
+}
+```
+
+Use one equality condition on a fixed child path such as `profile/owner`, `$key` (string) or `$value`. A whole state reference resolves once to a non-null scalar. Firebase receives `orderBy` and `equalTo`. Configure the corresponding `.indexOn` in your database rules for child or value queries. A rejected query fails the subscription. Enforce access with Firebase Security Rules.
+
+Events contain `operationType`, `path`, `data` and `initial`. Without a filter, apply each `put` as a replacement and each `patch` as a merge at the relative path. A filtered stream maintains its own matching children, bounded to 1,000 entries and 4 MiB. At `/`, a `put` replaces the filtered view and a `patch` lists changed children by key. A child leaving the filter becomes `null` without exposing its new contents. After a disconnect or token change, reopen with `includeInitial: true` and replace the view. There is no replay cursor.
 
 ### Supabase subscription lifetimes
 

@@ -412,6 +412,11 @@ pub(crate) fn action_config(
         return Err(format!("the action's id '{given}' differs from its node id '{id}'; omit it"));
     }
     let mut fields: Map<String, Value> = fields.clone();
+    if fields.get("type").and_then(Value::as_str) == Some("firebase_watch")
+        && (fields.contains_key("resumeAfter") || fields.contains_key("startTimeMs"))
+    {
+        return Err("Firebase Realtime Database streams start from the current snapshot".into());
+    }
     if fields.get("type").and_then(Value::as_str) == Some("supabase_watch")
         && (fields.contains_key("resumeAfter") || fields.contains_key("startTimeMs"))
     {

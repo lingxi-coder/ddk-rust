@@ -1,4 +1,9 @@
-use super::{DbResult, params::resolve, rows::Rows};
+use super::{
+    DbResult,
+    limits::{TOO_LARGE, blob},
+    params::parameter,
+    rows::Rows,
+};
 use crate::state::State;
 use data_graph_actions::SqlConfig;
 use futures::TryStreamExt;
@@ -8,9 +13,19 @@ use sqlx::{Column, Row, TypeInfo, ValueRef};
 const FAILED: &str = "SQL execution failed";
 const TYPE: &str = "unsupported SQL type; cast to text or a supported scalar";
 
+pub(super) fn validate(s: &SqlConfig) -> DbResult<()> {
+    if !matches!(s.operation.as_str(), "query" | "execute")
+        || s.query.trim().is_empty()
+        || s.query.contains("{{")
+    {
+        return Err("expected query or execute with static SQL; use params for state");
+    }
+    Ok(())
+}
+
 // Use concrete drivers: Any would erase driver-specific result metadata.
 macro_rules! run_sql {
-    ($name:ident,$db:ty,$null:expr) => {
+    ($name:ident,$db:ty,$null:expr,$persistent:expr) => {
         pub(crate) async fn $name(
             pool: &sqlx::Pool<$db>,
             s: &SqlConfig,
@@ -18,14 +33,14 @@ macro_rules! run_sql {
         ) -> DbResult<Value> {
             // The statement is fixed by the workflow author. State only reaches bind().
             let mut query = sqlx::query::<$db>(sqlx::AssertSqlSafe(s.query.as_str()))
-                .persistent(false);
+                .persistent($persistent);
             for param in &s.params {
-                query = match resolve(param, state)? {
+                query = match parameter(param, state)? {
                     Value::Null => query.bind($null),
-                    Value::Bool(b) => query.bind(b),
+                    Value::Bool(b) => query.bind(*b),
                     Value::Number(n) if n.is_i64() => query.bind(n.as_i64().unwrap()),
                     Value::Number(n) if n.is_f64() => query.bind(n.as_f64().unwrap()),
-                    Value::String(v) => query.bind(v),
+                    Value::String(v) => query.bind(v.as_str()),
                     _ => return Err("SQL parameters must be scalars within supported ranges"),
                 };
             }
@@ -41,42 +56,46 @@ macro_rules! run_sql {
             let mut stream = query.fetch(pool);
             let mut rows = Rows::default();
             while let Some(row) = stream.try_next().await.map_err(|_| FAILED)? {
-                let mut remaining=rows.remaining();
-                let mut record = serde_json::Map::new();
-                for (i, col) in row.columns().iter().enumerate() {
-                    let raw = row.try_get_raw(i).map_err(|_| TYPE)?;
-                    let ty = raw.type_info();
-                    macro_rules! read {
-                        ($t:ty) => {
-                            json!(row.try_get::<$t, _>(i).map_err(|_| TYPE)?)
-                        };
-                    }
-                    let value = if raw.is_null() {
-                        Value::Null
-                    } else {
-                        match ty.name() {
-                            "BOOL" | "BOOLEAN" => read!(bool),
-                            "INT2" => read!(i16),
-                            "INT4" => read!(i32),
-                            "SMALLINT" | "TINYINT" | "MEDIUMINT" | "INT" | "BIGINT" | "INT8"
-                            | "INTEGER" => read!(i64),
-                            "FLOAT" | "FLOAT4" => read!(f32),
-                            "DOUBLE" | "FLOAT8" | "REAL" => read!(f64),
-                            "TEXT" | "VARCHAR" | "CHAR" | "BPCHAR" | "NAME" | "ENUM" => {
-                                read!(String)
-                            }
-                            "BYTEA" | "BLOB" | "VARBINARY" | "BINARY" => {
-                                let bytes = row.try_get::<&[u8], _>(i).map_err(|_| TYPE)?;
-                                crate::action::database::blob(bytes, &mut remaining)?
-                            }
-                            _ => extra(&row, i, ty.name())?,
+                rows.push(|mut remaining| {
+                    let mut record = serde_json::Map::new();
+                    for (i, col) in row.columns().iter().enumerate() {
+                        let raw = row.try_get_raw(i).map_err(|_| TYPE)?;
+                        let ty = raw.type_info();
+                        macro_rules! read {
+                            ($t:ty) => {
+                                Value::from(row.try_get::<$t, _>(i).map_err(|_| TYPE)?)
+                            };
                         }
-                    };
-                    if record.insert(col.name().into(), value).is_some() {
-                        return Err("duplicate SQL column; use aliases");
+                        let value = if raw.is_null() {
+                            Value::Null
+                        } else {
+                            match ty.name() {
+                                "BOOL" | "BOOLEAN" => read!(bool),
+                                "INT2" => read!(i16),
+                                "INT4" => read!(i32),
+                                "SMALLINT" | "TINYINT" | "MEDIUMINT" | "INT" | "BIGINT" | "INT8"
+                                | "INTEGER" => read!(i64),
+                                "FLOAT" | "FLOAT4" => read!(f32),
+                                "DOUBLE" | "FLOAT8" | "REAL" => read!(f64),
+                                "TEXT" | "VARCHAR" | "CHAR" | "BPCHAR" | "NAME" | "ENUM" => {
+                                    let text = row.try_get::<&str, _>(i).map_err(|_| TYPE)?;
+                                    remaining = remaining.checked_sub(text.len())
+                                        .ok_or(TOO_LARGE)?;
+                                    Value::String(text.to_owned())
+                                }
+                                "BYTEA" | "BLOB" | "VARBINARY" | "BINARY" => {
+                                    let bytes = row.try_get::<&[u8], _>(i).map_err(|_| TYPE)?;
+                                    blob(bytes, &mut remaining)?
+                                }
+                                _ => extra(&row, i, ty.name())?,
+                            }
+                        };
+                        if record.insert(col.name().into(), value).is_some() {
+                            return Err("duplicate SQL column; use aliases");
+                        }
                     }
-                }
-                rows.push(Value::Object(record))?;
+                    Ok(Value::Object(record))
+                })?;
             }
             rows.finish(json!({}))
         }
@@ -95,7 +114,7 @@ mod lite {
             && !s.query.to_ascii_lowercase().contains("conflict"))
         .then(|| json!(r.last_insert_rowid()))
     }
-    run_sql!(sqlite, sqlx::Sqlite, None::<String>);
+    run_sql!(sqlite, sqlx::Sqlite, None::<String>, true);
 }
 #[cfg(feature = "action-db-sqlite")]
 fn is_insert(query: &str) -> bool {
@@ -146,7 +165,8 @@ mod pg {
             Ok(sqlx::encode::IsNull::Yes)
         }
     }
-    run_sql!(postgres, sqlx::Postgres, Null);
+    // The same SQL may infer different PostgreSQL parameter types across calls.
+    run_sql!(postgres, sqlx::Postgres, Null, false);
 }
 #[cfg(feature = "action-db-mysql")]
 mod my {
@@ -164,7 +184,7 @@ mod my {
     fn insert_id(_: &SqlConfig, r: &sqlx::mysql::MySqlQueryResult) -> Option<Value> {
         (r.last_insert_id() != 0).then(|| json!(r.last_insert_id()))
     }
-    run_sql!(mysql, sqlx::MySql, None::<String>);
+    run_sql!(mysql, sqlx::MySql, None::<String>, true);
 }
 #[cfg(feature = "action-db-sqlite")]
 pub(super) use lite::sqlite;

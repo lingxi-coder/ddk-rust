@@ -1,11 +1,10 @@
 //! One Firestore target per gRPC stream. Return complete change batches so a
 //! persisted resume token never skips the other writes of the same snapshot.
-use super::{
-    DatabaseRegistry, DbResult, MAX_BYTES, MAX_ROWS, State, TOO_LARGE, Value, json, path, resolve,
-};
+use super::{DatabaseRegistry, DbResult, MAX_BYTES, MAX_ROWS, State, TOO_LARGE, Value, json, path};
 use crate::action::database::{
-    DatabaseStream, encoded_size,
-    params::{resolve_watch_filter, watch_filter},
+    DatabaseStream,
+    limits::encoded_size,
+    params::{parameter, resolve_watch_filter, watch_filter},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use data_graph_actions::FirestoreWatchConfig;
@@ -56,9 +55,9 @@ fn field(value: fs::Value) -> DbResult<Value> {
         Field::IntegerValue(n) => json!(n),
         Field::BooleanValue(b) => json!(b),
         Field::DoubleValue(n) => json!(n),
-        Field::StringValue(s) | Field::ReferenceValue(s) => json!(s),
-        Field::BytesValue(b) => json!(STANDARD.encode(b)),
-        Field::TimestampValue(ts) => json!(ts.to_string()),
+        Field::StringValue(s) | Field::ReferenceValue(s) => Value::String(s),
+        Field::BytesValue(b) => Value::String(STANDARD.encode(b)),
+        Field::TimestampValue(ts) => Value::String(ts.to_string()),
         Field::GeoPointValue(p) => json!({"latitude":p.latitude,"longitude":p.longitude}),
         Field::ArrayValue(a) => a.values.into_iter().map(field).collect::<DbResult<Value>>()?,
         Field::MapValue(m) => decode(m.fields)?,
@@ -73,11 +72,11 @@ fn field_path(name: &str) -> bool {
 }
 
 fn query_filter(
-    c: &FirestoreWatchConfig,
+    fields: Option<&serde_json::Map<String, Value>>,
     state: &State,
 ) -> DbResult<Option<fs::structured_query::Filter>> {
     use fs::structured_query::{self as q, filter::FilterType};
-    let fields = resolve_watch_filter(c.filter.as_ref(), field_path, state)?;
+    let fields = resolve_watch_filter(fields, state)?;
     let mut filters = Vec::with_capacity(fields.len());
     for (field_path, v) in fields {
         let value = match v {
@@ -106,9 +105,13 @@ fn query_filter(
     }))
 }
 
-fn target(root: &str, c: &FirestoreWatchConfig, state: &State) -> DbResult<TargetType> {
-    let mut segments = path(&c.path)?;
-    if segments.len() % 2 == 0 {
+fn target(
+    root: &str,
+    mut segments: Vec<&str>,
+    fields: Option<&serde_json::Map<String, Value>>,
+    state: &State,
+) -> DbResult<TargetType> {
+    if segments.len().is_multiple_of(2) {
         return Ok(TargetType::Documents(fs::target::DocumentsTarget {
             documents: vec![format!("{root}/{}", segments.join("/"))],
         }));
@@ -120,7 +123,7 @@ fn target(root: &str, c: &FirestoreWatchConfig, state: &State) -> DbResult<Targe
         format!("{root}/{}", segments.join("/"))
     };
     let query = fs::StructuredQuery {
-        r#where: query_filter(c, state)?,
+        r#where: query_filter(fields, state)?,
         from: vec![fs::structured_query::CollectionSelector {
             collection_id: name.into(),
             all_descendants: false,
@@ -133,12 +136,17 @@ fn target(root: &str, c: &FirestoreWatchConfig, state: &State) -> DbResult<Targe
     }))
 }
 
+pub(crate) struct Target<'a> {
+    segments: Vec<&'a str>,
+    fields: Option<&'a serde_json::Map<String, Value>>,
+}
+
 impl DatabaseRegistry {
-    pub(crate) fn validate_firestore_watch(
+    pub(crate) fn validate_firestore_watch<'a>(
         &self,
         name: &str,
-        c: &FirestoreWatchConfig,
-    ) -> DbResult<()> {
+        c: &'a FirestoreWatchConfig,
+    ) -> DbResult<Target<'a>> {
         let ep = self
             .resources
             .peek::<super::Endpoint>(name)
@@ -149,11 +157,10 @@ impl DatabaseRegistry {
             return Err(INVALID);
         }
         let segments = path(&c.path)?;
-        if c.filter.is_some() && segments.len() % 2 == 0 {
+        if c.filter.is_some() && segments.len().is_multiple_of(2) {
             return Err("Firestore filters require a collection target");
         }
-        watch_filter(c.filter.as_ref(), field_path)?;
-        Ok(())
+        Ok(Target { segments, fields: watch_filter(c.filter.as_ref(), field_path)? })
     }
 
     /// Listen to a collection or document. Each item represents a consistent batch.
@@ -176,14 +183,14 @@ impl DatabaseRegistry {
         c: &FirestoreWatchConfig,
         state: &State,
     ) -> DbResult<DatabaseStream> {
-        self.validate_firestore_watch(name, c)?;
+        let spec = self.validate_firestore_watch(name, c)?;
         let ep = self.resources.get::<super::Endpoint>(name).map_err(|_| FAILED)?;
         let root = ep.url.path().trim_matches('/').strip_prefix("v1/").ok_or(INVALID)?;
         let database = root.strip_suffix("/documents").ok_or(INVALID)?;
         let resume = c
             .resume_after
             .as_ref()
-            .map(|v| resolve(v, state))
+            .map(|v| parameter(v, state))
             .transpose()?
             .filter(|v| !v.is_null());
         let resumed = resume.is_some();
@@ -198,7 +205,7 @@ impl DatabaseRegistry {
         };
         let target = fs::Target {
             target_id: 1,
-            target_type: Some(target(root, c, state)?),
+            target_type: Some(target(root, spec.segments, spec.fields, state)?),
             resume_type,
             ..Default::default()
         };
@@ -252,13 +259,19 @@ impl DatabaseRegistry {
             let msg = stream.message().await.map_err(|e| failure(e.code()))?.ok_or(FAILED)?;
             first = snapshot.apply(msg)?;
         }
-        Ok(Box::pin(async_stream::try_stream! {
-            if let Some(batch) = first { yield batch; }
-            while let Some(msg) = stream.message().await.map_err(|e|failure(e.code()))? {
-                if let Some(batch) = snapshot.apply(msg)? { yield batch; }
-            }
-            Err(FAILED)?;
-        }))
+        let changes = futures::stream::try_unfold(
+            (stream, snapshot),
+            |(mut stream, mut snapshot)| async move {
+                loop {
+                    let msg =
+                        stream.message().await.map_err(|e| failure(e.code()))?.ok_or(FAILED)?;
+                    if let Some(batch) = snapshot.apply(msg)? {
+                        return Ok(Some((batch, (stream, snapshot))));
+                    }
+                }
+            },
+        );
+        Ok(Box::pin(futures::stream::iter(first.map(Ok)).chain(changes)))
     }
 }
 
@@ -289,7 +302,7 @@ impl Snapshot {
     }
 
     fn apply(&mut self, msg: fs::ListenResponse) -> DbResult<Option<Value>> {
-        let (op, name, data, version) = match msg.response_type.ok_or(FAILED)? {
+        let (op, name, fields, version) = match msg.response_type.ok_or(FAILED)? {
             Response::TargetChange(t) => {
                 match t.target_change_type() {
                     Change::Remove => {
@@ -299,6 +312,17 @@ impl Snapshot {
                             .unwrap_or(FAILED));
                     }
                     Change::Reset => {
+                        // Before the first CURRENT, a hidden baseline has never been
+                        // visible. Rebuild it silently without diffing partial data.
+                        if !self.current
+                            && !self.include_initial
+                            && !self.resumed
+                            && !self.replace_snapshot
+                            && self.before_reset.is_none()
+                        {
+                            self.members.clear();
+                            return Ok(None);
+                        }
                         // Firestore can re-send the whole target on a write.
                         // Compare versions so unchanged documents are not emitted.
                         if self.resumed || !self.changes.is_empty() || self.replace_snapshot {
@@ -366,148 +390,43 @@ impl Snapshot {
                 // A document that no longer matches can arrive as a change
                 // carrying only removed_target_ids. Never emit its new contents.
                 if change.removed_target_ids.contains(&1) && !change.target_ids.contains(&1) {
-                    ("remove", doc.name, Value::Null, None)
+                    ("remove", doc.name, None, None)
                 } else {
-                    ("upsert", doc.name, decode(doc.fields)?, doc.update_time)
+                    ("upsert", doc.name, Some(doc.fields), doc.update_time)
                 }
             }
-            Response::DocumentDelete(d) => ("delete", d.document, Value::Null, None),
-            Response::DocumentRemove(d) => ("remove", d.document, Value::Null, None),
+            Response::DocumentDelete(d) => ("delete", d.document, None, None),
+            Response::DocumentRemove(d) => ("remove", d.document, None, None),
         };
-        let path = name.strip_prefix(&self.root).ok_or(FAILED)?.to_owned();
+        let path = name.strip_prefix(&self.root).ok_or(FAILED)?;
         if !self.resumed {
             if op == "upsert" {
-                self.members.insert(path.clone(), version);
+                self.members.insert(path.to_owned(), version);
                 if self.members.len() > MAX_ROWS {
                     return Err(TOO_LARGE);
                 }
                 if version.is_some()
-                    && self.before_reset.as_ref().and_then(|m| m.get(&path)) == Some(&version)
+                    && self.before_reset.as_ref().and_then(|m| m.get(path)) == Some(&version)
                 {
                     return Ok(None);
                 }
             } else {
-                self.members.remove(&path);
+                self.members.remove(path);
                 if let Some(previous) = &mut self.before_reset {
-                    previous.remove(&path);
+                    previous.remove(path);
                 }
             }
         }
         if self.current || self.include_initial || self.before_reset.is_some() {
-            self.push(op, &path, data)?;
+            if self.changes.len() >= MAX_ROWS {
+                return Err(TOO_LARGE);
+            }
+            let data = fields.map(decode).transpose()?.unwrap_or(Value::Null);
+            self.push(op, path, data)?;
         }
         Ok(None)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn message(response: Response) -> fs::ListenResponse {
-        fs::ListenResponse { response_type: Some(response) }
-    }
-    fn target_change(kind: Change, token: Vec<u8>) -> fs::ListenResponse {
-        message(Response::TargetChange(fs::TargetChange {
-            target_change_type: kind as i32,
-            resume_token: token,
-            ..Default::default()
-        }))
-    }
-    fn write(version: i64) -> fs::ListenResponse {
-        let doc = fs::Document {
-            name: "a".into(),
-            update_time: Some(gcloud_sdk::prost_types::Timestamp { seconds: version, nanos: 0 }),
-            ..Default::default()
-        };
-        message(Response::DocumentChange(fs::DocumentChange {
-            document: Some(doc),
-            ..Default::default()
-        }))
-    }
-    #[test]
-    fn document_leaving_a_target_does_not_expose_the_new_version() {
-        let mut view = Snapshot { current: true, filtered: true, ..Default::default() };
-        let mut event = write(2);
-        let Some(Response::DocumentChange(ref mut change)) = event.response_type else {
-            unreachable!()
-        };
-        change.removed_target_ids = vec![1];
-        view.apply(event).unwrap();
-        let batch = view.apply(target_change(Change::NoChange, vec![1])).unwrap().unwrap();
-        assert_eq!(batch["changes"][0]["operationType"], "remove");
-        assert_eq!(batch["changes"][0]["value"], Value::Null);
-    }
-
-    #[test]
-    fn collection_filter_rejects_unbound_or_non_scalar_operands() {
-        let mut config = FirestoreWatchConfig {
-            path: "users".into(),
-            filter: Some(json!({"account.owner":"{{owner}}"})),
-            include_initial: false,
-            resume_after: None,
-        };
-        assert!(query_filter(&config, &State::new()).is_err());
-        for invalid in [Value::Null, json!({"op":"gt"}), json!([1])] {
-            assert!(query_filter(&config, &State::from([("owner".into(), invalid)])).is_err());
-        }
-        assert!(
-            query_filter(&config, &State::from([("owner".into(), json!(1))])).unwrap().is_some()
-        );
-        for invalid in [json!({}), json!({"a..b":1}), json!({"{{owner}}":1}), json!({"a":null})] {
-            config.filter = Some(invalid);
-            assert!(query_filter(&config, &State::new()).is_err());
-        }
-    }
-
-    #[test]
-    fn reset_between_change_and_token_replaces_view() {
-        for deleted in [false, true] {
-            let mut view = Snapshot { include_initial: true, ..Default::default() };
-            view.apply(write(1)).unwrap();
-            view.apply(target_change(Change::Current, vec![1])).unwrap().unwrap();
-            let pending = if deleted {
-                message(Response::DocumentDelete(fs::DocumentDelete {
-                    document: "a".into(),
-                    ..Default::default()
-                }))
-            } else {
-                write(2)
-            };
-            view.apply(pending).unwrap();
-            for _ in 0..2 {
-                view.apply(target_change(Change::Reset, vec![])).unwrap();
-                if !deleted {
-                    view.apply(write(2)).unwrap();
-                }
-            }
-            let out = view.apply(target_change(Change::Current, vec![2])).unwrap().unwrap();
-            assert_eq!(out["reset"], true);
-            assert_eq!(out["changes"].as_array().unwrap().len(), usize::from(!deleted));
-        }
-    }
-    #[test]
-    fn empty_rebuild_completes_once() {
-        let mut view = Snapshot { include_initial: true, ..Default::default() };
-        let batch = view.apply(target_change(Change::Current, vec![1])).unwrap().unwrap();
-        assert_eq!(batch["changes"], json!([]));
-        assert!(view.apply(target_change(Change::NoChange, vec![2])).unwrap().is_none());
-    }
-    #[test]
-    fn resumed_filter_requires_rebuild() {
-        let mut view = Snapshot { resumed: true, ..Default::default() };
-        assert_eq!(
-            view.apply(message(Response::Filter(fs::ExistenceFilter {
-                count: 2,
-                ..Default::default()
-            }))),
-            Err(RESET)
-        );
-    }
-    #[test]
-    fn https_channel_has_a_tls_provider() {
-        Endpoint::from_static("https://localhost")
-            .tls_config(ClientTlsConfig::new().with_native_roots())
-            .unwrap();
-    }
-}
+mod tests;
