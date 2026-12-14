@@ -1,0 +1,74 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
+[package]
+name = "ddk-core"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Core traits and types for DDK agents, tools, sessions, and events"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
+
+keywords = ["ai", "agent", "adk", "llm", "tools"]
+categories = ["api-bindings", "asynchronous"]
+readme = "README.md"
+exclude = ["tests/"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+async-trait = { version = "0.1" }
+futures = { version = "0.3" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0" }
+thiserror = { version = "2.0" }
+tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt", "sync", "time"] }
+tracing = { version = "0.1" }
+uuid = { version = "1.23", features = ["v4", "serde"] }
+chrono = { version = "0.4.44", features = ["serde"] }
+url = { version = "2.5", features = ["serde"] }
+rustls = { version = "0.23", features = ["aws-lc-rs"], optional = true }
+cron = { version = "0.15", optional = true }
+chrono-tz = { version = "0.10", optional = true }
+hmac = { version = "0.12", optional = true }
+sha2 = { version = "0.10" }
+base64 = { version = "0.22", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
+http = { version = "1", optional = true }
+# The process's one ONNX Runtime environment (`ddk_core::onnx`). How onnxruntime links is left
+# to the crates that run models.
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std"] }
+
+[features]
+default = []
+rustls = ["dep:rustls"]
+# Conformance suites for every durable store backend.
+conformance = ["tokio/rt"]
+# Cron schedule evaluation in IANA time zones (`ddk_core::schedule::plan_fires`).
+cron = ["dep:cron", "dep:chrono-tz"]
+# Standard Webhooks signing and verification (`ddk_core::webhook`).
+webhooks = ["dep:hmac", "dep:base64"]
+# The operating system resolver for egress checks (`ddk_core::egress::SystemResolver`).
+egress-dns = ["tokio/net"]
+# The egress-guarded HTTP client (`ddk_core::egress::GuardedClient`, `EgressResolver`).
+egress-client = ["egress-dns", "dep:reqwest"]
+# Signed outbound webhook delivery with retries and an egress guard (`ddk_core::webhook_delivery`).
+webhook-delivery = ["webhooks", "egress-client"]
+# The `RequestContextExtractor` trait an HTTP server authenticates requests through
+# (`ddk_core::request_context`); here so `ddk-auth` implements it without depending on `adk-server`.
+auth-bridge = ["dep:http"]
+# The process's one ONNX Runtime environment (`ddk_core::onnx`), which `ort` allows once per
+# process; here so `adk-audio`, `adk-rag` and `adk-vision` share it.
+ort = ["dep:ort"]
+# Opt in to runtime loading when the host does not link ONNX Runtime at build time.
+ort-dynamic = ["ort", "ort/load-dynamic"]
+
+[dev-dependencies]
+# Path-only self dependency, so the crate's own tests run the conformance suites.
+ddk-core = { path = ".", features = ["conformance", "cron", "webhook-delivery"] }
+async-stream = { version = "0.3" }
+proptest = "1.5"
+serde_json = { version = "1.0" }
+tokio = { version = "1.53.3", default-features = false, features = ["rt", "rt-multi-thread", "macros", "test-util", "net", "io-util"] }
