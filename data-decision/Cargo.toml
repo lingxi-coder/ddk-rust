@@ -1,0 +1,22 @@
+[package]
+name = "data-decision"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Run the host's Decision service as a Data Graph node"
+readme = "README.md"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+data-graph = { path = "../data-graph", default-features = false, features = ["functional"] }
+# Match the DecisionService type used by the LingXi host.
+decision-api = { git = "https://github.com/lingxi-coder/harness-runtime.git", rev = "9ba8ed1ed1aab1221b5b012034d0200c152f9f10" }
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }

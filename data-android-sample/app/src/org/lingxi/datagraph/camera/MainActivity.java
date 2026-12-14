@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import androidx.activity.ComponentActivity;
@@ -61,6 +62,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
   @Override
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
     container = new FrameLayout(this);
     container.setBackgroundColor(Color.BLACK);
@@ -173,6 +175,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
           remoteInput,
           this::setPreviewFrameSize,
           this::onFirstFrame,
+          status::setText,
           this::showError,
           MainActivity::onSessionCloseTimedOut,
           MainActivity::onSessionClosed);

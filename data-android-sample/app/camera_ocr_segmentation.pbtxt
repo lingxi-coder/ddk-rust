@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "IMAGE_GPU:frame"
+output_stream: "TEXT:ocr"
+output_stream: "SEGMENTATION:segmentation"
+
+node {
+  calculator: "ConstantSidePacketCalculator"
+  output_side_packet: "PACKET:0:ocr_detector"
+  output_side_packet: "PACKET:1:ocr_recognizer"
+  output_side_packet: "PACKET:2:ocr_dictionary"
+  options {
+    [mediapipe.ConstantSidePacketCalculatorOptions.ext] {
+      packet { string_value: "ppocr_det_nhwc.tflite" }
+      packet { string_value: "ppocr_rec_nhwc.tflite" }
+      packet { string_value: "ppocrv5_dict.txt" }
+    }
+  }
+}
+
+node {
+  calculator: "PacketThinnerCalculator"
+  input_stream: "segmentation_input"
+  output_stream: "ocr_frames"
+  options { [mediapipe.PacketThinnerCalculatorOptions.ext] { period: 750000 } }
+}
+
+node {
+  calculator: "ToImageCalculator"
+  input_stream: "IMAGE_GPU:ocr_frames"
+  output_stream: "IMAGE:ocr_input"
+}
+
+node {
+  calculator: "DataGraphLivePpOcr"
+  input_stream: "IMAGE:ocr_input"
+  input_side_packet: "DETECTOR_PATH:ocr_detector"
+  input_side_packet: "RECOGNIZER_PATH:ocr_recognizer"
+  input_side_packet: "DICTIONARY_PATH:ocr_dictionary"
+  output_stream: "TEXT:ocr"
+  options {
+    [mediapipe.DataOcrOptions.ext] {
+      gpu_origin: TOP_LEFT
+      delegate {
+        litert {
+          gpu {
+            backend: OPENGL
+            enable_gl_buffer_pool: true
+            hint_fully_delegated_to_single_delegate: true
+          }
+        }
+      }
+    }
+  }
+}
+
+node {
+  calculator: "FlowLimiterCalculator"
+  input_stream: "frame"
+  input_stream: "FINISHED:segmentation"
+  input_stream_info { tag_index: "FINISHED" back_edge: true }
+  output_stream: "segmentation_input"
+  options {
+    [mediapipe.FlowLimiterCalculatorOptions.ext] {
+      max_in_flight: 1
+      max_in_queue: 0
+    }
+  }
+}
+
+node {
+  calculator: "ImageToTensorCalculator"
+  input_stream: "IMAGE_GPU:segmentation_input"
+  output_stream: "TENSORS:segmentation_tensor"
+  options {
+    [mediapipe.GlContextOptions.ext] { gl_context_name: "data_graph_segmentation" }
+    [mediapipe.ImageToTensorCalculatorOptions.ext] {
+      output_tensor_width: 256
+      output_tensor_height: 144
+      output_tensor_float_range { min: 0 max: 1 }
+      gpu_origin: TOP_LEFT
+    }
+  }
+}
+
+node {
+  calculator: "TfLiteCustomOpResolverCalculator"
+  output_side_packet: "OP_RESOLVER:segmentation_ops"
+  options {
+    [mediapipe.TfLiteCustomOpResolverCalculatorOptions.ext] { use_gpu: true }
+  }
+}
+
+node {
+  calculator: "InferenceCalculator"
+  input_stream: "TENSORS:segmentation_tensor"
+  input_side_packet: "OP_RESOLVER:segmentation_ops"
+  output_stream: "TENSORS:segmentation_logits"
+  options {
+    [mediapipe.GlContextOptions.ext] { gl_context_name: "data_graph_segmentation" }
+    [mediapipe.InferenceCalculatorOptions.ext] {
+      model_path: "selfie_segmentation_landscape.tflite"
+      delegate { gpu { use_advanced_gpu_api: true api: OPENGL } }
+    }
+  }
+}
+
+node {
+  calculator: "TensorsToSegmentationCalculator"
+  input_stream: "TENSORS:segmentation_logits"
+  output_stream: "MASK:mask"
+  options {
+    [mediapipe.GlContextOptions.ext] { gl_context_name: "data_graph_segmentation" }
+    [mediapipe.TensorsToSegmentationCalculatorOptions.ext] {
+      activation: NONE
+      gpu_origin: TOP_LEFT
+    }
+  }
+}
+
+node {
+  calculator: "SampleSegmentationSummaryCalculator"
+  input_stream: "mask"
+  output_stream: "segmentation"
+  options {
+    [mediapipe.GlContextOptions.ext] { gl_context_name: "data_graph_segmentation" }
+  }
+}

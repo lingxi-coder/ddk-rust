@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "IMAGE:image"
+input_side_packet: "DETECTOR_PATH:detector_path"
+input_side_packet: "RECOGNIZER_PATH:recognizer_path"
+input_side_packet: "DICTIONARY_PATH:dictionary_path"
+output_stream: "TEXT:ocr"
+
+graph_options {
+  [type.googleapis.com/mediapipe.DataOcrOptions] {
+    delegate { xnnpack {} }
+    gpu_origin: CONVENTIONAL
+  }
+}
+
+node {
+  calculator: "FlowLimiterCalculator"
+  input_stream: "image"
+  input_stream: "FINISHED:ocr"
+  input_stream_info { tag_index: "FINISHED" back_edge: true }
+  output_stream: "admitted_image"
+  options {
+    [mediapipe.FlowLimiterCalculatorOptions.ext] {
+      max_in_flight: 1
+      max_in_queue: 0
+    }
+  }
+}
+
+node {
+  calculator: "DataGraphPpOcr"
+  input_stream: "IMAGE:admitted_image"
+  input_side_packet: "DETECTOR_PATH:detector_path"
+  input_side_packet: "RECOGNIZER_PATH:recognizer_path"
+  input_side_packet: "DICTIONARY_PATH:dictionary_path"
+  output_stream: "TEXT:ocr"
+  options { [mediapipe.DataOcrOptions.ext] {} }
+  option_value: "delegate:options/delegate"
+  option_value: "gpu_origin:options/gpu_origin"
+}

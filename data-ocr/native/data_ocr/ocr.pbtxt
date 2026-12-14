@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: Apache-2.0
+
+input_stream: "IMAGE:image"
+input_side_packet: "DETECTOR_PATH:detector_path"
+input_side_packet: "RECOGNIZER_PATH:recognizer_path"
+input_side_packet: "DICTIONARY_PATH:dictionary_path"
+output_stream: "TEXT:ocr"
+
+graph_options {
+  [type.googleapis.com/mediapipe.DataOcrOptions] {
+    delegate { xnnpack {} }
+    gpu_origin: CONVENTIONAL
+  }
+}
+
+node {
+  calculator: "DataOcrLoadModelsCalculator"
+  input_side_packet: "detector_path"
+  input_side_packet: "recognizer_path"
+  output_side_packet: "detector_model"
+  output_side_packet: "recognizer_model"
+}
+
+node {
+  calculator: "ImageToTensorCalculator"
+  input_stream: "IMAGE:image"
+  output_stream: "TENSORS:detector_input"
+  output_stream: "LETTERBOX_PADDING:detector_padding"
+  options {
+    [mediapipe.ImageToTensorCalculatorOptions.ext] {
+      output_tensor_width: 640
+      output_tensor_height: 640
+      keep_aspect_ratio: true
+      border_mode: BORDER_ZERO
+      output_tensor_float_range { min: 0 max: 1 }
+    }
+  }
+  # Keep the GL context in node_options so option_value expansion preserves it.
+  node_options {
+    [type.googleapis.com/mediapipe.GlContextOptions] { gl_context_name: "data_graph_ocr" }
+  }
+  option_value: "gpu_origin:options/gpu_origin"
+}
+
+node {
+  calculator: "InferenceCalculator"
+  input_side_packet: "MODEL:detector_model"
+  input_stream: "TENSORS:detector_input"
+  output_stream: "TENSORS:probability"
+  options { [mediapipe.InferenceCalculatorOptions.ext] {} }
+  node_options {
+    [type.googleapis.com/mediapipe.GlContextOptions] { gl_context_name: "data_graph_ocr" }
+  }
+  option_value: "delegate:options/delegate"
+}
+
+node {
+  calculator: "DataOcrRegionsCalculator"
+  input_stream: "TENSORS:probability"
+  input_stream: "PADDING:detector_padding"
+  output_stream: "regions"
+}
+
+node {
+  calculator: "BeginLoopNormalizedRectCalculator"
+  input_stream: "ITERABLE:regions"
+  input_stream: "CLONE:image"
+  output_stream: "ITEM:rect"
+  output_stream: "CLONE:crop_source"
+  output_stream: "BATCH_END:frame_done"
+}
+
+node {
+  calculator: "DataOcrRecognitionInputCalculator"
+  input_stream: "IMAGE:crop_source"
+  input_stream: "NORM_RECT:rect"
+  output_stream: "TENSORS:recognizer_input"
+  options { [mediapipe.ImageToTensorCalculatorOptions.ext] {} }
+  node_options {
+    [type.googleapis.com/mediapipe.GlContextOptions] { gl_context_name: "data_graph_ocr" }
+  }
+  option_value: "gpu_origin:options/gpu_origin"
+}
+
+node {
+  calculator: "InferenceCalculator"
+  input_side_packet: "MODEL:recognizer_model"
+  input_stream: "TENSORS:recognizer_input"
+  output_stream: "TENSORS:tokens"
+  options { [mediapipe.InferenceCalculatorOptions.ext] {} }
+  node_options {
+    [type.googleapis.com/mediapipe.GlContextOptions] { gl_context_name: "data_graph_ocr" }
+  }
+  option_value: "delegate:options/delegate"
+}
+
+node {
+  calculator: "DataOcrCtcCalculator"
+  input_side_packet: "dictionary_path"
+  input_stream: "TENSORS:tokens"
+  input_stream: "RECT:rect"
+  output_stream: "word"
+}
+
+node {
+  calculator: "EndLoopDetectionCalculator"
+  input_stream: "ITEM:word"
+  input_stream: "BATCH_END:frame_done"
+  output_stream: "ITERABLE:words"
+}
+
+node {
+  calculator: "DataOcrFinishCalculator"
+  input_stream: "REGIONS:regions"
+  input_stream: "WORDS:words"
+  output_stream: "ocr"
+}
