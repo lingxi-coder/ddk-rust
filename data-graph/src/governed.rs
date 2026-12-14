@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -25,6 +24,7 @@ use crate::interrupt::GraphApprovalPause;
 use crate::node::{Node, NodeContext, NodeOutput};
 use crate::record::NodeStatus;
 use crate::state::{Checkpoint, State};
+use crate::timeout::{ProgressHandle, TimeoutPolicy, run_with_timeouts};
 
 /// A proposed governed call, passed to the host before the ledger is written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -423,7 +423,7 @@ pub(crate) struct GovernedDispatch {
     pub(crate) thread_id: String,
     /// The id of the checkpoint that will record this step.
     pub(crate) checkpoint_id: String,
-    pub(crate) run_timeout: Option<Duration>,
+    pub(crate) timeout: Option<TimeoutPolicy>,
 }
 
 /// What one dispatch of a governed node produced.
@@ -634,8 +634,12 @@ pub(crate) async fn dispatch(dispatch: GovernedDispatch, ctx: &NodeContext) -> G
 
     let mut ctx = ctx.clone();
     ctx.set_operation_id(key.clone());
+    let timeout = dispatch.timeout.unwrap_or_default();
+    if timeout.idle_timeout.is_some() {
+        ctx.set_progress_handle(ProgressHandle::new());
+    }
     crate::executor::begin_attempt(&ctx);
-    let ran = run_with_timeout(&node, dispatch.run_timeout, async {
+    let ran = run_with_timeouts(&node, &timeout, ctx.progress_handle(), async {
         match edited {
             Some(args) => dispatch.node.run_call(&ctx, args).await,
             None => dispatch.node.execute(&ctx).await,
@@ -706,7 +710,7 @@ pub(crate) async fn dispatch(dispatch: GovernedDispatch, ctx: &NodeContext) -> G
             GovernedRun::failed(GovernedError::EditUnsupported { node }, Some(key))
         }
         Err(error)
-            if matches!(error, GraphError::NodeTimedOut { .. })
+            if matches!(error, GraphError::NodeTimedOut { .. } | GraphError::Cancelled)
                 || GovernedError::code_of(&error) == Some("graph.outcome_unknown") =>
         {
             // The call may have taken effect, so its record stays begun: a replay fails
@@ -842,21 +846,6 @@ async fn complete(ledger: &dyn ActionLedger, node: &str, key: &str, outcome: Act
             error = %error,
             "the action ledger could not record a governed call's outcome"
         );
-    }
-}
-
-/// Runs a governed node's call under its run timeout, once: a timed-out call is never
-/// retried, because it may have taken effect.
-async fn run_with_timeout(
-    node: &str,
-    timeout: Option<Duration>,
-    call: impl std::future::Future<Output = Result<NodeOutput>>,
-) -> Result<NodeOutput> {
-    match timeout {
-        Some(limit) => tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
-            Err(GraphError::NodeTimedOut { node: node.to_string(), elapsed: limit })
-        }),
-        None => call.await,
     }
 }
 

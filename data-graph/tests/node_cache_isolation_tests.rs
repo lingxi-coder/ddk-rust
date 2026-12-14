@@ -15,9 +15,46 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use data_graph::cache::{CacheBackend, NodeCachePolicy};
 use data_graph::data_graph::DataGraph;
 use data_graph::edge::{END, START};
-use data_graph::node::{ExecutionConfig, NodeOutput};
+use data_graph::node::{ExecutionConfig, Node, NodeContext, NodeOutput};
 use data_graph::state::State;
 use serde_json::json;
+
+#[tokio::test]
+async fn cache_does_not_replay_a_stateful_node_for_identical_inputs() {
+    struct Stateful(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Node for Stateful {
+        fn name(&self) -> &str {
+            "stateful"
+        }
+
+        fn is_stateful(&self) -> bool {
+            true
+        }
+
+        async fn execute(&self, _: &NodeContext) -> data_graph::Result<NodeOutput> {
+            let calls = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(NodeOutput::new().with_update("calls", json!(calls)))
+        }
+    }
+
+    let graph = DataGraph::builder("stateful")
+        .channels(&["calls"])
+        .node(Stateful(AtomicUsize::new(0)))
+        .edge(START, "stateful")
+        .edge("stateful", END)
+        .node_cache(
+            "stateful",
+            NodeCachePolicy { backend: CacheBackend::InMemory { max_entries: 1 }, ttl: None },
+        )
+        .build()
+        .unwrap();
+    let first = graph.invoke(State::new(), ExecutionConfig::new("one")).await.unwrap();
+    let second = graph.invoke(State::new(), ExecutionConfig::new("two")).await.unwrap();
+    assert_eq!(first["calls"], 1);
+    assert_eq!(second["calls"], 2);
+}
 
 #[tokio::test]
 async fn a_mixed_hit_and_miss_step_keeps_isolation_and_stores_a_matching_key() {

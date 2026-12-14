@@ -65,7 +65,7 @@ pub struct ExecutionConfig {
     /// starts, and the run returns
     /// [`GraphError::Cancelled`](crate::error::GraphError::Cancelled). Unset, the
     /// run gets a token nobody else holds.
-    #[cfg(feature = "functional")]
+    #[cfg(feature = "cancellation")]
     pub cancellation_token: Option<tokio_util::sync::CancellationToken>,
     /// The lineage root a subgraph's run keys its governed nodes' records by, derived from
     /// the parent's, so a fork of the parent finds the records its source wrote.
@@ -88,7 +88,7 @@ impl ExecutionConfig {
             lineage_root: None,
             action_ledger: None,
             approval: None,
-            #[cfg(feature = "functional")]
+            #[cfg(feature = "cancellation")]
             cancellation_token: None,
         }
     }
@@ -105,7 +105,7 @@ impl ExecutionConfig {
         self
     }
 
-    /// Lets the caller cancel a functional-API run with `token`.
+    /// Attaches a cancellation token for nodes and functional runs.
     ///
     /// See [`ExecutionConfig::cancellation_token`].
     ///
@@ -120,11 +120,20 @@ impl ExecutionConfig {
     /// token.cancel();
     /// assert!(config.cancellation_token.is_some_and(|token| token.is_cancelled()));
     /// ```
-    #[cfg(feature = "functional")]
+    #[cfg(feature = "cancellation")]
     #[must_use]
     pub fn with_cancellation_token(mut self, token: tokio_util::sync::CancellationToken) -> Self {
         self.cancellation_token = Some(token);
         self
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        #[cfg(feature = "cancellation")]
+        if let Some(token) = &self.cancellation_token {
+            token.cancelled().await;
+            return;
+        }
+        std::future::pending::<()>().await;
     }
 
     /// Sets when the run writes each super-step's checkpoint.
@@ -586,6 +595,12 @@ pub trait Node: Send + Sync {
     /// Human-readable purpose shown by generic workflow inspectors.
     fn description(&self) -> &str {
         "Graph workflow node"
+    }
+
+    /// Whether a call depends on state outside the graph or can change that state.
+    /// Stateful calls bypass result caching and use the governed ledger for recovery.
+    fn is_stateful(&self) -> bool {
+        false
     }
 
     /// What kind of step this node is, as a workflow observer labels it in

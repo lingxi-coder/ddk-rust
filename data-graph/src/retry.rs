@@ -36,11 +36,9 @@ use crate::error::GraphError;
 /// Which failures a policy retries.
 #[derive(Clone)]
 pub enum RetryOn {
-    /// Every failure except an interrupt.
+    /// Every failure except an interrupt or cancellation.
     ///
-    /// An interrupt is control flow, not an error: it means a person or a node
-    /// asked the run to pause. Retrying it would spin. `Any` therefore excludes
-    /// it, which is worth stating because the name reads as though it would not.
+    /// An interrupt pauses the run, and cancellation stops it. Both bypass retries.
     Any,
     /// Only a node timeout.
     Timeout,
@@ -61,9 +59,8 @@ impl std::fmt::Debug for RetryOn {
 impl RetryOn {
     /// Whether this error should be retried.
     pub fn should_retry(&self, error: &GraphError) -> bool {
-        // Never retry an interrupt, whatever the policy says: a pause that
-        // retried would defeat the pause.
-        if matches!(error, GraphError::Interrupted(_)) {
+        // Respect a pause or cancellation even when a custom policy matches it.
+        if matches!(error, GraphError::Interrupted(_) | GraphError::Cancelled) {
             return false;
         }
         match self {

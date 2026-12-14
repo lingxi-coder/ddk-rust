@@ -17,6 +17,60 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[tokio::test]
+async fn node_and_timeout_retry_share_one_attempt_budget() {
+    use data_graph::graph::NodeDefaults;
+    use data_graph::timeout::{OnTimeout, TimeoutPolicy};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let graph = StateGraph::with_channels(&["value"])
+        .add_node_fn("slow", move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            std::future::pending()
+        })
+        .add_edge(START, "slow")
+        .add_edge("slow", END)
+        .compile()
+        .unwrap()
+        .with_node_retry(
+            "slow",
+            RetryPolicy::new(3)
+                .with_initial_delay(Duration::from_millis(1))
+                .with_jitter(0.0)
+                .with_retry_on(RetryOn::Timeout),
+        )
+        .with_node_defaults(NodeDefaults::new().with_timeout(TimeoutPolicy {
+            run_timeout: Some(Duration::from_millis(10)),
+            on_timeout: OnTimeout::Retry { max_attempts: 3 },
+            ..Default::default()
+        }));
+
+    let result = graph.invoke(State::new(), ExecutionConfig::new("one-budget")).await;
+    assert!(matches!(result, Err(GraphError::NodeTimedOut { .. })));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn cancellation_bypasses_custom_retries_and_recovery_handlers() {
+    let graph = StateGraph::with_channels(&["value"])
+        .add_node_fn("stop", |_| async { Err(GraphError::Cancelled) })
+        .add_edge(START, "stop")
+        .add_edge("stop", END)
+        .compile()
+        .unwrap()
+        .with_node_retry(
+            "stop",
+            RetryPolicy::new(2).with_retry_on(RetryOn::Custom(Arc::new(|_| {
+                panic!("cancellation must bypass retry predicates")
+            }))),
+        )
+        .with_node_error_handler("stop", |_, _, _| panic!("cancellation cannot be recovered"));
+
+    let result = graph.invoke(State::new(), ExecutionConfig::new("cancel")).await;
+    assert!(matches!(result, Err(GraphError::Cancelled)));
+}
+
 /// A node that fails a set number of times, then succeeds.
 fn flaky(fail_times: usize, calls: Arc<AtomicUsize>) -> impl Fn(usize) -> bool + Clone {
     let _ = calls;

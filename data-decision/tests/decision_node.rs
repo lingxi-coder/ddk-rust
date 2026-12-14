@@ -193,12 +193,7 @@ async fn graph_cancellation_reaches_the_inflight_decision() {
         cancellation.cancel();
     });
 
-    let error = result.unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains(&GraphError::Cancelled.to_string())
-    );
+    assert!(matches!(result, Err(GraphError::Cancelled)));
     let calls = service.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].1.cancellation.is_cancelled());

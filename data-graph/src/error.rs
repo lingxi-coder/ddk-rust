@@ -155,11 +155,11 @@ pub enum GraphError {
         reason: String,
     },
 
-    /// The caller cancelled a functional-API run.
+    /// The caller cancelled a run.
     ///
     /// Raised when the run's
     /// [`ExecutionConfig::cancellation_token`](crate::node::ExecutionConfig) is
-    /// cancelled. A `#[task]` retry policy does not retry it.
+    /// cancelled. Retry policies treat cancellation as terminal.
     #[error("workflow cancelled")]
     Cancelled,
 
