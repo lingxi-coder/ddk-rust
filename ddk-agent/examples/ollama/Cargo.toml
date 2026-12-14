@@ -1,0 +1,23 @@
+[package]
+name = "ddk-agent-ollama-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+ddk-agent = { path = "../..", features = ["graph"] }
+data-graph = { path = "../../../data-graph", default-features = false }
+harness-runtime = { path = "../../../../harness-runtime/crates/runtime", default-features = false, features = ["desktop"] }
+lingxi-core = { package = "core", path = "../../../../harness-runtime/crates/core" }
+permission = { path = "../../../../harness-runtime/crates/permission" }
+axum = "0.8"
+async-stream = "0.3"
+async-trait = "0.1"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "signal", "time"] }
+
+[patch.crates-io]
+git2 = { path = "../../../../harness-runtime/third_party/git2-rs/git2" }
