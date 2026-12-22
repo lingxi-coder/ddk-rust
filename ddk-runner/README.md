@@ -1,0 +1,45 @@
+# DDK Runner
+
+`ddk-runner` 的 `Runner` 在已保存的会话中运行 agent：读取历史、保存事件、应用运行规则，并处理中断和恢复。
+
+改编自 [Zavora Technologies Ltd 的 ADK-Rust 77ec8a22](https://github.com/zavora-ai/adk-rust/tree/77ec8a22821de38e989e16f2337ce9a817421200/adk-runner)，沿用 [Apache-2.0](LICENSE) 许可。改动过的文件在第一行注明。
+
+大多数宿主直接使用 [lingxi-graph](../lingxi-graph)，它在 `Runner` 之上提供会话排队、停止和等待人处理。
+
+```rust,no_run
+use ddk_core::{Agent, Content};
+use ddk_runner::Runner;
+use ddk_session::SessionService;
+use futures::StreamExt;
+use std::sync::Arc;
+
+async fn run(agent: Arc<dyn Agent>, sessions: Arc<dyn SessionService>) -> ddk_core::Result<()> {
+    let runner = Runner::builder()
+        .app_name("my_app")
+        .agent(agent)
+        .session_service(sessions)
+        .build()?;
+    let message = Content::new("user").with_text("Hello");
+    let mut events = runner.run_str("ana", "monday", message).await?;
+    while let Some(event) = events.next().await {
+        println!("{:?}", event?.content());
+    }
+    Ok(())
+}
+```
+
+会话要先用 `SessionService::create` 创建。
+
+| Feature | 作用 |
+| --- | --- |
+| `plugins`（默认） | [ddk-plugin](../ddk-plugin) 插件 |
+| `skills` | 按消息选择 [ddk-skill](../ddk-skill) 技能并写进提示词 |
+| `context-compaction` | 历史过长时压缩 |
+
+没有搬过来的部分：产物服务和自带沙箱的 `SandboxRunner`。沙箱见 [ddk-sandbox](../ddk-sandbox)。
+
+## 测试
+
+```sh
+cargo test --all-features
+```

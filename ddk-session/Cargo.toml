@@ -1,0 +1,37 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
+[package]
+name = "ddk-session"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Session services and durable stores for DDK"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
+readme = "README.md"
+exclude = ["tests/"]
+
+[features]
+default = []
+sqlite = ["dep:sqlx", "sqlx/sqlite"]
+database = ["sqlite"]
+postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/tls-rustls-aws-lc-rs"]
+
+[dependencies]
+ddk-core = { path = "../ddk-core" }
+async-trait = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4.44", features = ["serde"] }
+tracing = "0.1"
+uuid = { version = "1.23", features = ["v4", "serde"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "chrono", "json"], optional = true }
+
+[dev-dependencies]
+ddk-core = { path = "../ddk-core", features = ["conformance"] }
+tokio = { version = "1.53.3", default-features = false, features = ["rt", "rt-multi-thread", "macros"] }
+futures = "0.3"
+proptest = "1.5"
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }

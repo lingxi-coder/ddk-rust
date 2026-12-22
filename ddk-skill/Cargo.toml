@@ -1,0 +1,34 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
+[package]
+name = "ddk-skill"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Loads and injects SKILL.md skills for DDK"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
+readme = "README.md"
+exclude = ["tests/"]
+
+[features]
+progressive-disclosure = ["dep:async-trait", "dep:tokio"]
+
+[dependencies]
+ddk-core = { path = "../ddk-core" }
+async-trait = { version = "0.1", optional = true }
+tokio = { version = "1.53.3", default-features = false, features = ["sync"], optional = true }
+ddk-plugin = { path = "../ddk-plugin" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+serde-saphyr = { version = "2.1", default-features = false, features = ["serialize", "deserialize"] }
+walkdir = "2.5"
+sha2 = "0.10"
+tempfile = "3"
+
+[dev-dependencies]
+async-trait = "0.1"
+tokio = { version = "1.53.3", default-features = false, features = ["full"] }

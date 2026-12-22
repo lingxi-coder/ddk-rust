@@ -1,0 +1,48 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
+[package]
+name = "ddk-runner"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Runs DDK agents in persisted sessions"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
+readme = "README.md"
+exclude = ["tests/"]
+
+[features]
+default = ["plugins"]
+plugins = ["dep:ddk-plugin"]
+skills = ["dep:ddk-skill"]
+context-compaction = []
+
+[dependencies]
+ddk-core = { path = "../ddk-core" }
+ddk-session = { path = "../ddk-session" }
+ddk-plugin = { path = "../ddk-plugin", optional = true }
+ddk-skill = { path = "../ddk-skill", optional = true }
+async-trait = "0.1"
+chrono = { version = "0.4.44", features = ["serde"] }
+thiserror = "2.0"
+tokio = { version = "1.53.3", default-features = false, features = ["sync", "rt", "macros", "time"] }
+futures = "0.3"
+async-stream = "0.3"
+uuid = { version = "1.23", features = ["v4", "serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+chrono = "0.4"
+proptest = "1.5"
+tempfile = "3"
+tokio = { version = "1.53.3", default-features = false, features = ["rt", "macros", "time"] }
+tokio-test = "0.4"
+tokio-util = { version = "0.7", features = ["rt"] }
+ddk-agent = { path = "../ddk-agent" }
+ddk-model = { path = "../ddk-model", default-features = false }
+ddk-session = { path = "../ddk-session", features = ["sqlite"] }
+ddk-runner = { path = ".", features = ["context-compaction", "skills"] }

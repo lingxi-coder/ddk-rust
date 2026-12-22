@@ -1,0 +1,37 @@
+[package]
+name = "ddk-model"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Models for DDK agents, served by llm-client"
+readme = "README.md"
+exclude = ["tests/"]
+
+[features]
+default = ["llm-client"]
+# `LlmClientModel`; without it only the scripted models for tests remain.
+llm-client = ["dep:base64", "dep:lingxi-llm-client", "dep:tokio", "dep:tracing"]
+
+[dependencies]
+ddk-core = { path = "../ddk-core" }
+async-trait = "0.1"
+async-stream = "0.3"
+base64 = { version = "0.22", optional = true }
+futures = "0.3"
+lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "5139b17a9e9a3f0e6550f982af452d3ad5968655", default-features = false, optional = true }
+serde_json = "1.0"
+tokio = { version = "1.53.3", default-features = false, features = ["time"], optional = true }
+tracing = { version = "0.1", optional = true }
+
+[dev-dependencies]
+bytes = "1"
+tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt", "test-util"] }
+
+[[test]]
+name = "live"
+required-features = ["llm-client"]
+
+[[test]]
+name = "llm_client"
+required-features = ["llm-client"]

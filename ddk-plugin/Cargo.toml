@@ -1,0 +1,22 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
+[package]
+name = "ddk-plugin"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Plugins that hook into agent, model and tool calls for DDK"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
+readme = "README.md"
+exclude = ["tests/"]
+
+[dependencies]
+ddk-core = { path = "../ddk-core" }
+tracing = "0.1"
+tokio = { version = "1", features = ["sync", "time"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }

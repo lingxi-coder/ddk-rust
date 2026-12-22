@@ -1,29 +1,60 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
 [package]
 name = "ddk-agent"
-version = "0.1.0"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
-description = "Harness Runtime agents for DDK workflows"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "The model and tool loop of DDK agents"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
 readme = "README.md"
-publish = false
+exclude = ["tests/"]
 
 [features]
 default = []
-graph = ["dep:data-graph", "data-graph/cancellation", "dep:serde_json"]
+enhanced-plugins = ["dep:ddk-plugin"]
+skills = ["dep:ddk-skill"]
+skills-progressive-disclosure = ["skills", "ddk-skill/progressive-disclosure"]
+record-payloads = []
+# Agents as steps of a Data Graph, and graphs as tools of an agent.
+graph = ["dep:data-graph", "dep:ddk-runner", "dep:ddk-session"]
 
 [dependencies]
-async-stream = "0.3"
+ddk-core = { path = "../ddk-core" }
+ddk-skill = { path = "../ddk-skill", optional = true }
+ddk-plugin = { path = "../ddk-plugin", optional = true }
+data-graph = { path = "../data-graph", default-features = false, features = ["cancellation"], optional = true }
+ddk-runner = { path = "../ddk-runner", optional = true }
+ddk-session = { path = "../ddk-session", optional = true }
 async-trait = "0.1"
-futures-core = "0.3"
-thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt", "sync"] }
-# Use the same SDK and host types from the sibling Harness checkout.
-harness-runtime = { path = "../../harness-runtime/crates/runtime", default-features = false, features = ["engine"] }
-lingxi-core = { package = "core", path = "../../harness-runtime/crates/core" }
-data-graph = { path = "../data-graph", default-features = false, optional = true }
-serde_json = { version = "1", optional = true }
+tokio = { version = "1.53.3", default-features = false, features = ["time", "sync", "rt", "macros"] }
+futures = "0.3"
+async-stream = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+uuid = { version = "1.23", features = ["v4", "serde"] }
+schemars = "1.0"
+jsonschema = { version = "0.47", default-features = false }
 
 [dev-dependencies]
-futures-util = "0.3"
-tokio = { version = "1", features = ["time"] }
+ddk-plugin = { path = "../ddk-plugin" }
+ddk-runner = { path = "../ddk-runner", features = ["context-compaction"] }
+ddk-session = { path = "../ddk-session", features = ["sqlite"] }
+ddk-tool = { path = "../ddk-tool" }
+proptest = "1.5"
+tempfile = "3"
+tokio = { version = "1.53.3", default-features = false, features = ["rt", "macros", "rt-multi-thread", "test-util"] }
+tracing-subscriber = "0.3"
+ddk-model = { path = "../ddk-model", default-features = false }
+chrono = { version = "0.4.44", features = ["serde"] }
+tokio-util = "0.7"
+
+[[test]]
+name = "graph_tests"
+required-features = ["graph"]
+
+[package.metadata.docs.rs]
+all-features = true

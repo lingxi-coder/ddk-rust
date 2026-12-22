@@ -1,0 +1,222 @@
+//! The session and invocation an agent sees while it runs as a graph node.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_trait::async_trait;
+use data_graph::ExecutionConfig;
+use ddk_core::{
+    ActingContext, Agent, Artifacts, CallbackContext, Content, Event, InvocationContext, Memory,
+    ReadonlyContext, RunConfig, SecretRequest, Session, SharedState, ToolConfirmationRequest,
+};
+use ddk_runner::MutableSession;
+use ddk_session::{CreateRequest, InMemorySessionService, SessionService};
+use serde_json::Value;
+
+use super::GraphCaller;
+
+/// A session for one activation of an agent node, holding the conversation the node was given.
+///
+/// Its state starts as the caller's session state under the graph's, so an instruction
+/// template resolves both. Its ID is the caller's, which approvals are recorded under.
+pub(super) async fn node_session(
+    caller: &GraphCaller,
+    agent: &str,
+    graph_state: &data_graph::State,
+    conversation: &[Content],
+) -> ddk_core::Result<MutableSession> {
+    let mut state = caller
+        .tool
+        .as_ref()
+        .and_then(|tool| tool.ctx.session())
+        .map(|session| session.state().all())
+        .unwrap_or_default();
+    state.extend(graph_state.iter().map(|(key, value)| (key.clone(), value.clone())));
+    let session = InMemorySessionService::new()
+        .create(CreateRequest {
+            app_name: caller.app().to_string(),
+            user_id: caller.user().to_string(),
+            session_id: Some(caller.session().to_string()),
+            state: HashMap::new(),
+        })
+        .await?;
+    let session = MutableSession::new(Arc::from(session));
+    session.apply_state_delta(&state);
+    for content in conversation {
+        let mut event = Event::new(caller.invocation());
+        event.author = if content.role == "user" { "user" } else { agent }.to_string();
+        event.set_content(content.clone());
+        session.append_event(event);
+    }
+    Ok(session)
+}
+
+/// Every call of `events` that waits for a decision, in the order they were held.
+pub(super) fn held_calls(events: &[Event]) -> Vec<ToolConfirmationRequest> {
+    let mut holders = Vec::<(&str, &str)>::new();
+    for event in events.iter().filter(|event| event.actions.tool_confirmation.is_some()) {
+        let holder = (event.author.as_str(), event.branch.as_str());
+        if !holders.contains(&holder) {
+            holders.push(holder);
+        }
+    }
+    let mut held = Vec::<ToolConfirmationRequest>::new();
+    for (author, branch) in holders {
+        for call in ddk_core::held_tool_calls(events, author, branch) {
+            if !held.iter().any(|known| known.fingerprint() == call.request.fingerprint()) {
+                held.push(call.request);
+            }
+        }
+    }
+    held
+}
+
+/// The invocation of one agent of a node.
+pub(super) struct NodeInvocation {
+    pub(super) caller: Arc<GraphCaller>,
+    pub(super) agent: Arc<dyn Agent>,
+    pub(super) session: Arc<MutableSession>,
+    pub(super) run_config: RunConfig,
+    pub(super) user_content: Content,
+    /// Shared by the agents of one activation, and by no other: call IDs repeat between
+    /// agents, and the action ledger tells their calls apart by invocation.
+    pub(super) id: String,
+    /// This activation of the node, which its agents' held calls are recorded under.
+    pub(super) edge: String,
+    pub(super) graph: ExecutionConfig,
+    pub(super) ended: AtomicBool,
+}
+
+impl ReadonlyContext for NodeInvocation {
+    fn invocation_id(&self) -> &str {
+        &self.id
+    }
+
+    fn agent_name(&self) -> &str {
+        self.agent.name()
+    }
+
+    fn user_id(&self) -> &str {
+        self.caller.user()
+    }
+
+    fn app_name(&self) -> &str {
+        self.caller.app()
+    }
+
+    fn session_id(&self) -> &str {
+        self.caller.session()
+    }
+
+    fn branch(&self) -> &str {
+        ""
+    }
+
+    fn user_content(&self) -> &Content {
+        &self.user_content
+    }
+
+    fn acting_context(&self) -> ActingContext {
+        self.run_config.acting_context_for(self.app_name(), self.agent_name(), self.user_id())
+    }
+
+    fn is_authenticated(&self) -> bool {
+        self.caller.tool.as_ref().is_some_and(|tool| tool.ctx.is_authenticated())
+    }
+}
+
+#[async_trait]
+impl CallbackContext for NodeInvocation {
+    fn artifacts(&self) -> Option<Arc<dyn Artifacts>> {
+        self.caller.tool.as_ref()?.ctx.artifacts()
+    }
+
+    fn shared_state(&self) -> Option<Arc<SharedState>> {
+        self.caller.tool.as_ref()?.ctx.shared_state()
+    }
+}
+
+#[async_trait]
+impl InvocationContext for NodeInvocation {
+    fn agent(&self) -> Arc<dyn Agent> {
+        Arc::clone(&self.agent)
+    }
+
+    fn memory(&self) -> Option<Arc<dyn Memory>> {
+        self.caller.tool.as_ref()?.ctx.memory()
+    }
+
+    fn session(&self) -> &dyn Session {
+        self.session.as_ref()
+    }
+
+    fn run_config(&self) -> &RunConfig {
+        &self.run_config
+    }
+
+    fn end_invocation(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.caller.is_cancelled()
+            || self.graph.cancellation_token.as_ref().is_some_and(|token| token.is_cancelled())
+    }
+
+    fn user_scopes(&self) -> Vec<String> {
+        self.caller.tool.as_ref().map(|tool| tool.ctx.user_scopes()).unwrap_or_default()
+    }
+
+    fn request_metadata(&self) -> HashMap<String, Value> {
+        match &self.caller.tool {
+            Some(tool) => tool.ctx.request_metadata(),
+            None => self
+                .run_config
+                .request_metadata
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect(),
+        }
+    }
+
+    fn delegation_depth(&self) -> u32 {
+        self.caller.tool.as_ref().map_or(0, |tool| tool.ctx.delegation_depth().saturating_add(1))
+    }
+
+    fn max_delegation_depth(&self) -> Option<u32> {
+        self.caller.tool.as_ref()?.ctx.max_delegation_depth()
+    }
+
+    fn orchestration_root_invocation_id(&self) -> &str {
+        self.caller
+            .tool
+            .as_ref()
+            .map_or(self.id.as_str(), |tool| tool.ctx.orchestration_root_invocation_id())
+    }
+
+    fn orchestration_edge_id(&self) -> Option<&str> {
+        Some(&self.edge)
+    }
+
+    async fn get_secret(&self, name: &str) -> ddk_core::Result<Option<String>> {
+        match &self.caller.tool {
+            Some(tool) => tool.ctx.get_secret(name).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn get_secret_for(&self, request: &SecretRequest) -> ddk_core::Result<Option<String>> {
+        match (&self.caller.tool, &request.purpose) {
+            (Some(tool), Some(purpose)) => {
+                tool.ctx.get_secret_for_purpose(&request.name, purpose).await
+            }
+            (Some(tool), None) => tool.ctx.get_secret(&request.name).await,
+            (None, _) => Ok(None),
+        }
+    }
+}

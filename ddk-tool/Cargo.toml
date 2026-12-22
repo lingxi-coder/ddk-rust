@@ -1,0 +1,64 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
+[package]
+name = "ddk-tool"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Function tools, agent tools and MCP toolsets for DDK"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
+readme = "README.md"
+exclude = ["tests/"]
+
+[features]
+default = []
+mcp = ["dep:rmcp"]
+http-transport = ["mcp", "rmcp/transport-streamable-http-client-reqwest", "dep:reqwest"]
+mcp-apps = ["mcp"]
+
+[dependencies]
+ddk-core = { path = "../ddk-core" }
+async-trait = "0.1"
+tokio = { version = "1.53.3", default-features = false, features = ["fs", "process", "rt", "sync", "time"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+schemars = "1.0"
+jsonschema = { version = "0.47", default-features = false }
+rmcp = { version = "~3.10", features = ["client", "transport-child-process", "elicitation"], optional = true }
+tracing = "0.1"
+base64 = "0.22"
+uuid = { version = "1.23", features = ["v4", "serde"] }
+futures = "0.3"
+tokio-util = { version = "0.7", features = ["rt"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "multipart", "query", "form"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+async-stream = "0.3"
+proptest = "1.5"
+tokio = { version = "1.53.3", default-features = false, features = ["test-util", "macros", "rt-multi-thread", "io-std"] }
+rmcp = { version = "~3.10", features = ["client", "server", "elicitation"] }
+axum = "0.8"
+ddk-agent = { path = "../ddk-agent" }
+ddk-runner = { path = "../ddk-runner" }
+ddk-session = { path = "../ddk-session" }
+
+[[test]]
+name = "mcp_server_lifecycle_integration_tests"
+required-features = ["mcp"]
+
+[[test]]
+name = "mcp_roundtrip_property_tests"
+required-features = ["mcp"]
+
+[[test]]
+name = "mcp_close_tests"
+required-features = ["mcp"]
+
+[[test]]
+name = "mcp_apps_tests"
+required-features = ["mcp-apps"]
