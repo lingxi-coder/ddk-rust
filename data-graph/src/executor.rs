@@ -44,6 +44,8 @@ pub struct SuperStepResult {
     /// A fan-in node records these as the arrival of the predecessor that wrote
     /// them, so an arrival never embeds the whole state.
     pub updates: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// What each paused node kept for the execution that resumes it.
+    pub(crate) kept: BTreeMap<String, serde_json::Value>,
 }
 
 /// What a completed run produced, and what it asks of its caller.
@@ -142,6 +144,9 @@ struct PendingInterrupt {
     /// The JSON Schema its answer must satisfy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     response_schema: Option<serde_json::Value>,
+    /// What the node kept to continue from ([`NodeContext::keep_for_resume`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<serde_json::Value>,
 }
 /// Checkpoint metadata counting each governed node's completed runs in the lineage.
 pub(crate) const OCCURRENCES_METADATA_KEY: &str = "adk.graph.occurrences";
@@ -170,6 +175,8 @@ struct NodeRun {
     attempts: u32,
     /// The governed bracket's outcome, for a governed node.
     governed: Option<GovernedRun>,
+    /// What the node kept for the execution that resumes it.
+    kept: Option<serde_json::Value>,
 }
 
 impl<'a> PregelExecutor<'a> {
@@ -548,6 +555,9 @@ impl<'a> PregelExecutor<'a> {
                                                     self.held.remove(node_name);
                                                 }
                                             }
+                                            if let Some(kept) = ctx.take_kept() {
+                                                result.kept.insert(node_name.clone(), kept);
+                                            }
                                             result.interrupts.push((node_name.clone(), interrupt));
                                             continue;
                                         }
@@ -608,8 +618,14 @@ impl<'a> PregelExecutor<'a> {
                             // The timeout policy now applies to the streamed
                             // execution itself. For a stream, "idle" means no
                             // event was produced within the idle timeout.
+                            // A stateful node's call may have taken effect, so it is never
+                            // sent again, here or in a run that resumes this step.
+                            let stateful = node.is_stateful();
+                            let spent = self.attempts.get(node_name).copied().unwrap_or(0);
                             let max_attempts = match policy.as_ref().map(|p| &p.on_timeout) {
-                                Some(OnTimeout::Retry { max_attempts }) => (*max_attempts).max(1),
+                                Some(OnTimeout::Retry { max_attempts }) if !stateful => {
+                                    (*max_attempts).max(1)
+                                }
                                 _ => 1,
                             };
                             let mut collected_events = Vec::new();
@@ -626,7 +642,12 @@ impl<'a> PregelExecutor<'a> {
                                 timed_out_after = None;
                                 begin_attempt(&ctx);
                                 let attempt_start = std::time::Instant::now();
-                                let mut node_stream = node.execute_stream(&ctx);
+                                let mut node_stream = if stateful && spent != 0 {
+                                    let refused = not_repeated(node_name);
+                                    Box::pin(stream::once(async { Err(refused) }))
+                                } else {
+                                    node.execute_stream(&ctx)
+                                };
                                 let mut failure = None;
 
                                 loop {
@@ -695,6 +716,10 @@ impl<'a> PregelExecutor<'a> {
                                 drop(node_stream);
 
                                 if let Some(e) = failure {
+                                    self.attempts.insert(
+                                        node_name.clone(),
+                                        spent.saturating_add(u32::try_from(attempt).unwrap_or(u32::MAX)),
+                                    );
                                     let mut record = node_record(
                                         node_name,
                                         started_at,
@@ -721,7 +746,7 @@ impl<'a> PregelExecutor<'a> {
                                 let on_timeout =
                                     policy.as_ref().map(|p| p.on_timeout.clone()).unwrap_or_default();
                                 match on_timeout {
-                                    OnTimeout::Skip => {
+                                    OnTimeout::Skip if !stateful => {
                                         tracing::warn!(
                                             node = %node_name,
                                             elapsed = ?elapsed,
@@ -729,7 +754,13 @@ impl<'a> PregelExecutor<'a> {
                                         );
                                         streamed_updates.clear();
                                     }
-                                    OnTimeout::Fail | OnTimeout::Retry { .. } => {
+                                    _ => {
+                                        self.attempts.insert(
+                                            node_name.clone(),
+                                            spent.saturating_add(
+                                                u32::try_from(attempt).unwrap_or(u32::MAX),
+                                            ),
+                                        );
                                         let error = GraphError::NodeTimedOut {
                                             node: node_name.clone(),
                                             elapsed,
@@ -754,6 +785,7 @@ impl<'a> PregelExecutor<'a> {
                                 }
                             }
 
+                            self.attempts.remove(node_name);
                             let duration_ms = start.elapsed().as_millis() as u64;
                             result.events.push(StreamEvent::node_end(node_name, self.step, duration_ms));
                             result.events.extend(collected_events);
@@ -768,6 +800,9 @@ impl<'a> PregelExecutor<'a> {
                                     None,
                                     u32::try_from(attempt).unwrap_or(u32::MAX),
                                 ));
+                                if let Some(kept) = ctx.take_kept() {
+                                    result.kept.insert(node_name.clone(), kept);
+                                }
                                 result.interrupts.push((node_name.clone(), interrupt));
                             } else {
                                 result.executed_nodes.push(node_name.clone());
@@ -1259,6 +1294,9 @@ impl<'a> PregelExecutor<'a> {
         if self.graph.is_governed(node) {
             ctx.set_governed_call();
         }
+        if !self.graph.has_checkpointer() {
+            ctx.set_not_resumable();
+        }
         // A node body may invoke other nodes. The invoker carries the graph's
         // nodes and the shared ledger, so a resumed parent serves children that
         // already finished. These invocations are awaited inline by the parent and
@@ -1298,6 +1336,11 @@ impl<'a> PregelExecutor<'a> {
                 (!self.config.strict_resume).then(|| self.config.resume_values.get(node)).flatten();
             if let Some(answer) = by_id.or(by_node) {
                 ctx.set_resume_value(answer.clone());
+            }
+            if let Some(state) =
+                self.pending_interrupts.get(node).and_then(|pending| pending.state.clone())
+            {
+                ctx.set_pause_state(state);
             }
         }
         ctx
@@ -1495,12 +1538,15 @@ impl<'a> PregelExecutor<'a> {
                             step,
                             attempts: spent,
                             governed: None,
+                            kept: None,
                         };
                     }
                     let start = Instant::now();
                     if let Some(dispatch) = dispatch {
                         let mut run = crate::governed::dispatch(dispatch, &ctx).await;
-                        if run.output.is_err() && (!recoverable || matches!(run.output, Err(GraphError::Cancelled))) {
+                        if run.output.is_err()
+                            && (!recoverable || matches!(run.output, Err(GraphError::Cancelled)))
+                        {
                             failed_tx.send_replace(true);
                         }
                         let output = std::mem::replace(&mut run.output, Ok(Default::default()));
@@ -1512,15 +1558,13 @@ impl<'a> PregelExecutor<'a> {
                             step,
                             attempts: spent + 1,
                             governed: Some(run),
+                            kept: ctx.take_kept(),
                         };
                     }
                     let mut attempts = spent;
                     let output = loop {
                         if node.is_stateful() && attempts != 0 {
-                            break Err(GraphError::NodeExecutionFailed {
-                                node: name.clone(),
-                                message: "the previous call may have taken effect. Recover stateful calls through a governed action ledger".into(),
-                            });
+                            break Err(not_repeated(&name));
                         }
                         begin_attempt(&ctx);
                         let result = match policy {
@@ -1533,7 +1577,9 @@ impl<'a> PregelExecutor<'a> {
 
                         let Err(ref error) = result else { break result };
                         if matches!(error, GraphError::NodeTimedOut { .. })
-                            && policy.as_ref().is_some_and(|policy| matches!(policy.on_timeout, OnTimeout::Skip))
+                            && policy
+                                .as_ref()
+                                .is_some_and(|policy| matches!(policy.on_timeout, OnTimeout::Skip))
                             && !node.is_stateful()
                         {
                             break Ok(Default::default());
@@ -1567,7 +1613,9 @@ impl<'a> PregelExecutor<'a> {
                             () = tokio::time::sleep(delay) => {}
                         }
                     };
-                    if output.is_err() && (!recoverable || matches!(output, Err(GraphError::Cancelled))) {
+                    if output.is_err()
+                        && (!recoverable || matches!(output, Err(GraphError::Cancelled)))
+                    {
                         failed_tx.send_replace(true);
                     }
                     NodeRun {
@@ -1578,6 +1626,7 @@ impl<'a> PregelExecutor<'a> {
                         step,
                         attempts,
                         governed: None,
+                        kept: ctx.take_kept(),
                     }
                 }
             })
@@ -1610,6 +1659,7 @@ impl<'a> PregelExecutor<'a> {
                 step,
                 attempts,
                 governed,
+                kept,
             } = run;
             // Not started, because the step had already failed. It stays in the
             // frontier and runs when the step resumes.
@@ -1662,6 +1712,9 @@ impl<'a> PregelExecutor<'a> {
                             None => {
                                 self.held.remove(&node_name);
                             }
+                        }
+                        if let Some(kept) = kept {
+                            result.kept.insert(node_name.clone(), kept);
                         }
                         interrupts.push((node_name, node_interrupt));
                         continue;
@@ -2028,6 +2081,7 @@ impl<'a> PregelExecutor<'a> {
                     PendingInterrupt {
                         id: id.to_string(),
                         response_schema: interrupt.response_schema().cloned(),
+                        state: result.kept.remove(node),
                     },
                 );
             }
@@ -2396,11 +2450,23 @@ fn reachable_from<'g>(
     seen
 }
 
+/// Why a stateful node whose last call ended without an outcome does not run again.
+fn not_repeated(node: &str) -> GraphError {
+    GraphError::NodeExecutionFailed {
+        node: node.to_string(),
+        message: "the previous call may have taken effect. Recover stateful calls through a \
+                  governed action ledger"
+            .to_string(),
+    }
+}
+
 /// Starts a new attempt of the node `ctx` belongs to.
 ///
 /// Children are numbered per attempt, so a retried parent asks for the same
 /// children under the same identities and is served those that finished.
 pub(crate) fn begin_attempt(ctx: &NodeContext) {
+    // What a failed attempt kept is not what this one would continue from.
+    ctx.take_kept();
     if let Some(invoker) = ctx.child_invoker() {
         invoker.begin_attempt();
     }

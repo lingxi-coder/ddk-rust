@@ -286,6 +286,14 @@ Use `GovernedNode::with_approval()` and `ExecutionConfig::with_approval` to dele
 
 The ledger claims a call before execution. The upstream effect log lets a fork with the same lineage, node occurrence, and arguments reuse the writes and routing. A call whose outcome was never recorded stops with `graph.outcome_unknown` and its operation key. This preserves upstream replay behavior.
 
+## Nodes that pause and continue
+
+A resumed node runs from its start again. A node with work it must not repeat, such as an agent's tool calls, calls `NodeContext::keep_for_resume` with what it needs to continue before it returns its interrupt, and reads it back with `NodeContext::pause_state` once the graph is resumed. The value is saved in the pause's checkpoint, so the graph needs a checkpointer.
+
+`ExecutionConfig::with_caller` gives a run what it acts for, such as the conversation that started it. Every node reads it back with `ExecutionConfig::caller`, the nodes of a subgraph included. It is never saved, so a resumed run is given its caller again.
+
+[ddk-agent](../ddk-agent) builds on both to run agents as graph nodes and graphs as an agent's tools. [lingxi-graph](../lingxi-graph) adds conversations, queues and a shared store.
+
 ## Upstream source
 
 This project incorporates code from [Zavora Technologies Ltd's ADK-Rust at fa30cd6e](https://github.com/zavora-ai/adk-rust/tree/fa30cd6e3ff788f26bfee27dc318189d9487b2df), under [Apache-2.0](LICENSE). Local commit `b32b5ba` contains the byte-for-byte import of the three upstream crates, their tests, and the workspace manifests. Modified source files carry a notice.

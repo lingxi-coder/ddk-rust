@@ -183,6 +183,8 @@ impl ChildInvoker {
         if let Some(schema) = parent.parent_schema() {
             child_ctx.set_parent_schema(schema);
         }
+        // A child that pauses runs from its start again.
+        child_ctx.set_not_resumable();
 
         let policy = self.retry_policies.get(child);
         let mut attempts = 0;

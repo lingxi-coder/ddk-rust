@@ -3,17 +3,18 @@
 //!
 //! Nodes are the computational units in a graph. They receive state and return updates.
 
-use crate::error::Result;
+use crate::error::{GraphError, Result};
 use crate::interrupt::Interrupt;
 use crate::state::State;
 use crate::stream::StreamEvent;
 use crate::timeout::ProgressHandle;
 use async_trait::async_trait;
 use serde_json::Value;
+use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::action_ledger::ActionLedger;
 use crate::governed::NodeApproval;
@@ -72,6 +73,7 @@ pub struct ExecutionConfig {
     pub(crate) lineage_root: Option<String>,
     pub(crate) action_ledger: Option<Arc<dyn ActionLedger>>,
     pub(crate) approval: Option<Arc<dyn NodeApproval>>,
+    caller: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl ExecutionConfig {
@@ -88,8 +90,49 @@ impl ExecutionConfig {
             lineage_root: None,
             action_ledger: None,
             approval: None,
+            caller: None,
             #[cfg(feature = "cancellation")]
             cancellation_token: None,
+        }
+    }
+
+    /// Sets what this run acts for, such as the conversation that started it.
+    ///
+    /// Every node reads it back with [`caller`](Self::caller), the nodes of a subgraph
+    /// included. It belongs to one run: it is never written to state or a checkpoint, so
+    /// a resumed run is given its caller again.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use data_graph::node::ExecutionConfig;
+    /// use std::sync::Arc;
+    ///
+    /// struct Conversation(&'static str);
+    ///
+    /// let config = ExecutionConfig::new("refund-42").with_caller(Arc::new(Conversation("c-7")));
+    /// assert_eq!(config.caller::<Conversation>().unwrap().0, "c-7");
+    /// assert!(config.caller::<String>().is_none());
+    /// ```
+    #[must_use]
+    pub fn with_caller<T: Any + Send + Sync>(mut self, caller: Arc<T>) -> Self {
+        self.caller = Some(caller);
+        self
+    }
+
+    /// What this run acts for, when it was given a `T`. See [`with_caller`](Self::with_caller).
+    pub fn caller<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.caller.clone()?.downcast().ok()
+    }
+
+    /// The configuration of a graph this run's node runs on `thread`: the same caller,
+    /// ledger and approval handler, and nothing that belongs to this run's own thread.
+    pub(crate) fn nested(&self, thread: &str) -> Self {
+        Self {
+            action_ledger: self.action_ledger.clone(),
+            approval: self.approval.clone(),
+            caller: self.caller.clone(),
+            ..Self::new(thread)
         }
     }
 
@@ -256,6 +299,12 @@ pub struct NodeContext {
     operation_id: Option<String>,
     /// The answer to this node's own pause, in the step that resumes it.
     resume_value: Option<Value>,
+    /// What this node kept when it paused, in the step that resumes it.
+    pause_state: Option<Value>,
+    /// What this execution keeps in case it pauses, shared with the executor.
+    kept: Arc<Mutex<Option<Value>>>,
+    /// Whether what this node keeps reaches the execution that resumes it.
+    resumable: bool,
     /// Whether the node runs through the governed bracket, which sends its call once.
     governed: bool,
 }
@@ -289,6 +338,9 @@ impl NodeContext {
             parent_schema: None,
             operation_id: None,
             resume_value: None,
+            pause_state: None,
+            kept: Arc::default(),
+            resumable: true,
             governed: false,
         }
     }
@@ -332,6 +384,66 @@ impl NodeContext {
     /// Attaches the answer to this node's pause.
     pub(crate) fn set_resume_value(&mut self, value: Value) {
         self.resume_value = Some(value);
+    }
+
+    /// Keeps `state` for the execution that resumes this node, if this one pauses.
+    ///
+    /// A resumed node runs from its start again. A node with work it must not repeat, such
+    /// as tool calls that already ran, keeps what it needs to continue here before it
+    /// returns its interrupt, and reads it back with [`pause_state`](Self::pause_state).
+    /// The value is saved in the pause's checkpoint. It is not part of the pause a caller
+    /// is shown, and is dropped when the node finishes or fails instead of pausing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphError::InvalidGraph`] when the graph has no checkpointer to save the
+    /// value in: resuming would start the node over, and repeat the work.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use data_graph::node::{NodeContext, NodeOutput};
+    /// use serde_json::json;
+    ///
+    /// async fn charge(ctx: NodeContext) -> data_graph::Result<NodeOutput> {
+    ///     if let Some(quote) = ctx.pause_state() {
+    ///         return Ok(NodeOutput::new().with_update("charged", quote["cents"].clone()));
+    ///     }
+    ///     ctx.keep_for_resume(json!({ "cents": 4200 }))?;
+    ///     Ok(NodeOutput::interrupt("charge $42.00?"))
+    /// }
+    /// ```
+    pub fn keep_for_resume(&self, state: Value) -> Result<()> {
+        if !self.resumable {
+            return Err(GraphError::InvalidGraph(
+                "a node pauses with a state to continue from, and its graph has no checkpointer \
+                 to save it in, so resuming would repeat the node's work. Add one with \
+                 with_checkpointer"
+                    .to_string(),
+            ));
+        }
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
+        Ok(())
+    }
+
+    /// Marks an execution whose pause starts the node over.
+    pub(crate) fn set_not_resumable(&mut self) {
+        self.resumable = false;
+    }
+
+    /// What this node kept with [`keep_for_resume`](Self::keep_for_resume) when it paused,
+    /// in the step that resumes it.
+    pub fn pause_state(&self) -> Option<&Value> {
+        self.pause_state.as_ref()
+    }
+
+    pub(crate) fn set_pause_state(&mut self, state: Value) {
+        self.pause_state = Some(state);
+    }
+
+    /// Takes what this execution kept.
+    pub(crate) fn take_kept(&self) -> Option<Value> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     /// The machinery for invoking other nodes, if this context has it.
@@ -565,6 +677,32 @@ impl NodeOutput {
     pub fn with_event(mut self, event: StreamEvent) -> Self {
         self.events.push(event);
         self
+    }
+
+    /// This output as the events a streamed node ends on.
+    ///
+    /// A node that implements [`Node::execute_stream`] yields them last: the executor takes
+    /// the node's updates, route and interrupt from its stream.
+    pub fn into_stream_events(self, node: &str) -> Vec<StreamEvent> {
+        let mut events = self.events;
+        if let Some(targets) = self.goto {
+            events.push(StreamEvent::route_dispatched(node, targets));
+        }
+        if let Some(interrupt) = self.interrupt {
+            events.push(match interrupt {
+                Interrupt::Dynamic { message, data, response_schema, .. } => {
+                    StreamEvent::NodeInterrupt {
+                        node: node.to_string(),
+                        message,
+                        data,
+                        response_schema,
+                    }
+                }
+                other => StreamEvent::node_interrupt(node, &other.to_string(), None),
+            });
+        }
+        events.push(StreamEvent::Updates { node: node.to_string(), updates: self.updates });
+        events
     }
 
     /// Create output that triggers a dynamic interrupt
@@ -803,24 +941,9 @@ pub trait Node: Send + Sync {
         Box::pin(async_stream::stream! {
             match self.execute(ctx).await {
                 Ok(output) => {
-                    for event in output.events {
+                    for event in output.into_stream_events(&name) {
                         yield Ok(event);
                     }
-                    // A goto and an interrupt have no other way through: this path
-                    // yields events, not a NodeOutput, so the executor reads both
-                    // back off the stream.
-                    if let Some(targets) = output.goto {
-                        yield Ok(StreamEvent::route_dispatched(&name, targets));
-                    }
-                    if let Some(interrupt) = output.interrupt {
-                        yield Ok(match interrupt {
-                            crate::interrupt::Interrupt::Dynamic {
-                                message, data, response_schema, ..
-                            } => StreamEvent::NodeInterrupt { node: name.clone(), message, data, response_schema },
-                            other => StreamEvent::node_interrupt(&name, &other.to_string(), None),
-                        });
-                    }
-                    yield Ok(StreamEvent::Updates { node: name, updates: output.updates });
                 }
                 Err(e) => yield Err(e),
             }

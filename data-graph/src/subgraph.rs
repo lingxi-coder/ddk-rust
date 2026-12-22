@@ -53,7 +53,7 @@ use serde_json::Value;
 use crate::error::{GraphError, Result};
 use crate::graph::CompiledGraph;
 use crate::interrupt::Interrupt;
-use crate::node::{ExecutionConfig, Node, NodeContext, NodeOutput};
+use crate::node::{Node, NodeContext, NodeOutput};
 use crate::state::{State, StateSchema};
 
 /// Which side of a subgraph mapping a channel name belongs to.
@@ -279,9 +279,7 @@ impl Node for SubgraphNode {
 
         let input = self.project_in(&ctx.state, &parent_schema);
         let thread = self.child_thread(&ctx.config.thread_id, ctx.step);
-        let mut config = ExecutionConfig::new(&thread);
-        config.action_ledger = ctx.config.action_ledger.clone();
-        config.approval = ctx.config.approval.clone();
+        let mut config = ctx.config.nested(&thread);
         // Governed nodes inside key their records by the parent's lineage, so a fork of
         // the parent finds the calls its source made (spec 3.3 §12).
         config.lineage_root =

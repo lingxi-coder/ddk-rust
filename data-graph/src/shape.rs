@@ -50,6 +50,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum NodeKind {
+    /// A step a model takes, such as an agent.
+    ModelStep,
     /// A function node.
     Function,
     /// An HTTP action node.

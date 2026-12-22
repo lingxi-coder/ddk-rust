@@ -51,6 +51,7 @@ mod rerun_semantics_tests;
 mod resource_tests;
 mod resume_value_tests;
 mod retry_tests;
+mod run_context_tests;
 mod state_graph_fan_in;
 mod state_tests;
 mod static_interrupt_resume_tests;
