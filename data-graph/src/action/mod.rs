@@ -129,7 +129,7 @@ impl ActionNodeExecutor {
     #[cfg(feature = "action-http")]
     #[must_use]
     pub fn with_http_policy(mut self, policy: http::HttpActionPolicy) -> Self {
-        self.http_policy = policy;
+        self.http_policy = policy.for_executor();
         self
     }
 

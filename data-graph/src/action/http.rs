@@ -13,7 +13,9 @@
 //! The same policy governs the notification node's webhook and the RSS node's
 //! feed URL.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, OnceLock};
+use tokio::time::{Duration, Instant};
 
 use crate::egress::{EgressPolicy, EgressResolver, is_non_public};
 use data_graph_actions::{HttpAuth, HttpBody, HttpMethod, HttpNodeConfig, interpolate_variables};
@@ -21,6 +23,14 @@ use serde_json::{Value, json};
 
 use crate::error::{GraphError, Result};
 use crate::node::{NodeContext, NodeOutput};
+
+/// Supplies a host credential for the final, policy-checked request. Returning
+/// None refuses the request. This hook runs after approval and on each retry.
+#[async_trait::async_trait]
+pub trait HttpAuthorization: Send + Sync {
+    /// Return the complete Authorization header for this exact destination.
+    async fn authorization(&self, url: &reqwest::Url) -> Option<reqwest::header::HeaderValue>;
+}
 
 /// Which URLs the HTTP, notification, and RSS action nodes may request.
 ///
@@ -50,12 +60,15 @@ use crate::node::{NodeContext, NodeOutput};
 /// ```
 #[derive(Clone)]
 pub struct HttpActionPolicy {
+    client_cache: Arc<OnceLock<std::result::Result<reqwest::Client, String>>>,
+    max_response_bytes: usize,
+    starts: Arc<std::sync::Mutex<VecDeque<Instant>>>,
     allowed_schemes: Vec<String>,
     allowed_hosts: Option<Vec<String>>,
     max_redirects: usize,
     allow_private: bool,
-    /// The host's secret a governed call's credential digests are keyed with.
-    credential_key: Option<std::sync::Arc<[u8]>>,
+    authorization: Option<Arc<dyn HttpAuthorization>>,
+    credential_key: Option<Arc<[u8]>>,
 }
 
 impl std::fmt::Debug for HttpActionPolicy {
@@ -63,6 +76,7 @@ impl std::fmt::Debug for HttpActionPolicy {
         f.debug_struct("HttpActionPolicy")
             .field("allowed_schemes", &self.allowed_schemes)
             .field("allowed_hosts", &self.allowed_hosts)
+            .field("max_response_bytes", &self.max_response_bytes)
             .field("max_redirects", &self.max_redirects)
             .field("allow_private", &self.allow_private)
             .field("credential_key", &self.credential_key.as_ref().map(|_| "[set]"))
@@ -75,9 +89,13 @@ impl Default for HttpActionPolicy {
         Self {
             allowed_schemes: vec!["https".to_string(), "http".to_string()],
             allowed_hosts: None,
+            client_cache: Default::default(),
+            starts: Default::default(),
+            max_response_bytes: 8 * 1024 * 1024,
             max_redirects: 5,
             allow_private: false,
             credential_key: None,
+            authorization: None,
         }
     }
 }
@@ -106,6 +124,7 @@ impl HttpActionPolicy {
     /// ```
     #[must_use]
     pub fn allow_private_networks(mut self) -> Self {
+        self.client_cache = Default::default();
         self.allow_private = true;
         self
     }
@@ -117,6 +136,7 @@ impl HttpActionPolicy {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        self.client_cache = Default::default();
         self.allowed_schemes =
             schemes.into_iter().map(|scheme| scheme.into().to_ascii_lowercase()).collect();
         self
@@ -132,14 +152,57 @@ impl HttpActionPolicy {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        self.client_cache = Default::default();
         self.allowed_hosts =
             Some(hosts.into_iter().map(|host| host.into().to_ascii_lowercase()).collect());
         self
     }
 
+    /// Add host-managed authorization to HTTP actions. Redirects are disabled
+    /// so that even same-origin redirects cannot escape the credential audience.
+    pub fn with_authorization(mut self, provider: Arc<dyn HttpAuthorization>) -> Self {
+        self.client_cache = Default::default();
+        self.authorization = Some(provider);
+        self
+    }
+
+    /// Upper bound on the decoded HTTP response, before JSON or text parsing.
+    #[must_use]
+    pub fn max_response_bytes(mut self, bytes: usize) -> Self {
+        self.max_response_bytes = bytes;
+        self
+    }
+
+    /// Clones of a node share its rolling window. Independent executors share
+    /// the connection pool but start their own windows.
+    pub(super) fn for_executor(mut self) -> Self {
+        self.starts = Default::default();
+        self
+    }
+
+    async fn admit(&self, limit: &data_graph_actions::RateLimit) {
+        let window = Duration::from_millis(limit.window_ms);
+        loop {
+            let delay = {
+                let mut starts = self.starts.lock().unwrap_or_else(|p| p.into_inner());
+                let now = Instant::now();
+                while starts.front().is_some_and(|t| now.duration_since(*t) >= window) {
+                    starts.pop_front();
+                }
+                if starts.len() < limit.max_requests as usize {
+                    starts.push_back(now);
+                    return;
+                }
+                window.saturating_sub(now.duration_since(starts[0]))
+            };
+            tokio::time::sleep(delay).await;
+        }
+    }
+
     /// Sets how many redirects a request may follow; `0` follows none.
     #[must_use]
     pub fn max_redirects(mut self, max_redirects: usize) -> Self {
+        self.client_cache = Default::default();
         self.max_redirects = max_redirects;
         self
     }
@@ -162,7 +225,7 @@ impl HttpActionPolicy {
     /// ```
     #[must_use]
     pub fn credential_key(mut self, key: impl AsRef<[u8]>) -> Self {
-        self.credential_key = Some(std::sync::Arc::from(key.as_ref()));
+        self.credential_key = Some(Arc::from(key.as_ref()));
         self
     }
 
@@ -237,21 +300,32 @@ impl HttpActionPolicy {
     /// A client whose redirects are checked against this policy and, unless private networks
     /// are allowed, whose resolver refuses non-public addresses.
     pub(crate) fn client(&self) -> std::result::Result<reqwest::Client, String> {
+        self.client_cache.get_or_init(|| self.build_client()).clone()
+    }
+
+    fn build_client(&self) -> std::result::Result<reqwest::Client, String> {
         let mut builder = reqwest::Client::builder().redirect(self.redirect_policy());
         if !self.allow_private {
             // A proxy would resolve the host itself, out of the resolver's reach.
             let resolver = EgressResolver::new(EgressPolicy::public_only());
-            builder = builder.no_proxy().dns_resolver(std::sync::Arc::new(resolver));
+            builder = builder.no_proxy().dns_resolver(Arc::new(resolver));
         }
         builder.build().map_err(|e| format!("failed to build the HTTP client: {e}"))
     }
 
     /// A redirect policy that re-applies [`Self::check`] to every hop.
     fn redirect_policy(&self) -> reqwest::redirect::Policy {
-        if self.max_redirects == 0 {
+        if self.max_redirects == 0 || self.authorization.is_some() {
             return reqwest::redirect::Policy::none();
         }
-        let policy = self.clone();
+        // The client owns this closure. Never capture its own pool or host secrets.
+        let policy = Self {
+            allowed_schemes: self.allowed_schemes.clone(),
+            allowed_hosts: self.allowed_hosts.clone(),
+            max_redirects: self.max_redirects,
+            allow_private: self.allow_private,
+            ..Self::default()
+        };
         reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() > policy.max_redirects {
                 let limit = policy.max_redirects;
@@ -332,7 +406,7 @@ pub async fn execute_http_with_policy(
         method = ?config.method,
         "executing HTTP node"
     );
-    send(config, &client, request, ctx.governed_call()).await
+    send(config, policy, &client, request, ctx.governed_call()).await
 }
 
 /// Fails with why the node's request cannot be built for `state`, if it cannot: an
@@ -356,6 +430,9 @@ fn build_request(
     state: &HashMap<String, Value>,
     policy: &HttpActionPolicy,
 ) -> std::result::Result<(reqwest::Client, reqwest::Request), String> {
+    if config.rate_limit.as_ref().is_some_and(|l| l.max_requests == 0 || l.window_ms == 0) {
+        return Err("HTTP rate limit and window must be positive".into());
+    }
     let url = reqwest::Url::parse(&interpolate_variables(&config.url, state))
         .map_err(|e| format!("HTTP node URL is not a valid absolute URL: {e}"))?;
     policy.check(&url)?;
@@ -388,8 +465,9 @@ fn build_request(
 /// was never made is a plain failure.
 async fn send(
     config: &HttpNodeConfig,
+    policy: &HttpActionPolicy,
     client: &reqwest::Client,
-    request: reqwest::Request,
+    mut request: reqwest::Request,
     governed: bool,
 ) -> Result<NodeOutput> {
     let node_id = &config.standard.id;
@@ -402,6 +480,25 @@ async fn send(
             GraphError::NodeExecutionFailed { node: node_id.clone(), message }
         }
     };
+    if let Some(limit) = &config.rate_limit {
+        policy.admit(limit).await;
+    }
+    if let Some(provider) = &policy.authorization {
+        use reqwest::header::{AUTHORIZATION, HOST};
+        let denied = || crate::governed::GovernedError::Refused {
+            node: node_id.clone(),
+            reason: "HTTP authorization refused".into(),
+        };
+        if request.headers().contains_key(AUTHORIZATION)
+            || request.headers().contains_key(HOST)
+            || !matches!(config.auth, HttpAuth::None)
+        {
+            return Err(denied().into());
+        }
+        let mut header = provider.authorization(request.url()).await.ok_or_else(denied)?;
+        header.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, header);
+    }
     // `without_url` keeps the full URL, query string included, out of the error.
     let response = client.execute(request).await.map_err(|e| {
         let connect = e.is_connect();
@@ -425,17 +522,20 @@ async fn send(
     }
 
     // Parse response
-    let result = parse_response(response, &config.response.response_type, node_id).await.map_err(
-        |error| match error {
-            GraphError::NodeExecutionFailed { message, .. } => sent(message),
-            other => other,
-        },
-    )?;
+    let result = parse_response(
+        response,
+        &config.response.response_type,
+        node_id,
+        policy.max_response_bytes,
+    )
+    .await
+    .map_err(|error| match error {
+        GraphError::NodeExecutionFailed { message, .. } => sent(message),
+        other => other,
+    })?;
 
-    let output_value = json!({
-        "status": status,
-        "data": result,
-    });
+    let mut output_value = json!({"status":status});
+    output_value["data"] = result;
 
     Ok(NodeOutput::new().with_update(output_key, output_value))
 }
@@ -711,17 +811,16 @@ pub(crate) async fn run_call(
     // Credentials in the query and the password come back from the current request.
     let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     if pairs.iter().any(|(name, value)| is_credential(name) && value.starts_with("sha256:")) {
+        let mut credentials = HashMap::new();
+        for (name, raw) in current.url().query_pairs().filter(|(k, _)| is_credential(k)) {
+            let digest = policy.digest(&name, raw.as_bytes());
+            credentials.entry((name.into_owned(), digest)).or_insert(raw.into_owned());
+        }
         let mut resolved = Vec::with_capacity(pairs.len());
         for (name, value) in pairs {
             if is_credential(&name) && value.starts_with("sha256:") {
-                let current_value = current
-                    .url()
-                    .query_pairs()
-                    .find(|(key, raw)| {
-                        *key == name && policy.digest(&name, raw.as_bytes()) == value
-                    })
-                    .map(|(_, raw)| raw.into_owned())
-                    .ok_or_else(|| {
+                let current_value =
+                    credentials.get(&(name.clone(), value)).cloned().ok_or_else(|| {
                         changed(format!("the credential in query parameter '{name}'"))
                     })?;
                 resolved.push((name, current_value));
@@ -801,7 +900,7 @@ pub(crate) async fn run_call(
         .build()
         .map_err(|e| refuse(format!("the call could not be built: {}", e.without_url())))?;
     tracing::debug!(node = %config.standard.id, url = %redact_url(request.url()), "sending an approved HTTP call");
-    send(config, &client, request, governed).await
+    send(config, policy, &client, request, governed).await
 }
 
 /// Apply authentication to the request builder.
@@ -878,27 +977,31 @@ fn interpolate_json_values(value: &Value, state: &HashMap<String, Value>) -> Val
 
 /// Parse the HTTP response based on the configured response type.
 async fn parse_response(
-    response: reqwest::Response,
+    mut response: reqwest::Response,
     response_type: &str,
     node_id: &str,
+    limit: usize,
 ) -> Result<Value> {
-    match response_type {
-        "json" => {
-            let json_value: Value =
-                response.json().await.map_err(|e| GraphError::NodeExecutionFailed {
-                    node: node_id.to_string(),
-                    message: format!("failed to parse JSON response: {e}"),
-                })?;
-            Ok(json_value)
+    let fail = |message| GraphError::NodeExecutionFailed { node: node_id.into(), message };
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| fail(format!("failed to read HTTP response: {}", e.without_url())))?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err(fail(format!("HTTP response exceeds {limit} bytes")));
         }
-        _ => {
-            // Default to text
-            let text = response.text().await.map_err(|e| GraphError::NodeExecutionFailed {
-                node: node_id.to_string(),
-                message: format!("failed to read response text: {e}"),
-            })?;
-            Ok(Value::String(text))
-        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if response_type == "json" {
+        serde_json::from_slice(&bytes)
+            .map_err(|e| fail(format!("failed to parse JSON response: {e}")))
+    } else {
+        Ok(Value::String(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+        ))
     }
 }
 
@@ -935,6 +1038,31 @@ mod tests {
 
     fn url(raw: &str) -> reqwest::Url {
         reqwest::Url::parse(raw).expect("valid URL")
+    }
+
+    #[test]
+    fn client_pool_is_shared_only_while_network_policy_is_unchanged() {
+        let policy = HttpActionPolicy::new();
+        let _client = policy.client().unwrap();
+        let pool = Arc::downgrade(&policy.client_cache);
+        let clone = policy.clone().max_response_bytes(1024);
+        assert!(Arc::ptr_eq(&clone.client_cache, &policy.client_cache));
+        let restricted = clone.allow_hosts(["api.example"]);
+        assert!(restricted.client_cache.get().is_none());
+        drop(policy);
+        assert!(pool.upgrade().is_none(), "redirect callback retained its own pool");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_wait_does_not_consume_a_rate_slot() {
+        let limit = data_graph_actions::RateLimit { max_requests: 1, window_ms: 100 };
+        let policy = HttpActionPolicy::default();
+        policy.admit(&limit).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), policy.admit(&limit)).await.is_err()
+        );
+        tokio::time::advance(Duration::from_millis(50)).await;
+        tokio::time::timeout(Duration::from_millis(1), policy.admit(&limit)).await.unwrap();
     }
 
     #[test]
