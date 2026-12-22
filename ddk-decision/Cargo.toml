@@ -1,0 +1,37 @@
+[package]
+name = "ddk-decision"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Typed decisions for DDK graphs, from dedicated decision models"
+readme = "README.md"
+exclude = ["tests/"]
+
+[features]
+default = ["remote"]
+# `RemoteDecisions`: the OpenAI Decisions and TypeSafe System One endpoints, through llm-client.
+remote = ["dep:lingxi-llm-client", "dep:uuid"]
+
+[dependencies]
+async-trait = "0.1"
+data-graph = { path = "../data-graph", default-features = false, features = ["functional"] }
+lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "5139b17a9e9a3f0e6550f982af452d3ad5968655", default-features = false, optional = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"
+tokio = { version = "1.53.3", default-features = false, features = ["macros", "time"] }
+tokio-util = "0.7"
+uuid = { version = "1.23", features = ["v4"], optional = true }
+
+[dev-dependencies]
+futures = "0.3"
+tokio = { version = "1.53.3", default-features = false, features = ["rt", "sync", "test-util"] }
+
+[[test]]
+name = "live"
+required-features = ["remote"]
+
+[[test]]
+name = "remote"
+required-features = ["remote"]

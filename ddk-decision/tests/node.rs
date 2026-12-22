@@ -1,41 +1,35 @@
+//! `DecisionNode` in a graph, with a scripted service.
 use std::{
     future::pending,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use data_decision::{
-    DecisionNode,
-    decision_api::{DecisionService, Error, Input, InvocationContext, Response},
-};
 use data_graph::{
     ApprovalDecision, ApprovalRequest, DataGraph, END, ExecutionConfig, GovernedNode, GraphError,
     InMemoryActionLedger, MemoryCheckpointer, NodeApproval, NodeOutput, START, State,
 };
+use ddk_decision::{DecisionCall, DecisionError, DecisionNode, DecisionService, Input, Response};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 struct Service {
-    result: Option<Result<Response, Error>>,
-    calls: Mutex<Vec<(Input, InvocationContext)>>,
+    result: Option<Result<Response, DecisionError>>,
+    calls: Mutex<Vec<(Input, DecisionCall)>>,
     started: Notify,
 }
 
 impl Service {
-    fn new(result: Option<Result<Response, Error>>) -> Arc<Self> {
-        Arc::new(Self {
-            result,
-            calls: Mutex::new(Vec::new()),
-            started: Notify::new(),
-        })
+    fn new(result: Option<Result<Response, DecisionError>>) -> Arc<Self> {
+        Arc::new(Self { result, calls: Mutex::new(Vec::new()), started: Notify::new() })
     }
 }
 
 #[async_trait::async_trait]
 impl DecisionService for Service {
-    async fn evaluate(&self, input: Input, context: InvocationContext) -> Result<Response, Error> {
-        self.calls.lock().unwrap().push((input, context));
+    async fn evaluate(&self, input: Input, call: DecisionCall) -> Result<Response, DecisionError> {
+        self.calls.lock().unwrap().push((input, call));
         self.started.notify_one();
         match &self.result {
             Some(result) => result.clone(),
@@ -63,7 +57,6 @@ fn evidence() -> Value {
 
 fn decision() -> Value {
     json!({
-        "state_revision": 0,
         "answers": {
             "review": { "type": "choice", "option": "follow_up", "probabilities": null, "confidence": 0.9 },
             "complete": { "type": "binary", "probability": 0.1 },
@@ -95,21 +88,11 @@ async fn host_decision_is_written_to_state_and_routes_the_workflow() {
     let service = Service::new(Some(Ok(serde_json::from_value(response.clone()).unwrap())));
     let graph = DataGraph::builder("review")
         .channels(&["evidence", "decision", "routed"])
-        .node(DecisionNode::new(
-            "judge",
-            service.clone(),
-            "evidence",
-            "decision",
-        ))
+        .node(DecisionNode::new("judge", service.clone(), "evidence", "decision"))
         .edge(START, "judge")
         .conditional_edge(
             "judge",
-            |state| {
-                state["decision"]["answers"]["review"]["option"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            },
+            |state| state["decision"]["answers"]["review"]["option"].as_str().unwrap().to_owned(),
             [("follow_up", "request_evidence"), ("normal", END)],
         )
         .node_fn("request_evidence", |_| async {
@@ -121,10 +104,7 @@ async fn host_decision_is_written_to_state_and_routes_the_workflow() {
 
     let request = evidence();
     let state = graph
-        .invoke(
-            State::from([("evidence".into(), request.clone())]),
-            ExecutionConfig::new("review"),
-        )
+        .invoke(State::from([("evidence".into(), request.clone())]), ExecutionConfig::new("review"))
         .await
         .unwrap();
 
@@ -150,10 +130,7 @@ async fn invalid_evidence_never_reaches_the_host() {
         State::from([("evidence".into(), with_model)]),
         State::from([("evidence".into(), with_remote_image)]),
     ] {
-        let error = graph
-            .invoke(state, ExecutionConfig::default())
-            .await
-            .unwrap_err();
+        let error = graph.invoke(state, ExecutionConfig::default()).await.unwrap_err();
         assert!(matches!(error, GraphError::NodeExecutionFailed { node, .. } if node == "judge"));
     }
     assert!(service.calls.lock().unwrap().is_empty());
@@ -187,9 +164,7 @@ async fn graph_cancellation_reaches_the_inflight_decision() {
         ExecutionConfig::new("cancel").with_cancellation_token(cancellation.clone()),
     );
     let (result, ()) = tokio::join!(execution, async {
-        tokio::time::timeout(Duration::from_secs(1), service.started.notified())
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), service.started.notified()).await.unwrap();
         cancellation.cancel();
     });
 
@@ -245,12 +220,7 @@ async fn governed_call_sends_only_the_approved_evidence() {
     let service = Service::new(Some(Ok(serde_json::from_value(decision()).unwrap())));
     let graph = DataGraph::builder("review")
         .channels(&["evidence", "decision", "internal"])
-        .node(DecisionNode::new(
-            "judge",
-            service.clone(),
-            "evidence",
-            "decision",
-        ))
+        .node(DecisionNode::new("judge", service.clone(), "evidence", "decision"))
         .edge(START, "judge")
         .edge("judge", END)
         .checkpointer(MemoryCheckpointer::new())
