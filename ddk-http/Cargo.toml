@@ -1,0 +1,23 @@
+[package]
+name = "ddk-http"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "HTTP actions and inbound graph routes for DDK"
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+ddk-core = { path = "../ddk-core", features = ["auth-bridge"] }
+ddk-auth = { path = "../ddk-auth" }
+data-graph = { path = "../data-graph", features = ["action-http", "cancellation"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "time"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+tokio-stream = "0.1"

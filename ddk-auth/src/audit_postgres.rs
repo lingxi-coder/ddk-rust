@@ -1,0 +1,334 @@
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+//! PostgreSQL audit sink for enterprise audit logging.
+//!
+//! Stores audit events in a PostgreSQL table with full query, batch insert,
+//! and retention (purge) support. Requires the `postgres-audit` feature.
+//!
+//! # Schema
+//!
+//! The sink auto-creates the `audit_events` table on first use via [`PostgresAuditSink::migrate()`].
+//!
+//! # Example
+//!
+//! ```rust,ignore
+//! use ddk_auth::audit_postgres::PostgresAuditSink;
+//!
+//! let sink = PostgresAuditSink::new("postgres://user:pass@localhost/adk").await?;
+//! sink.migrate().await?;
+//! sink.log(AuditEvent::tool_access("alice", "search", AuditOutcome::Allowed)).await?;
+//! ```
+
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use tracing::{debug, info};
+
+use crate::AuthError;
+use crate::audit::{AuditEvent, AuditEventType, AuditFilter, AuditOutcome, AuditSink};
+
+/// PostgreSQL-backed audit sink.
+///
+/// Stores audit events in the `audit_events` table with indexed columns for
+/// efficient querying by workspace, tenant, user, event type, and time range.
+///
+/// `Clone` is cheap — `PgPool` is `Arc`-based internally, so cloning just
+/// increments a reference count. No need to wrap in `Arc<PostgresAuditSink>`.
+#[derive(Clone)]
+pub struct PostgresAuditSink {
+    pool: PgPool,
+}
+
+impl PostgresAuditSink {
+    /// Connect to PostgreSQL and create a new audit sink.
+    ///
+    /// Call [`migrate()`](Self::migrate) after construction to ensure the table exists.
+    pub async fn new(database_url: &str) -> Result<Self, AuthError> {
+        let pool = PgPool::connect(database_url)
+            .await
+            .map_err(|e| AuthError::AuditError(format!("postgres connection failed: {e}")))?;
+        Ok(Self { pool })
+    }
+
+    /// Create a new audit sink from an existing connection pool.
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Run database migrations to create the audit_events table.
+    ///
+    /// Safe to call multiple times — uses `CREATE TABLE IF NOT EXISTS`. The
+    /// statements run in one transaction under an advisory lock, so concurrent
+    /// processes can call it at startup.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AuthError::AuditError` when a statement fails.
+    pub async fn migrate(&self) -> Result<(), AuthError> {
+        let fail = |e: sqlx::Error| AuthError::AuditError(format!("migration failed: {e}"));
+        let mut tx = self.pool.begin().await.map_err(fail)?;
+        // `CREATE TABLE IF NOT EXISTS` is not atomic: two concurrent creators both
+        // pass the existence check and one fails on the catalog's unique index.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('audit_events'))")
+            .execute(&mut *tx)
+            .await
+            .map_err(fail)?;
+        for &statement in MIGRATION_STATEMENTS {
+            sqlx::query(statement).execute(&mut *tx).await.map_err(fail)?;
+        }
+        tx.commit().await.map_err(fail)?;
+        info!("audit_events table ready");
+        Ok(())
+    }
+
+    /// Get a reference to the underlying connection pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+const MIGRATION_STATEMENTS: &[&str] = &[
+    r#"CREATE TABLE IF NOT EXISTS audit_events (
+        id BIGSERIAL PRIMARY KEY,
+        timestamp TIMESTAMPTZ NOT NULL,
+        user_id TEXT NOT NULL,
+        session_id TEXT,
+        event_type TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        metadata JSONB,
+        workspace_id TEXT,
+        tenant_id TEXT,
+        request_id TEXT,
+        ip_address TEXT,
+        resource_id TEXT,
+        action TEXT,
+        prev_hash TEXT
+    )"#,
+    "CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_events (timestamp DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_workspace ON audit_events (workspace_id, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_events (tenant_id, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_events (user_id, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_events (event_type, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_resource_id ON audit_events (resource_id) WHERE resource_id IS NOT NULL",
+    // Tables created before agent identity existed gain the columns in place.
+    "ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS agent_id TEXT",
+    "ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS on_behalf_of JSONB",
+    "CREATE INDEX IF NOT EXISTS idx_audit_agent ON audit_events (agent_id, timestamp DESC)",
+];
+
+// 16 binds per row. Keep each statement well below PostgreSQL's parameter limit.
+const INSERT_ROWS: usize = 1024;
+fn insert_events(events: &[AuditEvent]) -> Result<sqlx::QueryBuilder<sqlx::Postgres>, AuthError> {
+    let mut query = sqlx::QueryBuilder::new(
+        "INSERT INTO audit_events (timestamp,user_id,session_id,event_type,resource,outcome,metadata,workspace_id,tenant_id,request_id,ip_address,resource_id,action,prev_hash,agent_id,on_behalf_of) ",
+    );
+    let rows = events
+        .iter()
+        .map(|event| {
+            let label = |v: serde_json::Value| v.as_str().unwrap_or("unknown").to_owned();
+            let kind = serde_json::to_value(&event.event_type)
+                .map_err(|e| AuthError::AuditError(e.to_string()))?;
+            let outcome = serde_json::to_value(&event.outcome)
+                .map_err(|e| AuthError::AuditError(e.to_string()))?;
+            Ok((event, label(kind), label(outcome), on_behalf_of_json(event)?))
+        })
+        .collect::<Result<Vec<_>, AuthError>>()?;
+    query.push_values(rows, |mut row, (event, kind, outcome, subject)| {
+        row.push_bind(event.timestamp)
+            .push_bind(&event.user)
+            .push_bind(&event.session_id)
+            .push_bind(kind)
+            .push_bind(&event.resource)
+            .push_bind(outcome)
+            .push_bind(&event.metadata)
+            .push_bind(&event.workspace_id)
+            .push_bind(&event.tenant_id)
+            .push_bind(&event.request_id)
+            .push_bind(&event.ip_address)
+            .push_bind(&event.resource_id)
+            .push_bind(&event.action)
+            .push_bind(&event.prev_hash)
+            .push_bind(&event.agent_id)
+            .push_bind(subject);
+    });
+    Ok(query)
+}
+
+#[async_trait::async_trait]
+impl AuditSink for PostgresAuditSink {
+    async fn log(&self, event: AuditEvent) -> Result<(), AuthError> {
+        insert_events(&[event])?
+            .build()
+            .execute(&self.pool)
+            .await
+            .map_err(|e| AuthError::AuditError(format!("insert failed: {e}")))?;
+
+        debug!("audit event logged to postgres");
+        Ok(())
+    }
+
+    async fn log_batch(&self, events: Vec<AuditEvent>) -> Result<(), AuthError> {
+        if events.is_empty() {
+            return Ok(());
+        }
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AuthError::AuditError(format!("transaction begin failed: {e}")))?;
+
+        for chunk in events.chunks(INSERT_ROWS) {
+            insert_events(chunk)?
+                .build()
+                .persistent(false)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AuthError::AuditError(format!("batch insert failed: {e}")))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| AuthError::AuditError(format!("transaction commit failed: {e}")))?;
+
+        debug!(count = events.len(), "audit batch logged to postgres");
+        Ok(())
+    }
+
+    async fn query(&self, filter: &AuditFilter) -> Result<Vec<AuditEvent>, AuthError> {
+        let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT timestamp, user_id, session_id, event_type, resource, outcome, \
+             metadata, workspace_id, tenant_id, request_id, ip_address, resource_id, \
+             action, prev_hash, agent_id, on_behalf_of FROM audit_events WHERE TRUE",
+        );
+        if let Some(ref user) = filter.user {
+            builder.push(" AND user_id = ").push_bind(user);
+        }
+        if let Some(ref ws) = filter.workspace_id {
+            builder.push(" AND workspace_id = ").push_bind(ws);
+        }
+        if let Some(ref tid) = filter.tenant_id {
+            builder.push(" AND tenant_id = ").push_bind(tid);
+        }
+        if let Some(ref et) = filter.event_type {
+            let value = serde_json::to_value(et).unwrap_or_default();
+            builder
+                .push(" AND event_type = ")
+                .push_bind(value.as_str().unwrap_or("unknown").to_string());
+        }
+        if let Some(ref oc) = filter.outcome {
+            let value = serde_json::to_value(oc).unwrap_or_default();
+            builder
+                .push(" AND outcome = ")
+                .push_bind(value.as_str().unwrap_or("unknown").to_string());
+        }
+        if let Some(ref res) = filter.resource {
+            // `strpos` matches a literal substring, as `AuditFilter::matches` does;
+            // LIKE would read `%` and `_` in the filter as wildcards.
+            builder.push(" AND strpos(resource, ").push_bind(res).push(") > 0");
+        }
+        if let Some(ref rid) = filter.resource_id {
+            builder.push(" AND resource_id = ").push_bind(rid);
+        }
+        if let Some(ref agent) = filter.agent_id {
+            builder.push(" AND agent_id = ").push_bind(agent);
+        }
+        if let Some(after) = filter.after {
+            builder.push(" AND timestamp > ").push_bind(after);
+        }
+        if let Some(before) = filter.before {
+            builder.push(" AND timestamp < ").push_bind(before);
+        }
+        builder
+            .push(" ORDER BY timestamp DESC, id DESC LIMIT ")
+            .push_bind(i64::try_from(filter.limit.unwrap_or(1000)).map_err(|_| {
+                AuthError::AuditError("query limit exceeds PostgreSQL BIGINT range".to_string())
+            })?)
+            .push(" OFFSET ")
+            .push_bind(i64::try_from(filter.offset.unwrap_or(0)).map_err(|_| {
+                AuthError::AuditError("query offset exceeds PostgreSQL BIGINT range".to_string())
+            })?);
+        let query = builder.build_query_as::<AuditRow>();
+
+        let rows = query
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| AuthError::AuditError(format!("query failed: {e}")))?;
+
+        let events = rows.into_iter().map(|row| row.into_event()).collect();
+        Ok(events)
+    }
+
+    async fn purge_before(&self, cutoff: DateTime<Utc>) -> Result<u64, AuthError> {
+        let result = sqlx::query("DELETE FROM audit_events WHERE timestamp < $1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| AuthError::AuditError(format!("purge failed: {e}")))?;
+
+        let count = result.rows_affected();
+        info!(purged = count, cutoff = %cutoff, "audit events purged");
+        Ok(count)
+    }
+}
+
+/// Internal row type for sqlx deserialization.
+#[derive(sqlx::FromRow)]
+struct AuditRow {
+    timestamp: DateTime<Utc>,
+    user_id: String,
+    session_id: Option<String>,
+    event_type: String,
+    resource: String,
+    outcome: String,
+    metadata: Option<serde_json::Value>,
+    workspace_id: Option<String>,
+    tenant_id: Option<String>,
+    request_id: Option<String>,
+    ip_address: Option<String>,
+    resource_id: Option<String>,
+    action: Option<String>,
+    prev_hash: Option<String>,
+    agent_id: Option<String>,
+    on_behalf_of: Option<serde_json::Value>,
+}
+
+fn on_behalf_of_json(event: &AuditEvent) -> Result<Option<serde_json::Value>, AuthError> {
+    event
+        .on_behalf_of
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| AuthError::AuditError(format!("serialize on_behalf_of: {e}")))
+}
+
+impl AuditRow {
+    fn into_event(self) -> AuditEvent {
+        let event_type = serde_json::from_value::<AuditEventType>(serde_json::Value::String(
+            self.event_type.clone(),
+        ))
+        .unwrap_or(AuditEventType::Custom(self.event_type));
+
+        let outcome =
+            serde_json::from_value::<AuditOutcome>(serde_json::Value::String(self.outcome.clone()))
+                .unwrap_or(AuditOutcome::Error);
+
+        AuditEvent {
+            timestamp: self.timestamp,
+            user: self.user_id,
+            session_id: self.session_id,
+            event_type,
+            resource: self.resource,
+            outcome,
+            metadata: self.metadata,
+            workspace_id: self.workspace_id,
+            tenant_id: self.tenant_id,
+            request_id: self.request_id,
+            ip_address: self.ip_address,
+            resource_id: self.resource_id,
+            action: self.action,
+            prev_hash: self.prev_hash,
+            agent_id: self.agent_id,
+            on_behalf_of: self.on_behalf_of.and_then(|value| serde_json::from_value(value).ok()),
+        }
+    }
+}

@@ -1,0 +1,95 @@
+# Adapted from ADK-Rust 77ec8a22 for standalone DDK builds.
+[package]
+name = "ddk-auth"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["James Karanja Maina <james.karanja@zavora.ai>"]
+description = "Access control, authentication and authorization nodes for DDK"
+homepage = "https://www.zavora.ai"
+repository = "https://github.com/zavora-ai/adk-rust"
+
+keywords = ["ai", "agent", "adk", "auth", "security"]
+categories = ["authentication", "api-bindings"]
+readme = "README.md"
+exclude = ["tests/"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["graph"]
+graph = ["dep:data-graph"]
+sso = ["dep:jsonwebtoken", "dep:reqwest", "dep:dashmap", "dep:base64"]
+auth-bridge = ["sso", "ddk-core/auth-bridge", "dep:http"]
+# Cloud secret manager providers
+aws-secrets = ["dep:aws-sdk-secretsmanager", "dep:aws-config"]
+azure-keyvault = ["dep:azure_security_keyvault_secrets", "dep:azure_identity", "dep:azure_core"]
+gcp-secrets = ["dep:google-cloud-secretmanager-v1", "dep:google-cloud-gax"]
+# Enterprise audit sinks
+postgres-audit = ["dep:sqlx"]
+otlp-audit = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
+# Signed, Merkle-hashed audit log with Ed25519 checkpoints and offline verification
+signed-audit = ["dep:aws-lc-rs", "dep:base64", "dep:ryu-js", "serde_json/float_roundtrip", "tokio/rt"]
+# RFC 8693 token-exchange credential broker
+token-exchange = ["dep:reqwest"]
+# Web Bot Auth: RFC 9421 Ed25519 request signatures, key directories, signer and verifier (spec 3.5 §7.3)
+web-bot-auth = ["dep:aws-lc-rs", "dep:base64", "dep:reqwest", "dep:http", "dep:httpdate", "ddk-core/webhook-delivery", "tokio/net"]
+# Agent identity federation: an OIDC issuer for agents, exchanges of its tokens at AWS, Google
+# Cloud and Microsoft Entra, and cloud agent tokens read as `AgentPrincipal`s
+agent-federation = ["sso", "dep:aws-lc-rs"]
+
+[dependencies]
+ddk-core = { path = "../ddk-core" }
+data-graph = { path = "../data-graph", optional = true }
+async-trait = "0.1"
+tokio = { version = "1.53.3", default-features = false, features = ["sync", "time"] }
+zeroize = "1.8.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = { version = "0.10" }
+hex = { version = "0.4" }
+hmac = "0.12"
+
+# Signed audit log (optional)
+aws-lc-rs = { version = "1.18", optional = true }
+ryu-js = { version = "1.0", optional = true }
+
+# Web Bot Auth (optional)
+http = { version = "1", optional = true }
+httpdate = { version = "1", optional = true }
+
+# SSO dependencies (optional)
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"], optional = true }
+dashmap = { version = "6", optional = true }
+base64 = { version = "0.22", optional = true }
+
+# AWS Secrets Manager (optional)
+aws-sdk-secretsmanager = { version = "1", optional = true, default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-config = { version = "1", features = ["behavior-version-latest"], optional = true }
+
+# Azure Key Vault (optional)
+azure_security_keyvault_secrets = { version = "0.1", optional = true }
+azure_identity = { version = "0.22", optional = true }
+azure_core = { version = "0.22", optional = true }
+
+# GCP Secret Manager (optional)
+google-cloud-secretmanager-v1 = { version = "2", optional = true }
+google-cloud-gax = { version = "1.9", default-features = false, optional = true }
+
+# Enterprise audit sinks (optional)
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json", "derive", "tls-rustls-aws-lc-rs"], optional = true }
+opentelemetry = { version = "0.32", optional = true }
+opentelemetry_sdk = { version = "0.32", features = ["rt-tokio"], optional = true }
+opentelemetry-otlp = { version = "0.32", features = ["grpc-tonic"], optional = true }
+
+[dev-dependencies]
+aws-lc-rs = "1.18"
+tokio = { version = "1.53.3", default-features = false, features = ["rt-multi-thread", "macros", "time", "test-util"] }
+proptest = "1.5"
+wiremock = "0.6"
