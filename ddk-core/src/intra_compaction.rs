@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, a provider's copy of a turn not counted).
 //! Auto-compaction: when an agent's history is compacted during a run, the token estimate
 //! that decides it, and the hook an agent calls before each model call.
 //!
@@ -667,6 +667,8 @@ fn estimate_part_chars(part: &Part) -> usize {
         }
         // Binary/file data and server tool calls contribute minimally to text token count
         Part::InlineData { .. } | Part::FileData { .. } => 0,
+        // The turn's own parts say the same.
+        copy if crate::history::is_replay_only(copy) => 0,
         Part::ServerToolCall { server_tool_call } => json_len(server_tool_call),
         Part::ServerToolResponse { server_tool_response } => json_len(server_tool_response),
         Part::EmbeddedResource { resource } => json_len(resource),
@@ -846,6 +848,21 @@ mod tests {
         // "get_weather" (11) + {"city":"NYC"} (14) = 25 chars.
         assert_eq!(estimate_content_tokens(&[call], 1), 25);
         assert_eq!(estimate_tokens(&[event], 1), 25);
+    }
+
+    #[test]
+    fn a_turn_is_counted_once_beside_its_providers_copy() {
+        let mut turn = Content::new("model").with_text("Hello, world!");
+        let copy = |marked: bool| Part::ServerToolResponse {
+            server_tool_response: serde_json::json!({
+                "type": "anthropic_message", "content": "Hello, world!",
+                crate::history::REPLAY_ONLY_KEY: marked,
+            }),
+        };
+        turn.parts.push(copy(true));
+        assert_eq!(estimate_content_tokens(std::slice::from_ref(&turn), 1), 13);
+        turn.parts.push(copy(false));
+        assert!(estimate_content_tokens(&[turn], 1) > 26, "a tool's result is counted");
     }
 
     #[test]
