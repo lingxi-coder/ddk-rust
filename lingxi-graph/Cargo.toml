@@ -1,0 +1,57 @@
+[package]
+name = "lingxi-graph"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Conversations whose orchestrator runs data graphs as its tools"
+readme = "README.md"
+exclude = ["tests/"]
+
+[features]
+default = ["mcp", "sandbox", "skills", "sqlite"]
+# `Store::open`: conversations, approvals and graph checkpoints in one SQLite file.
+sqlite = ["dep:sqlx", "data-graph/sqlite", "ddk-session/sqlite"]
+# Tools of Model Context Protocol servers, over stdio and HTTP.
+mcp = ["ddk-tool/http-transport"]
+# Skills an agent loads when it needs them.
+skills = ["dep:ddk-skill"]
+# Shell commands inside an operating-system sandbox.
+sandbox = ["dep:ddk-sandbox"]
+
+[dependencies]
+data-graph = { path = "../data-graph", default-features = false, features = ["cancellation"] }
+ddk-agent = { path = "../ddk-agent", features = ["graph"] }
+ddk-core = { path = "../ddk-core" }
+ddk-model = { path = "../ddk-model" }
+ddk-runner = { path = "../ddk-runner" }
+ddk-sandbox = { path = "../ddk-sandbox", optional = true }
+ddk-session = { path = "../ddk-session" }
+ddk-skill = { path = "../ddk-skill", features = ["progressive-disclosure"], optional = true }
+ddk-tool = { path = "../ddk-tool" }
+futures = "0.3"
+serde_json = "1.0"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"], optional = true }
+tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+rmcp = { version = "~3.10", features = ["client", "server"] }
+tempfile = "3"
+tokio = { version = "1.53.3", default-features = false, features = ["io-std", "io-util", "rt-multi-thread", "time"] }
+
+[[test]]
+name = "capabilities"
+required-features = ["mcp", "sandbox", "skills", "sqlite"]
+
+[[test]]
+name = "conversation"
+required-features = ["sqlite"]
+
+[[test]]
+name = "live"
+required-features = ["mcp", "sandbox", "skills", "sqlite"]
+
+[package.metadata.docs.rs]
+all-features = true

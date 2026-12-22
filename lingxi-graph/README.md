@@ -1,0 +1,204 @@
+# LingXi Graph
+
+`lingxi-graph` 让一个 orchestrator agent 与人对话，并把 [Data Graph](../data-graph) 的图当作工具来编排工作。图的每一步可以是普通 Rust 节点，也可以是 agent。任何一步需要人确认时，整张图停下来等待，进程重启后仍能从原处继续。
+
+它与 LingXi 是两套独立的系统，不引用 `harness-runtime`。模型调用基于 [llm-client](../ddk-model)，agent 循环改编自 ADK-Rust（见 [ddk-agent](../ddk-agent)）。
+
+## 在终端试用
+
+```sh
+# 本机的 OpenAI 兼容服务，例如 Ollama
+cargo run --example chat -- http://127.0.0.1:11434/v1 qwen3:4b
+# llm-client 内置的供应商，密钥放在环境变量里
+DEEPSEEK_API_KEY=... cargo run --example chat -- deepseek deepseek-flash
+```
+
+[示例](examples/chat.rs)带一张写诗的图、沙箱里的 shell 和当前目录的技能，执行 shell 命令前会询问 y/N。对话保存在当前目录的 `chat.db`，再次运行会接着聊。
+
+## 组成
+
+| 部分 | 作用 |
+| --- | --- |
+| `Orchestrator` | 持有一个 agent，以及对它和图内所有 agent 都生效的规则 |
+| `Session` | 一个会话，由用户和 ID 区分，有自己的历史 |
+| `Turn`、`Outcome` | 一轮对话的事件流，以及它的结果：回复、等待人处理的事项、是否被停止 |
+| `Store` | 需要保存的内容：会话、待确认事项、工具调用记录、图的检查点 |
+| `GraphTool` | 把一张图变成 agent 的工具 |
+| `AgentNode` | 把一个 agent 变成图的一步 |
+
+## 用法
+
+```rust,no_run
+use lingxi_graph::agent::{AgentNode, GraphTool, LlmAgentBuilder};
+use lingxi_graph::core::{Agent, Llm, RunConfig};
+use lingxi_graph::data_graph::{DataGraph, END, START};
+use lingxi_graph::{Orchestrator, Store};
+use serde_json::json;
+use std::sync::Arc;
+
+async fn run(
+    model: Arc<dyn Llm>,
+    writer: Arc<dyn Agent>,
+    editor: Arc<dyn Agent>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::open("conversations.db").await?;
+
+    let article = DataGraph::builder("write_article")
+        .description("Writes an article about a topic.")
+        .channels(&["topic", "draft", "article"])
+        .node(AgentNode::new("write", writer, "topic", "draft"))
+        .node(AgentNode::new("edit", editor, "draft", "article"))
+        .edge(START, "write")
+        .edge("write", "edit")
+        .edge("edit", END)
+        .checkpointer_arc(store.checkpointer())
+        .build()?;
+    let topic = json!({
+        "type": "object",
+        "properties": { "topic": { "type": "string" } },
+        "required": ["topic"]
+    });
+
+    let assistant = LlmAgentBuilder::new("assistant")
+        .model(model)
+        .instruction("Help the person with their articles.")
+        .tool(Arc::new(GraphTool::new(article, topic)?.with_output(["article"])?))
+        .build()?;
+
+    let rules = RunConfig::default();
+    let orchestrator = Orchestrator::new("articles", Arc::new(assistant), store, rules)?;
+    let session = orchestrator.session("ana", "monday").await?;
+    let outcome = session.send("写一篇关于茶的文章")?.finish().await?;
+    println!("{}", outcome.reply.unwrap_or_default());
+    orchestrator.shutdown().await;
+    Ok(())
+}
+```
+
+模型的创建方式见 [ddk-model](../ddk-model)。`Turn` 是事件流，逐条读取可以边生成边显示，`finish()` 只等结果。
+
+## 工具、MCP、技能和沙箱
+
+这些属于某一个 agent，在构建它时加入。orchestrator 和图内的 agent 用法相同。
+
+```rust,no_run
+use lingxi_graph::agent::LlmAgentBuilder;
+use lingxi_graph::sandbox::{Sandbox, ShellTool};
+use lingxi_graph::tool::{FunctionTool, McpServerManager};
+use serde_json::json;
+use std::sync::Arc;
+
+async fn equip(agent: LlmAgentBuilder) -> Result<LlmAgentBuilder, Box<dyn std::error::Error>> {
+    let clock = FunctionTool::new("clock", "Tells the time.", |_ctx, _args| async {
+        Ok(json!("noon"))
+    });
+
+    // `mcpServers` 格式的配置：本地命令或 HTTP 地址，可以写 ${环境变量}
+    let servers = Arc::new(McpServerManager::from_json_file(".mcp.json")?);
+    for (name, started) in servers.start_all().await {
+        if let Err(error) = started {
+            eprintln!("{name}: {error}");
+        }
+    }
+
+    // 只能写这个目录，读不到常见的凭据文件，也不能联网
+    let sandbox = Sandbox::start(Sandbox::workspace_policy("/work/project")).await?;
+    let shell = ShellTool::new(Arc::new(sandbox), "/work/project");
+
+    Ok(agent
+        .tool(Arc::new(clock))
+        .toolset(servers)
+        .tool(Arc::new(shell))
+        // `.skills` 和 `.claude/skills` 里的 SKILL.md，由 agent 按需加载
+        .toolset(lingxi_graph::skills("/work/project")?))
+}
+```
+
+MCP 服务器由宿主启动，也由宿主用 `McpServerManager::shutdown()` 关闭。技能里的 `allowed-tools` 不会给 agent 增加工具。沙箱支持 macOS 和 Linux，无法执行策略时拒绝启动，细节见 [ddk-sandbox](../ddk-sandbox)。
+
+## 钩子和审批
+
+规则写在 `RunConfig` 里，对 orchestrator 和图内所有 agent 都生效。钩子是实现 `InvocationHooks` 的 Rust 代码，可以在 agent、模型和工具调用的前后运行，也可以改写或跳过一次调用。LingXi 的 `settings.json` 命令钩子不会被读取。
+
+```rust,no_run
+use lingxi_graph::core::{
+    CallbackContext, Content, DeclarativePolicy, InvocationHooks, Result, RunConfig, async_trait,
+};
+use std::sync::Arc;
+
+#[derive(Debug)]
+struct Log;
+
+#[async_trait]
+impl InvocationHooks for Log {
+    async fn after_tool(&self, ctx: Arc<dyn CallbackContext>) -> Result<Option<Content>> {
+        println!("{} 调用了 {}", ctx.agent_name(), ctx.tool_name().unwrap_or_default());
+        Ok(None)
+    }
+}
+
+fn rules() -> RunConfig {
+    // 按顺序匹配，没有匹配到的工具一律拒绝
+    let policy = DeclarativePolicy::builder()
+        .require_approval("shell", "runs a command")
+        .allow("*")
+        .build();
+    RunConfig::builder().invocation_hook(Arc::new(Log)).tool_policy(Arc::new(policy)).build()
+}
+```
+
+## 等待人处理
+
+需要确认的工具调用，以及图用 `NodeOutput::interrupt` 提出的问题，都会列在 `Outcome::waiting` 里。这一轮随即结束，会话可以继续聊，等待的事项一直保留。
+
+```rust,no_run
+use lingxi_graph::core::ToolApproval;
+use lingxi_graph::{Session, answer};
+
+async fn decide(session: &Session) -> lingxi_graph::core::Result<()> {
+    let mut decisions = Vec::new();
+    for call in session.waiting().await? {
+        let decision = match call.request.args.get("question") {
+            Some(question) => {
+                println!("{question}");
+                answer("yes")
+            }
+            // 也可以 `deny()`，或用 `with_edited_args(..)` 改掉参数再执行
+            None => ToolApproval::approve(),
+        };
+        decisions.push((call.fingerprint, decision));
+    }
+    session.decide(decisions).await?.finish().await?;
+    Ok(())
+}
+```
+
+图必须用 `store.checkpointer()` 构建才能等待。继续执行时，图从停下的那一步接着走，已经执行过的工具调用不会重做。
+
+## 行为约定
+
+- 同一会话的轮次依次执行。除正在执行的一轮外，最多再排 8 轮，超出时返回 `session.busy`。不同会话并行执行。
+- `Session::stop()` 或丢弃 `Turn` 会停止这一轮。读取事件的快慢不影响执行。
+- 进程中途退出后重新打开会话，没有结果的工具调用不会自动重做，agent 会得知结果未知。已经批准但被打断的调用重新等待确认。
+- 改动 agent 的指令或工具后，原有会话可以继续，但较新的 Claude 模型会失去此前的思考。细节见 [ddk-model](../ddk-model#思考)。
+- 一个数据库文件同一时间只能由一个进程使用。
+- 每次调用图都使用新的检查点线程。旧线程不会自动清理，需要时由宿主删除。
+
+## 功能开关
+
+默认全部启用：`sqlite`（`Store::open`）、`mcp`、`skills`、`sandbox`。
+
+## 测试
+
+```sh
+cargo test
+```
+
+[tests/live.rs](tests/live.rs) 用真实模型走完整的对话：重启后续聊、停止后继续、图内 agent 并行、图向人提问，以及 orchestrator 和图内 agent 各自用技能、MCP、函数和沙箱 shell 办完一件事。默认跳过，需要一个 OpenAI 兼容的模型服务：
+
+```sh
+LIVE_MODEL_URL=http://127.0.0.1:8000 LIVE_MODEL=unsloth/Qwen4-35B-A3B-MLX-4bit \
+  cargo test --test live -- --ignored --test-threads=1
+```
+
+[tests/capabilities.rs](tests/capabilities.rs) 让 orchestrator 和图内 agent 各自使用 MCP、技能、普通工具和沙箱 shell，并检查钩子与审批对两者一致。[tests/conversation.rs](tests/conversation.rs) 覆盖排队、停止、重启恢复和等待人处理。[tests/thinking.rs](tests/thinking.rs) 用一个会校验思考签名的模拟模型，检查改动指令、压缩历史和循环执行之后对话仍能继续。

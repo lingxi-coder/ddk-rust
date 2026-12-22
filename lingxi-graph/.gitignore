@@ -1,0 +1,3 @@
+/target/
+# The chat example keeps its conversation here.
+/chat.db*

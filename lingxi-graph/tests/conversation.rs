@@ -1,0 +1,666 @@
+//! Conversations, turn by turn: whose history they see, how they stop, queue and wait.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use lingxi_graph::agent::{AgentNode, GraphTool, LlmAgentBuilder};
+use lingxi_graph::core::{
+    AdkError, Agent, Content, Event, Llm, LlmRequest, LlmResponse, LlmResponseStream, Part, Result,
+    RunConfig, Tool, ToolApproval, ToolContext,
+};
+use lingxi_graph::data_graph::{DataGraph, END, NodeOutput, START};
+use lingxi_graph::model::{ScriptedLlm, ScriptedResponse};
+use lingxi_graph::{Orchestrator, SESSION_BUSY_CODE, SESSION_CLOSED_CODE, Session, Store, answer};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, Semaphore};
+
+const DEADLINE: Duration = Duration::from_secs(5);
+
+async fn soon<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(DEADLINE, future).await.expect("this takes no time")
+}
+
+fn says(text: &str) -> ScriptedResponse {
+    ScriptedResponse::text(text)
+}
+
+fn calls(tool: &str, args: Value) -> ScriptedResponse {
+    ScriptedResponse::function_call(tool, args)
+}
+
+fn model(script: impl IntoIterator<Item = ScriptedResponse>) -> Arc<ScriptedLlm> {
+    Arc::new(ScriptedLlm::new("scripted", script))
+}
+
+fn agent(name: &str, model: Arc<dyn Llm>) -> LlmAgentBuilder {
+    LlmAgentBuilder::new(name).model(model)
+}
+
+fn orchestrator(agent: LlmAgentBuilder, store: &Store) -> Orchestrator {
+    let agent = Arc::new(agent.build().unwrap());
+    Orchestrator::new("app", agent, store.clone(), RunConfig::default()).unwrap()
+}
+
+/// The texts of the messages a model was sent with its `request`th call.
+fn sent(model: &ScriptedLlm, request: usize) -> Vec<String> {
+    let parts = model.requests()[request].contents.clone().into_iter().flat_map(|c| c.parts);
+    parts.filter_map(|part| part.text().map(str::to_string)).collect()
+}
+
+fn results(events: &[Event]) -> Vec<Value> {
+    let parts = events.iter().filter_map(Event::content).flat_map(|content| &content.parts);
+    parts
+        .filter_map(|part| match part {
+            Part::FunctionResponse { function_response, .. } => {
+                Some(function_response.response.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+// --- Turns ---
+
+#[tokio::test]
+async fn each_conversation_has_its_own_history_and_each_turn_its_own_reply() {
+    let assistant = model([says("hello Ana"), says("hello Bo"), says("your name is Ana")]);
+    let orchestrator = orchestrator(agent("assistant", assistant.clone()), &Store::in_memory());
+    let ana = orchestrator.session("ana", "1").await.unwrap();
+    let bo = orchestrator.session("bo", "1").await.unwrap();
+
+    let outcome = ana.send("I am Ana").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("hello Ana"));
+    assert_eq!((outcome.waiting.len(), outcome.stopped), (0, false));
+    let outcome = bo.send("I am Bo").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("hello Bo"));
+    assert_eq!(sent(&assistant, 1), ["I am Bo"]);
+
+    // Another handle of the conversation continues it.
+    let again = orchestrator.session("ana", "1").await.unwrap();
+    assert_eq!((again.user(), again.id()), ("ana", "1"));
+    let outcome = again.send("Who am I?").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("your name is Ana"));
+    assert_eq!(sent(&assistant, 2), ["I am Ana", "hello Ana", "Who am I?"]);
+    assert_eq!(ana.events().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_turn_streams_its_own_events_in_order() {
+    let assistant = model([calls("lookup", json!({ "id": 7 })), says("found it")]);
+    let assistant = agent("assistant", assistant).tool(Arc::new(Lookup::default()));
+    let session = orchestrator(assistant, &Store::in_memory()).session("ana", "1").await.unwrap();
+    let mut turn = session.send("find 7").unwrap();
+    let mut seen = Vec::new();
+    while let Some(event) = turn.next().await {
+        let event = event.unwrap();
+        for part in event.content().iter().flat_map(|content| &content.parts) {
+            seen.push(match part {
+                Part::FunctionCall { name, .. } => format!("call {name}"),
+                Part::FunctionResponse { function_response, .. } => {
+                    format!("result {}", function_response.response)
+                }
+                Part::Text { text } => text.clone(),
+                other => format!("{other:?}"),
+            });
+        }
+    }
+    assert_eq!(seen, ["call lookup", r#"result {"found":7}"#, "found it"]);
+    assert_eq!(turn.finish().await.unwrap().reply.as_deref(), Some("found it"));
+}
+
+#[tokio::test]
+async fn an_empty_message_is_refused() {
+    let assistant = model([]);
+    let orchestrator = orchestrator(agent("assistant", assistant), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    assert_eq!(session.send("  ").err().unwrap().code, "session.empty_message");
+}
+
+#[tokio::test]
+async fn a_failed_turn_ends_with_its_error_and_the_conversation_goes_on() {
+    let assistant = model([
+        ScriptedResponse::error(AdkError::model("overloaded")),
+        ScriptedResponse::error(AdkError::model("overloaded")),
+        says("back again"),
+    ]);
+    let orchestrator = orchestrator(agent("assistant", assistant.clone()), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    let error = session.send("hi").unwrap().finish().await.unwrap_err();
+    assert!(error.to_string().contains("overloaded"), "{error}");
+    // Its stream ends after the error.
+    let events: Vec<_> = session.send("hi").unwrap().collect().await;
+    assert!(events.last().unwrap().is_err());
+    let outcome = session.send("still there?").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("back again"));
+}
+
+/// A model that panics once.
+struct Faulty(AtomicUsize, Arc<ScriptedLlm>);
+
+#[async_trait]
+impl Llm for Faulty {
+    fn name(&self) -> &str {
+        "faulty"
+    }
+    async fn generate_content(&self, req: LlmRequest, stream: bool) -> Result<LlmResponseStream> {
+        assert!(self.0.fetch_add(1, Ordering::SeqCst) > 0, "a bug in the model");
+        self.1.generate_content(req, stream).await
+    }
+}
+
+#[tokio::test]
+async fn a_panic_ends_its_turn_and_the_conversation_goes_on() {
+    let assistant = Arc::new(Faulty(AtomicUsize::new(0), model([says("better")])));
+    let orchestrator = orchestrator(agent("assistant", assistant), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    let broken = session.send("hi").unwrap();
+    let next = session.send("again").unwrap();
+    assert_eq!(broken.finish().await.err().unwrap().code, "session.turn_lost");
+    assert_eq!(next.finish().await.unwrap().reply.as_deref(), Some("better"));
+    assert!(!session.stop(), "nothing runs");
+}
+
+#[derive(Default)]
+struct Lookup(AtomicUsize);
+
+#[async_trait]
+impl Tool for Lookup {
+    fn name(&self) -> &str {
+        "lookup"
+    }
+    fn description(&self) -> &str {
+        "finds things"
+    }
+    async fn execute(&self, _ctx: Arc<dyn ToolContext>, args: Value) -> Result<Value> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({ "found": args["id"] }))
+    }
+}
+
+// --- Stopping, queueing, closing ---
+
+/// Answers each request once it is let to, and counts the answers that were given up.
+struct Gated {
+    asked: Semaphore,
+    go: Semaphore,
+    dropped: Arc<AtomicUsize>,
+    seen: Mutex<Vec<String>>,
+}
+
+impl Gated {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            asked: Semaphore::new(0),
+            go: Semaphore::new(0),
+            dropped: Arc::default(),
+            seen: Mutex::default(),
+        })
+    }
+
+    async fn asked(&self) {
+        soon(self.asked.acquire()).await.unwrap().forget();
+    }
+}
+
+/// Counts itself, unless it is forgotten.
+struct CountDrop(Arc<AtomicUsize>);
+
+impl Drop for CountDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// `Gated`, shared with the test.
+struct Shared(Arc<Gated>);
+
+#[async_trait]
+impl Llm for Shared {
+    fn name(&self) -> &str {
+        "gated"
+    }
+    async fn generate_content(&self, req: LlmRequest, _stream: bool) -> Result<LlmResponseStream> {
+        let last = req.contents.last().unwrap().parts[0].text().unwrap_or_default().to_string();
+        let gated = Arc::clone(&self.0);
+        gated.seen.lock().unwrap().push(last.clone());
+        let unanswered = CountDrop(Arc::clone(&gated.dropped));
+        Ok(Box::pin(futures::stream::once(async move {
+            gated.asked.add_permits(1);
+            gated.go.acquire().await.unwrap().forget();
+            std::mem::forget(unanswered);
+            Ok(LlmResponse {
+                content: Some(Content::new("model").with_text(format!("re: {last}"))),
+                turn_complete: true,
+                ..Default::default()
+            })
+        })))
+    }
+}
+
+async fn gated() -> (Arc<Gated>, Orchestrator, Session) {
+    let gated = Gated::new();
+    let assistant = agent("assistant", Arc::new(Shared(Arc::clone(&gated))));
+    let orchestrator = orchestrator(assistant, &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    (gated, orchestrator, session)
+}
+
+#[tokio::test]
+async fn dropping_a_turn_stops_it_and_the_next_one_runs() {
+    let (model, _orchestrator, session) = gated().await;
+    let turn = session.send("one").unwrap();
+    model.asked().await;
+    let dropped_waiting = session.send("never").unwrap();
+    let next = session.send("two").unwrap();
+    drop(turn);
+    drop(dropped_waiting);
+    model.asked().await;
+    assert_eq!(model.dropped.load(Ordering::SeqCst), 1, "the model call was given up");
+    model.go.add_permits(1);
+    let outcome = soon(next.finish()).await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("re: two"));
+    assert_eq!(*model.seen.lock().unwrap(), ["one", "two"]);
+}
+
+#[tokio::test]
+async fn stopping_ends_the_running_turn_only() {
+    let (model, _orchestrator, session) = gated().await;
+    assert!(!session.stop(), "nothing runs");
+    let first = session.send("one").unwrap();
+    let second = session.send("two").unwrap();
+    model.asked().await;
+    assert!(session.stop());
+    let outcome = soon(first.finish()).await.unwrap();
+    assert!(outcome.stopped);
+    assert_eq!(outcome.reply, None);
+    model.asked().await;
+    model.go.add_permits(1);
+    let outcome = soon(second.finish()).await.unwrap();
+    assert_eq!((outcome.reply.as_deref(), outcome.stopped), (Some("re: two"), false));
+}
+
+#[tokio::test]
+async fn turns_run_in_order_and_only_eight_wait() {
+    let (model, orchestrator, session) = gated().await;
+    let running = session.send("0").unwrap();
+    model.asked().await;
+    let waiting: Vec<_> = (1..=8).map(|n| session.send(n.to_string()).unwrap()).collect();
+    assert_eq!(session.send("9").err().unwrap().code, SESSION_BUSY_CODE);
+
+    // Another conversation is not held up.
+    let other = orchestrator.session("ana", "2").await.unwrap().send("other").unwrap();
+    model.asked().await;
+    model.go.add_permits(10);
+    soon(other.finish()).await.unwrap();
+    for (n, turn) in std::iter::once(running).chain(waiting).enumerate() {
+        let outcome = soon(turn.finish()).await.unwrap();
+        assert_eq!(outcome.reply, Some(format!("re: {n}")));
+    }
+    session.send("9").unwrap();
+}
+
+#[tokio::test]
+async fn a_shutdown_finishes_the_running_turn_and_refuses_the_others() {
+    let (model, orchestrator, session) = gated().await;
+    let running = session.send("one").unwrap();
+    model.asked().await;
+    let waiting = session.send("two").unwrap();
+    let shutdown = orchestrator.shutdown();
+    let finish = async {
+        tokio::task::yield_now().await;
+        assert_eq!(session.send("three").err().unwrap().code, SESSION_CLOSED_CODE);
+        model.go.add_permits(1);
+        running.finish().await.unwrap()
+    };
+    let ((), outcome) = soon(async { tokio::join!(shutdown, finish) }).await;
+    assert_eq!(outcome.reply.as_deref(), Some("re: one"));
+    assert_eq!(soon(waiting.finish()).await.unwrap_err().code, SESSION_CLOSED_CODE);
+    let error = orchestrator.session("ana", "2").await.err().unwrap();
+    assert_eq!(error.code, SESSION_CLOSED_CODE);
+}
+
+/// Says when it was called.
+struct Bell(Arc<Notify>);
+
+#[async_trait]
+impl Tool for Bell {
+    fn name(&self) -> &str {
+        "bell"
+    }
+    fn description(&self) -> &str {
+        "rings"
+    }
+    async fn execute(&self, _ctx: Arc<dyn ToolContext>, _args: Value) -> Result<Value> {
+        self.0.notify_one();
+        Ok(json!("rang"))
+    }
+}
+
+#[tokio::test]
+async fn a_turn_does_not_wait_for_its_reader() {
+    let chunk = |text: &str| LlmResponse {
+        content: Some(Content::new("model").with_text(text)),
+        partial: true,
+        ..Default::default()
+    };
+    let mut call = lingxi_graph::core::LlmResponse::new(Content {
+        role: "model".to_string(),
+        parts: vec![Part::FunctionCall {
+            name: "bell".to_string(),
+            args: json!({}),
+            id: Some("c1".to_string()),
+            thought_signature: None,
+        }],
+    });
+    call.turn_complete = true;
+    let chatty = ScriptedResponse::stream((0..500).map(|_| chunk("文")).chain([call]));
+    let rang = Arc::new(Notify::new());
+    let assistant = agent("assistant", model([chatty, says("done")]));
+    let assistant = assistant.tool(Arc::new(Bell(Arc::clone(&rang))));
+    let session = orchestrator(assistant, &Store::in_memory()).session("ana", "1").await.unwrap();
+
+    let turn = session.send("ring").unwrap();
+    soon(rang.notified()).await;
+    let events: Vec<_> = soon(turn.map(Result::unwrap).collect()).await;
+    let first_call = events.iter().position(|event| !event.function_call_ids().is_empty()).unwrap();
+    let text: String = events[..first_call]
+        .iter()
+        .filter(|event| event.llm_response.partial)
+        .filter_map(|event| event.content()?.parts[0].text())
+        .collect();
+    assert_eq!(text, "文".repeat(500));
+}
+
+// --- Waiting for a person ---
+
+/// Moves money, and counts how often.
+#[derive(Default)]
+struct Transfer(AtomicUsize);
+
+#[async_trait]
+impl Tool for Transfer {
+    fn name(&self) -> &str {
+        "transfer"
+    }
+    fn description(&self) -> &str {
+        "moves money"
+    }
+    async fn execute(&self, _ctx: Arc<dyn ToolContext>, args: Value) -> Result<Value> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({ "moved": args["amount"] }))
+    }
+}
+
+/// A graph whose `teller` moves money with approval, and whose last step asks who signs.
+fn payout(store: &Store, teller: Arc<ScriptedLlm>, transfer: Arc<Transfer>) -> GraphTool {
+    let teller: Arc<dyn Agent> = Arc::new(
+        agent("teller", teller)
+            .tool(transfer)
+            .require_tool_confirmation("transfer")
+            .build()
+            .unwrap(),
+    );
+    let graph = DataGraph::builder("payout")
+        .description("Pays someone.")
+        .channels(&["order", "paid", "signed"])
+        .node(AgentNode::new("pay", teller, "order", "paid"))
+        .node_fn("sign", |ctx| async move {
+            Ok(match ctx.resume_value() {
+                Some(name) => NodeOutput::new().with_update("signed", name.clone()),
+                None => NodeOutput::interrupt("Who signs?"),
+            })
+        })
+        .edge(START, "pay")
+        .edge("pay", "sign")
+        .edge("sign", END)
+        .checkpointer_arc(store.checkpointer())
+        .build()
+        .unwrap();
+    let order = json!({ "type": "object", "properties": { "order": { "type": "string" } } });
+    GraphTool::new(graph, order).unwrap().with_output(["paid", "signed"]).unwrap()
+}
+
+#[tokio::test]
+async fn a_graph_waits_for_a_person_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("conversations.db");
+    let transfer = Arc::new(Transfer::default());
+    let assistant = model([calls("payout", json!({ "order": "pay Bo 40" })), says("Bo is paid.")]);
+    let teller = model([calls("transfer", json!({ "amount": 40 })), says("paid 40")]);
+    // Each step runs in a process of its own: only the file is shared.
+    let start = async || {
+        let store = Store::open(&file).await.unwrap();
+        let payout = payout(&store, teller.clone(), transfer.clone());
+        orchestrator(agent("assistant", assistant.clone()).tool(Arc::new(payout)), &store)
+    };
+
+    let session = start().await.session("ana", "1").await.unwrap();
+    let outcome = session.send("pay Bo").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply, None);
+    assert_eq!(outcome.waiting.len(), 1);
+    let call = &outcome.waiting[0].request;
+    assert_eq!((call.tool_name.as_str(), &call.args), ("transfer", &json!({ "amount": 40 })));
+
+    let session = start().await.session("ana", "1").await.unwrap();
+    let waiting = session.waiting().await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    let approve = [(waiting[0].fingerprint.clone(), ToolApproval::approve())];
+    let outcome = session.decide(approve.clone()).await.unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply, None);
+    assert_eq!(transfer.0.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.waiting.len(), 1);
+    let question = &outcome.waiting[0].request;
+    assert_eq!(question.tool_name, "payout.question");
+    assert_eq!(question.args["question"], json!("Who signs?"));
+    let error = session.decide(approve).await.err().unwrap();
+    assert_eq!(error.code, "session.not_waiting", "a decision counts once");
+
+    let session = start().await.session("ana", "1").await.unwrap();
+    let waiting = session.waiting().await.unwrap();
+    let signs = [(waiting[0].fingerprint.clone(), answer("Ana"))];
+    let outcome = session.decide(signs).await.unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Bo is paid."));
+    assert!(outcome.waiting.is_empty());
+    assert_eq!(transfer.0.load(Ordering::SeqCst), 1);
+    assert_eq!((teller.requests().len(), assistant.requests().len()), (2, 2));
+    let last = results(&session.events().await.unwrap()).pop().unwrap();
+    assert_eq!(last, json!({ "paid": "paid 40", "signed": "Ana" }));
+}
+
+#[tokio::test]
+async fn the_conversation_goes_on_while_a_call_waits() {
+    let transfer = Arc::new(Transfer::default());
+    let assistant =
+        model([calls("transfer", json!({ "amount": 40 })), says("It is sunny."), says("Moved.")]);
+    let assistant =
+        agent("assistant", assistant).tool(transfer.clone()).require_tool_confirmation("transfer");
+    let session = orchestrator(assistant, &Store::in_memory()).session("ana", "1").await.unwrap();
+    let outcome = session.send("move 40").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.waiting.len(), 1);
+
+    let outcome = session.send("how is the weather?").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("It is sunny."));
+    assert_eq!(outcome.waiting.len(), 1, "it still waits");
+    assert_eq!(transfer.0.load(Ordering::SeqCst), 0);
+
+    let edited = ToolApproval::approve().with_edited_args(json!({ "amount": 20 }));
+    let decision = [(outcome.waiting[0].fingerprint.clone(), edited)];
+    let outcome = session.decide(decision).await.unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Moved."));
+    assert!(outcome.waiting.is_empty());
+    let last = results(&session.events().await.unwrap()).pop().unwrap();
+    assert_eq!(last["moved"], json!(20));
+}
+
+#[tokio::test]
+async fn what_a_failed_graph_asked_for_does_not_wait() {
+    let store = Store::in_memory();
+    let transfer = Arc::new(Transfer::default());
+    let teller = agent("teller", model([calls("transfer", json!({ "amount": 40 }))]));
+    let teller: Arc<dyn Agent> =
+        Arc::new(teller.tool(transfer).require_tool_confirmation("transfer").build().unwrap());
+    let graph = DataGraph::builder("payout")
+        .channels(&["order", "paid"])
+        .node(AgentNode::new("pay", teller, "order", "paid"))
+        .node_fn("check", |_ctx| async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err(lingxi_graph::data_graph::GraphError::Other("the bank is closed".to_string()))
+        })
+        .edge(START, "pay")
+        .edge(START, "check")
+        .edge("pay", END)
+        .edge("check", END)
+        .checkpointer_arc(store.checkpointer())
+        .build()
+        .unwrap();
+    let order = json!({ "type": "object", "properties": { "order": { "type": "string" } } });
+    let assistant =
+        model([calls("payout", json!({ "order": "pay" })), says("The bank is closed.")]);
+    let assistant =
+        agent("assistant", assistant).tool(Arc::new(GraphTool::new(graph, order).unwrap()));
+    let session = orchestrator(assistant, &store).session("ana", "1").await.unwrap();
+    let outcome = session.send("pay").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("The bank is closed."));
+    assert!(outcome.waiting.is_empty(), "{:?}", outcome.waiting);
+}
+
+/// Tells that it started, and never returns.
+#[derive(Default)]
+struct Hang {
+    started: Notify,
+    runs: AtomicUsize,
+}
+
+#[async_trait]
+impl Tool for Hang {
+    fn name(&self) -> &str {
+        "transfer"
+    }
+    fn description(&self) -> &str {
+        "moves money"
+    }
+    async fn execute(&self, _ctx: Arc<dyn ToolContext>, _args: Value) -> Result<Value> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        self.started.notify_one();
+        std::future::pending().await
+    }
+}
+
+/// Runs `turns` in a process that is killed at their end, as far as the store can tell.
+fn killed<F: Future<Output = ()>>(turns: impl FnOnce() -> F + Send + 'static) {
+    let process = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(turns());
+        runtime.shutdown_background();
+    });
+    process.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_call_a_killed_process_left_open_is_not_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("conversations.db");
+    let transfer = Arc::new(Hang::default());
+    let (path, tool) = (file.clone(), Arc::clone(&transfer));
+    killed(async move || {
+        let store = Store::open(&path).await.unwrap();
+        let assistant = model([calls("transfer", json!({ "amount": 40 }))]);
+        let assistant = agent("assistant", assistant).tool(tool.clone());
+        let session = orchestrator(assistant, &store).session("ana", "1").await.unwrap();
+        std::mem::forget(session.send("move 40").unwrap());
+        soon(tool.started.notified()).await;
+    });
+
+    let store = Store::open(&file).await.unwrap();
+    let assistant = model([says("I do not know whether it was moved.")]);
+    let assistant = agent("assistant", assistant).tool(transfer.clone());
+    let session = orchestrator(assistant, &store).session("ana", "1").await.unwrap();
+    let recovered = results(&session.events().await.unwrap());
+    assert_eq!(recovered.len(), 1);
+    assert!(recovered[0].to_string().contains("outcome_unknown"), "{recovered:?}");
+    let outcome = session.send("did it work?").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("I do not know whether it was moved."));
+    assert_eq!(transfer.runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_approved_call_that_was_broken_off_waits_again_and_is_not_repeated() {
+    // Broken off by a stop, or with the process; called by the orchestrator, or in a graph.
+    for (by_stop, in_graph) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("by stop: {by_stop}, in a graph: {in_graph}");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conversations.db");
+        let transfer = Arc::new(Hang::default());
+        let paid = model([calls("transfer", json!({ "amount": 40 })), says("no idea")]);
+        let assistant = if in_graph {
+            model([calls("payout", json!({ "order": "pay" })), says("Please check the account.")])
+        } else {
+            Arc::clone(&paid)
+        };
+        let start = {
+            let (file, transfer) = (file.clone(), Arc::clone(&transfer));
+            async move || {
+                let store = Store::open(&file).await.unwrap();
+                let guarded = |name: &str, model: Arc<ScriptedLlm>| {
+                    agent(name, model).tool(transfer.clone()).require_tool_confirmation("transfer")
+                };
+                let assistant = if in_graph {
+                    let teller = Arc::new(guarded("teller", paid.clone()).build().unwrap());
+                    let graph = DataGraph::builder("payout")
+                        .channels(&["order", "paid"])
+                        .node(AgentNode::new("pay", teller, "order", "paid"))
+                        .edge(START, "pay")
+                        .edge("pay", END)
+                        .checkpointer_arc(store.checkpointer())
+                        .build()
+                        .unwrap();
+                    let order = json!({ "type": "object", "properties": { "order": { "type": "string" } } });
+                    let payout = Arc::new(GraphTool::new(graph, order).unwrap());
+                    agent("assistant", assistant.clone()).tool(payout)
+                } else {
+                    guarded("assistant", assistant.clone())
+                };
+                orchestrator(assistant, &store).session("ana", "1").await.unwrap()
+            }
+        };
+        let approve = |waiting: &[lingxi_graph::core::PendingApproval]| {
+            assert_eq!(waiting.len(), 1, "{case}");
+            assert_eq!(waiting[0].request.tool_name, "transfer");
+            [(waiting[0].fingerprint.clone(), ToolApproval::approve())]
+        };
+
+        let session = start().await;
+        let asked = session.send("pay").unwrap().finish().await.unwrap().waiting;
+        let approved = approve(&asked);
+        let waiting = if by_stop {
+            let turn = session.decide(approved).await.unwrap();
+            soon(transfer.started.notified()).await;
+            assert!(session.waiting().await.unwrap().is_empty(), "{case}: it runs");
+            assert!(session.stop());
+            let outcome = soon(turn.finish()).await.unwrap();
+            assert!(outcome.stopped, "{case}");
+            outcome.waiting
+        } else {
+            drop(session);
+            let (first, tool) = (start.clone(), Arc::clone(&transfer));
+            killed(async move || {
+                let turn = first().await.decide(approved).await.unwrap();
+                std::mem::forget(turn);
+                soon(tool.started.notified()).await;
+            });
+            start().await.waiting().await.unwrap()
+        };
+
+        let session = start().await;
+        let outcome = session.decide(approve(&waiting)).await.unwrap().finish().await.unwrap();
+        assert!(outcome.reply.is_some(), "{case}: {outcome:?}");
+        assert!(outcome.waiting.is_empty(), "{case}");
+        assert_eq!(transfer.runs.load(Ordering::SeqCst), 1, "{case}");
+        // The agent that made the call is told that nobody knows what came of it.
+        let told = json!(results(&session.events().await.unwrap())).to_string();
+        assert!(told.contains("outcome_unknown"), "{case}: {told}");
+    }
+}
