@@ -1,0 +1,30 @@
+# Reduced from LingXi `harness-runtime/crates/platforms/common/Cargo.toml`: without the dependencies nothing here uses.
+[package]
+name = "platform-common"
+version = "0.12.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Native desktop watcher and child-process LSP transport. POSIX and Windows
+# opt in directly; other dependency paths may also enable this feature.
+desktop = ["dep:notify", "dep:notify-debouncer-mini", "dep:tokio-stream"]
+
+[dependencies]
+core = { path = "../../core" }
+async-trait = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+futures = "0.3"
+tracing = { workspace = true }
+notify = { version = "8", optional = true }
+notify-debouncer-mini = { version = "0.6", optional = true }
+tokio-stream = { version = "0.1", optional = true }
+
+[dev-dependencies]
+tempfile = "3.13"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+async-trait = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+# Reduced from LingXi `harness-runtime/crates/session/Cargo.toml`: without the dependencies nothing here uses.
+[package]
+name = "session"
+version = "0.12.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+core = { path = "../core" }
+
+[lints]
+workspace = true

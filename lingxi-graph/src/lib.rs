@@ -18,6 +18,7 @@
 //! | the tools of MCP servers | [`tool::McpServerManager`] with `toolset` |
 //! | skills | [`skills()`] with `toolset` |
 //! | a sandboxed shell | [`sandbox::ShellTool`] with `tool` |
+//! | the file, shell, web and task tools of LingXi | `builtin_tools::BuiltinTools` with `toolset` (feature `builtin-tools`) |
 //!
 //! See [`Orchestrator`] for an example.
 
@@ -33,6 +34,8 @@ pub use store::{STORE_IN_USE_CODE, Store};
 pub use data_graph;
 pub use ddk_agent as agent;
 pub use ddk_agent::graph;
+#[cfg(feature = "builtin-tools")]
+pub use ddk_builtin_tools as builtin_tools;
 pub use ddk_core as core;
 pub use ddk_core::MessagePriority;
 pub use ddk_model as model;

@@ -1,0 +1,26 @@
+# Reduced from LingXi `harness-runtime/crates/telemetry/Cargo.toml`: without the dependencies nothing here uses.
+[package]
+name = "telemetry"
+version = "0.12.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true }
+tracing.workspace = true
+
+# Keep desktop/CLI exports available to all existing hosts. Mobile embedders
+# can opt in explicitly without enabling exporters across the runtime graph.
+[features]
+mobile-exporters = []
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "net", "io-util", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,51 @@
+# Reduced from LingXi `harness-runtime/crates/http-client/Cargo.toml`: without the dependencies nothing here uses.
+[package]
+name = "http-client"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+core = { path = "../core" }
+lingxi-llm-client = { workspace = true, features = ["responses-websocket"] }
+async-trait = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+# mTLS client-identity + custom CA-trust (CLAUDE_CODE_CLIENT_CERT/_KEY/_KEY_PASSPHRASE/CERT_STORE):
+# rustls-native-certs = OS trust store, pkcs8+pem = decrypt an encrypted PKCS#8 client key.
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+pkcs8 = { version = "0.10", features = ["encryption"] }
+pem = "3"
+bytes = { workspace = true }
+futures-core = { workspace = true }
+futures-util.workspace = true
+tracing = { workspace = true }
+url = "2"
+http = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(windows)'.dependencies]
+schannel = "0.1"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+openssl-probe = "0.2"
+
+[dev-dependencies]
+lingxi-llm-client = { workspace = true, features = ["realtime-websocket"] }
+axum = "0.7"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+async-trait = { workspace = true }
+# mTLS integration test: rcgen mints a CA + server + client cert, tokio-rustls
+# stands up a client-auth-required HTTPS server on loopback, tempfile holds the
+# PEM material the transport reads.
+rcgen = { version = "=0.13.2", default-features = false, features = ["ring", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tempfile = "3"
+
+[lints]
+workspace = true

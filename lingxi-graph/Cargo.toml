@@ -18,10 +18,13 @@ mcp = ["ddk-tool/http-transport"]
 skills = ["dep:ddk-skill"]
 # Shell commands inside an operating-system sandbox.
 sandbox = ["dep:ddk-sandbox"]
+# LingXi's file, shell, web and task tools. Not among the defaults, because their engine is large.
+builtin-tools = ["dep:ddk-builtin-tools"]
 
 [dependencies]
 data-graph = { path = "../data-graph", default-features = false, features = ["cancellation"] }
 ddk-agent = { path = "../ddk-agent", features = ["graph"] }
+ddk-builtin-tools = { path = "../ddk-builtin-tools", optional = true }
 ddk-core = { path = "../ddk-core" }
 ddk-model = { path = "../ddk-model" }
 ddk-runner = { path = "../ddk-runner" }
@@ -44,6 +47,10 @@ tokio = { version = "1.53.3", default-features = false, features = ["io-std", "i
 [[example]]
 name = "chat"
 required-features = ["sandbox", "skills", "sqlite"]
+
+[[test]]
+name = "builtin_tools"
+required-features = ["builtin-tools"]
 
 [[test]]
 name = "capabilities"

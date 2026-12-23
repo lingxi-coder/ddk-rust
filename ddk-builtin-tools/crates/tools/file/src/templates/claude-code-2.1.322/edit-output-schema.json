@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "filePath": {
+      "type": "string",
+      "description": "The file path that was edited"
+    },
+    "oldString": {
+      "type": "string",
+      "description": "The original string that was replaced"
+    },
+    "newString": {
+      "type": "string",
+      "description": "The new string that replaced it"
+    },
+    "originalFile": {
+      "description": "The original file contents before editing",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "structuredPatch": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "oldStart": {
+            "type": "number"
+          },
+          "oldLines": {
+            "type": "number"
+          },
+          "newStart": {
+            "type": "number"
+          },
+          "newLines": {
+            "type": "number"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "oldStart",
+          "oldLines",
+          "newStart",
+          "newLines",
+          "lines"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Diff patch showing the changes"
+    },
+    "userModified": {
+      "type": "boolean",
+      "description": "Whether the user modified the proposed changes"
+    },
+    "replaceAll": {
+      "type": "boolean",
+      "description": "Whether all occurrences were replaced"
+    },
+    "gitDiff": {
+      "type": "object",
+      "properties": {
+        "filename": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "modified",
+            "added"
+          ]
+        },
+        "additions": {
+          "type": "number"
+        },
+        "deletions": {
+          "type": "number"
+        },
+        "changes": {
+          "type": "number"
+        },
+        "patch": {
+          "type": "string"
+        },
+        "repository": {
+          "description": "GitHub owner/repo when available",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "filename",
+        "status",
+        "additions",
+        "deletions",
+        "changes",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "staged": {
+      "description": "True when the edit was held for the machine owner to review instead of written; the file is unchanged",
+      "type": "boolean"
+    },
+    "stagedWording": {
+      "description": "@internal Which message a staged result gave (see stagedResultWording); absent unless staged",
+      "type": "string",
+      "enum": [
+        "review",
+        "card",
+        "cloud",
+        "linked",
+        "policy"
+      ]
+    },
+    "staleRecovered": {
+      "type": "boolean",
+      "description": "LingXi retained native across-process metadata"
+    },
+    "contentNotInModelContext": {
+      "type": "boolean",
+      "description": "LingXi retained native across-process metadata"
+    },
+    "syncedSkillNext": {
+      "type": "string",
+      "enum": [
+        "save_tool",
+        "propose_tool",
+        "send_file",
+        "no_save_tool",
+        "report_unsaved"
+      ],
+      "description": "LingXi retained native across-process metadata"
+    }
+  },
+  "required": [
+    "filePath",
+    "oldString",
+    "newString",
+    "originalFile",
+    "structuredPatch",
+    "userModified",
+    "replaceAll"
+  ],
+  "additionalProperties": false
+}

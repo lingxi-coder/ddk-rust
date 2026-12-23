@@ -102,6 +102,12 @@ impl Session {
         self.0.identity.session_id.as_ref()
     }
 
+    /// The names of the application, the user and the conversation, by which tools know what
+    /// they keep for a conversation.
+    pub fn identity(&self) -> &AdkIdentity {
+        &self.0.identity
+    }
+
     /// Says `text` to the orchestrator, in a turn of its own. It starts when the running turn,
     /// and what is more urgent or was asked for before, is over.
     ///

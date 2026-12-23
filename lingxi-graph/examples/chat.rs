@@ -11,10 +11,13 @@
 //! DEEPSEEK_API_KEY=... cargo run --example chat -- deepseek deepseek-flash
 //! # An OpenAI-compatible endpoint, and the context length it was started with
 //! cargo run --example chat -- http://127.0.0.1:11434/v1 qwen3:4b 32768
+//! # With LingXi's file, shell and web tools in place of the sandboxed shell
+//! cargo run --features builtin-tools --example chat -- http://127.0.0.1:11434/v1 qwen3:4b 32768
 //! ```
 
 use std::error::Error;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -26,7 +29,6 @@ use lingxi_graph::core::{
 use lingxi_graph::data_graph::{DataGraph, END, START};
 use lingxi_graph::model::LlmClientModel;
 use lingxi_graph::model::client::{LlmClientBuilder, builtin_providers};
-use lingxi_graph::sandbox::{Sandbox, ShellTool};
 use lingxi_graph::{MessagePriority, Orchestrator, Session, Store, Turn, answer};
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -75,14 +77,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     });
 
     let here = std::env::current_dir()?;
-    let sandbox = Arc::new(Sandbox::start(Sandbox::workspace_policy(&here)).await?);
     let assistant = LlmAgentBuilder::new("assistant")
         .model(model)
         .instruction("You help a person in their terminal. Keep your answers short.")
         .tool(Arc::new(GraphTool::new(poem, topic)?.with_output(["poem"])?))
-        .tool(Arc::new(ShellTool::new(sandbox, &here)))
-        .toolset(lingxi_graph::skills(&here)?)
-        .build()?;
+        .toolset(lingxi_graph::skills(&here)?);
+    let assistant = equip(assistant, &here).await?.build()?;
 
     let policy =
         DeclarativePolicy::builder().require_approval("shell", "runs a command").allow("*").build();
@@ -96,6 +96,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     orchestrator.shutdown().await;
     Ok(())
+}
+
+/// Gives the agent a shell that can change nothing outside of `here`.
+#[cfg(not(feature = "builtin-tools"))]
+async fn equip(agent: LlmAgentBuilder, here: &Path) -> Result<LlmAgentBuilder, Box<dyn Error>> {
+    use lingxi_graph::sandbox::{Sandbox, ShellTool};
+    let sandbox = Sandbox::start(Sandbox::workspace_policy(here)).await?;
+    Ok(agent.tool(Arc::new(ShellTool::new(Arc::new(sandbox), here))))
+}
+
+/// Gives the agent LingXi's tools. A call that changes something waits for a person.
+#[cfg(feature = "builtin-tools")]
+async fn equip(agent: LlmAgentBuilder, here: &Path) -> Result<LlmAgentBuilder, Box<dyn Error>> {
+    let tools = lingxi_graph::builtin_tools::BuiltinTools::builder(here).build()?;
+    Ok(agent.toolset(Arc::new(tools)))
 }
 
 fn model(provider: &str, name: &str) -> Result<LlmClientModel, Box<dyn Error>> {

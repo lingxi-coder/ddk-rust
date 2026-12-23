@@ -1,0 +1,23 @@
+# Reduced from LingXi `harness-runtime/crates/sidequery/Cargo.toml`: without the dependencies nothing here uses.
+[package]
+name = "sidequery"
+version = "0.12.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+core = { path = "../core" }
+llm-runtime = { path = "../llm-runtime" }
+lingxi-llm-client.workspace = true
+cost = { path = "../cost" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+llm-runtime = { path = "../llm-runtime", features = ["test-support"] }
+
+[lints]
+workspace = true

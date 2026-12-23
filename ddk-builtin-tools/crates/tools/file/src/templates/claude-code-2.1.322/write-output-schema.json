@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "create",
+        "update"
+      ],
+      "description": "Whether a new file was created or an existing file was updated"
+    },
+    "filePath": {
+      "type": "string",
+      "description": "The path to the file that was written"
+    },
+    "content": {
+      "type": "string",
+      "description": "The content that was written to the file"
+    },
+    "structuredPatch": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "oldStart": {
+            "type": "number"
+          },
+          "oldLines": {
+            "type": "number"
+          },
+          "newStart": {
+            "type": "number"
+          },
+          "newLines": {
+            "type": "number"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "oldStart",
+          "oldLines",
+          "newStart",
+          "newLines",
+          "lines"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Diff patch showing the changes (empty when nothing changed, the diff timed out, or — with originalFile null on an update — the previous content was too large to diff)"
+    },
+    "originalFile": {
+      "description": "The original file content before the write (null for new files, or when the previous content was too large to include)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gitDiff": {
+      "type": "object",
+      "properties": {
+        "filename": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "modified",
+            "added"
+          ]
+        },
+        "additions": {
+          "type": "number"
+        },
+        "deletions": {
+          "type": "number"
+        },
+        "changes": {
+          "type": "number"
+        },
+        "patch": {
+          "type": "string"
+        },
+        "repository": {
+          "description": "GitHub owner/repo when available",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "filename",
+        "status",
+        "additions",
+        "deletions",
+        "changes",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "userModified": {
+      "description": "True when the user edited the proposed content in the permission dialog before accepting",
+      "type": "boolean"
+    },
+    "staged": {
+      "description": "True when the write was held for the machine owner to review instead of written; the file is unchanged",
+      "type": "boolean"
+    },
+    "stagedWording": {
+      "description": "@internal Which message a staged result gave (see stagedResultWording); absent unless staged",
+      "type": "string",
+      "enum": [
+        "review",
+        "card",
+        "cloud",
+        "linked",
+        "policy"
+      ]
+    },
+    "memdirStamped": {
+      "type": "boolean",
+      "description": "LingXi retained native across-process metadata"
+    },
+    "syncedSkillNext": {
+      "type": "string",
+      "enum": [
+        "save_tool",
+        "propose_tool",
+        "send_file",
+        "no_save_tool",
+        "report_unsaved"
+      ],
+      "description": "LingXi retained native across-process metadata"
+    }
+  },
+  "required": [
+    "type",
+    "filePath",
+    "content",
+    "structuredPatch",
+    "originalFile"
+  ],
+  "additionalProperties": false
+}

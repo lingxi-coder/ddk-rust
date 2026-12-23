@@ -1,0 +1,5932 @@
+{
+  "fileMatches": [
+    {
+      "pattern": "{src,lib}/a.txt",
+      "input": "src/a.txt",
+      "expected": false
+    },
+    {
+      "pattern": "{src,lib}/a.txt",
+      "input": "{src,lib}/a.txt",
+      "expected": true
+    },
+    {
+      "pattern": "src/[A-].txt",
+      "input": "src/A.txt",
+      "expected": true
+    },
+    {
+      "pattern": "src/[A-].txt",
+      "input": "src/.txt",
+      "expected": true
+    },
+    {
+      "pattern": "src/[A-].txt",
+      "input": "src/.txt",
+      "expected": false
+    },
+    {
+      "pattern": "src/[!A-].txt",
+      "input": "src/.txt",
+      "expected": true
+    },
+    {
+      "pattern": "src/[!A-].txt",
+      "input": "src/.txt",
+      "expected": false
+    },
+    {
+      "pattern": "[Z-a]",
+      "input": "A",
+      "expected": true
+    },
+    {
+      "pattern": "[Z-a]",
+      "input": "z",
+      "expected": true
+    },
+    {
+      "pattern": "[!a]",
+      "input": "b",
+      "expected": false
+    },
+    {
+      "pattern": "[!a]",
+      "input": "a",
+      "expected": true
+    },
+    {
+      "pattern": "[^a]",
+      "input": "b",
+      "expected": false
+    },
+    {
+      "pattern": "[σ-τ]",
+      "input": "ς",
+      "expected": true
+    },
+    {
+      "pattern": "Secret",
+      "input": "secret",
+      "expected": true
+    },
+    {
+      "pattern": "Secret",
+      "input": "SECRET/data",
+      "expected": true
+    },
+    {
+      "pattern": "σ",
+      "input": "ς",
+      "expected": true
+    },
+    {
+      "pattern": "K",
+      "input": "K",
+      "expected": false
+    },
+    {
+      "pattern": "s",
+      "input": "ſ",
+      "expected": false
+    },
+    {
+      "pattern": "I",
+      "input": "ı",
+      "expected": false
+    },
+    {
+      "pattern": "#secret",
+      "input": "#secret",
+      "expected": true
+    },
+    {
+      "pattern": "a\\",
+      "input": "a\\",
+      "expected": true
+    },
+    {
+      "pattern": "﻿.env",
+      "input": ".env",
+      "expected": true
+    },
+    {
+      "pattern": "a[",
+      "input": "a[",
+      "expected": false
+    },
+    {
+      "pattern": "[z-a]",
+      "input": "z",
+      "expected": false
+    },
+    {
+      "pattern": "[a--c]",
+      "input": "c",
+      "expected": false
+    },
+    {
+      "pattern": "[a--c]",
+      "input": "[a--c]",
+      "expected": true
+    },
+    {
+      "pattern": "[z-a]",
+      "input": "[z-a]",
+      "expected": false
+    },
+    {
+      "pattern": "[z-ab]",
+      "input": "[z-ab]",
+      "expected": false
+    },
+    {
+      "pattern": "[z-ab]",
+      "input": "b",
+      "expected": true
+    },
+    {
+      "pattern": "[^a\\]",
+      "input": "a",
+      "expected": false
+    },
+    {
+      "pattern": "[^a\\]",
+      "input": "[^a\\]",
+      "expected": false
+    },
+    {
+      "pattern": "[\\c]",
+      "input": "\\",
+      "expected": true
+    },
+    {
+      "pattern": "[\\c]",
+      "input": "c",
+      "expected": true
+    },
+    {
+      "pattern": "[\\c]",
+      "input": "C",
+      "expected": true
+    },
+    {
+      "pattern": "[\\ca]",
+      "input": "\u0001",
+      "expected": true
+    },
+    {
+      "pattern": "[\\c0]",
+      "input": "\u0010",
+      "expected": true
+    },
+    {
+      "pattern": "[\\ca-z]",
+      "input": "b",
+      "expected": true
+    },
+    {
+      "pattern": "[\\c0-z]",
+      "input": "b",
+      "expected": true
+    },
+    {
+      "pattern": "[\\c_-z]",
+      "input": "b",
+      "expected": true
+    },
+    {
+      "pattern": "[a\\-z]",
+      "input": "b",
+      "expected": false
+    },
+    {
+      "pattern": "[a\\-z]",
+      "input": "-",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-z]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\d]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\d]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d-!]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d--\\d]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d?]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\d]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x0/]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\d]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\?]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\d]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\d]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-z]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\D]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\D]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D-!]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D--\\D]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D?]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\D]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D*]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\D]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\?]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\D]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\D\\*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\D]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-z]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\s]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\s]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s-!]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s--\\s]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s?]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\s]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\s]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\?]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\s]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\s]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-z]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\S]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\S]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S-!]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S--\\S]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S?]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\S]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x0a]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x0/]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S*]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\S]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\?]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\S]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\S\\*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\S]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-z]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\w]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\w]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w-!]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "x_y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w--\\w]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w?]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\w]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x0a]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x0/]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\w]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "xf]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\?]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\w]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\w\\*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "xfy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\w]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "xzy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-z]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "x-y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "xſy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "xKy",
+      "expected": false
+    },
+    {
+      "pattern": "x[a-\\W]y",
+      "input": "xσy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[!-\\W]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W-!]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "x-y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "xzy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "x_y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "xſy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "xKy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W--\\W]y",
+      "input": "xσy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W?]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\W]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W*]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[*\\W]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x[]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\?]y",
+      "input": "x\\]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\?\\W]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\W\\*]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "xfy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x[]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x0a]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x0/]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\*\\W]y",
+      "input": "x\\]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\-?]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80?]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080?]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[?\\-?]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x\ry",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d*\r]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d**\r]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x0y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x0]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x^]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d* ]y",
+      "input": "x ]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x0]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "xf]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x^]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x]y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x\ry",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\d\\  ?]y",
+      "input": "x ]y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "x8y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "xxy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "xuy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "xay",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x80]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "x8y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "xxy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "xuy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "xay",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\u0080]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "x8y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "xxy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "xuy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "xay",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "xy",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\s\\x80]y",
+      "input": "x y",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "x8y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "xxy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "xuy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "xay",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\x61]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "x8y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "xxy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "xuy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "xay",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "x\ty",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\141]y",
+      "input": "x y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "x0y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "x8y",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "xxy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "xuy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "xay",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "xy",
+      "expected": false
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "x\ty",
+      "expected": true
+    },
+    {
+      "pattern": "x[\\t]y",
+      "input": "x y",
+      "expected": false
+    }
+  ],
+  "version": "2.1.318",
+  "sha256": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+  "ranges": [
+    {
+      "start": 257596352,
+      "end": 257600809,
+      "sha256": "4e7d69e9f11d1e51955d24e4a6707df75541cc4e23381297cea64fe8adcc1f15"
+    },
+    {
+      "start": 258462296,
+      "end": 258463435,
+      "sha256": "d9928db605cc7bd64b97c402b23aa65d4471f63d88c88e1ff8fa38b725a5341b"
+    },
+    {
+      "start": 263614393,
+      "end": 263618845,
+      "sha256": "3b0428dfdebce68eaf10fbacf7d298836aa07ec1de2ec3a45ffbc162d21d1b2f"
+    },
+    {
+      "start": 263867738,
+      "end": 263868768,
+      "sha256": "341ba21e3aa770e3b1bd3dc85621e72b7b24eec507a561fc2c6f76e02e8b756f"
+    },
+    {
+      "start": 263770994,
+      "end": 263771262,
+      "sha256": "7d4935f56dd01876fd387159b9f8e3e638046b3ef9930ce8a31b295003992ddf"
+    },
+    {
+      "start": 263870842,
+      "end": 263871677,
+      "sha256": "30dc94045954a5f9f6511ed2e2a01fcc436ecda542cd7154cd147b982efffd47"
+    }
+  ],
+  "scope": "Pure rule parser/public aliases, wildcard, gitignore validation and cwd rebasing; eval/REPL feature gate fixed off, POSIX path implementation. No live permission UI/model/network execution.",
+  "parses": [
+    {
+      "input": "Task",
+      "expected": {
+        "toolName": "Agent"
+      }
+    },
+    {
+      "input": "Task(general-purpose)",
+      "expected": {
+        "toolName": "Agent",
+        "ruleContent": "general-purpose"
+      }
+    },
+    {
+      "input": "Agent",
+      "expected": {
+        "toolName": "Agent"
+      }
+    },
+    {
+      "input": "AgentOutputTool",
+      "expected": {
+        "toolName": "AgentOutputTool"
+      }
+    },
+    {
+      "input": "BashOutputTool",
+      "expected": {
+        "toolName": "BashOutputTool"
+      }
+    },
+    {
+      "input": "AgentOutput",
+      "expected": {
+        "toolName": "AgentOutput"
+      }
+    },
+    {
+      "input": "BashOutput",
+      "expected": {
+        "toolName": "BashOutput"
+      }
+    },
+    {
+      "input": "KillShell",
+      "expected": {
+        "toolName": "TaskStop"
+      }
+    },
+    {
+      "input": "Brief",
+      "expected": {
+        "toolName": "SendUserMessage"
+      }
+    },
+    {
+      "input": "Eval",
+      "expected": {
+        "toolName": "Eval"
+      }
+    },
+    {
+      "input": "Bash()",
+      "expected": {
+        "toolName": "Bash"
+      }
+    },
+    {
+      "input": "Bash(*)",
+      "expected": {
+        "toolName": "Bash"
+      }
+    },
+    {
+      "input": "Bash(x)y",
+      "expected": {
+        "toolName": "Bash(x)y"
+      }
+    },
+    {
+      "input": "Bash)x(y)",
+      "expected": {
+        "toolName": "Bash)x(y)"
+      }
+    },
+    {
+      "input": "Bash\\(name(x)",
+      "expected": {
+        "toolName": "Bash\\(name(x)"
+      }
+    },
+    {
+      "input": "Bash(echo \\(x\\))",
+      "expected": {
+        "toolName": "Bash",
+        "ruleContent": "echo (x)"
+      }
+    },
+    {
+      "input": "(foo)",
+      "expected": {
+        "toolName": "(foo)"
+      }
+    }
+  ],
+  "serializations": [
+    {
+      "input": {
+        "toolName": "Read",
+        "ruleContent": ""
+      },
+      "expected": "Read"
+    },
+    {
+      "input": {
+        "toolName": "Read",
+        "ruleContent": "a(b)"
+      },
+      "expected": "Read(a\\(b\\))"
+    }
+  ],
+  "wildcards": [
+    {
+      "input": [
+        "*",
+        "abc"
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "git *",
+        "git"
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "git *",
+        "git add"
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "cat /a/**/b",
+        "cat /a/b"
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "\u0000ESCAPED_STAR\u0000",
+        "*"
+      ],
+      "expected": false
+    },
+    {
+      "input": [
+        "x\u0000GLOBSTAR\u0000y",
+        "x/y"
+      ],
+      "expected": false
+    },
+    {
+      "input": [
+        "a\u0000*b",
+        "a\u0000xxb"
+      ],
+      "expected": false
+    },
+    {
+      "input": [
+        "*",
+        "x"
+      ],
+      "expected": false
+    },
+    {
+      "input": [
+        "﻿*﻿",
+        "x"
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "git  *",
+        "git\tstatus",
+        false,
+        true
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "GIT *",
+        "git status",
+        true,
+        true
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "echo \\*",
+        "echo *"
+      ],
+      "expected": true
+    },
+    {
+      "input": [
+        "*",
+        "\n"
+      ],
+      "expected": true
+    }
+  ],
+  "prefixes": [
+    {
+      "input": "git:*",
+      "expected": "git"
+    },
+    {
+      "input": "git\nfoo:*",
+      "expected": null
+    },
+    {
+      "input": "git\rfoo:*",
+      "expected": null
+    },
+    {
+      "input": "git foo:*",
+      "expected": null
+    },
+    {
+      "input": ":*",
+      "expected": null
+    }
+  ],
+  "rebases": [
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/secrets/**",
+        "rootPath": "/proj/secrets"
+      },
+      "expected": [
+        "/**"
+      ]
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/secrets/**",
+        "rootPath": "/proj/secrets/nested"
+      },
+      "expected": [
+        "/**"
+      ]
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/s*/**/*.key",
+        "rootPath": "/proj/secrets"
+      },
+      "expected": [
+        "/**/*.key"
+      ]
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/**/secrets/*.key",
+        "rootPath": "/proj/x"
+      },
+      "expected": [
+        "/**/secrets/*.key"
+      ]
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/**/secrets/*.key",
+        "rootPath": "/proj/secrets"
+      },
+      "expected": [
+        "/*.key",
+        "/**/secrets/*.key"
+      ]
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/secrets/",
+        "rootPath": "/proj/secrets"
+      },
+      "expected": [
+        "/"
+      ]
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/secrets/*.key",
+        "rootPath": "/else"
+      },
+      "expected": []
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/src/**",
+        "rootPath": "/proj/vendor"
+      },
+      "expected": []
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/a/b/**",
+        "rootPath": "/proj/a"
+      },
+      "expected": [
+        "/b/**"
+      ]
+    },
+    {
+      "input": {
+        "patternRoot": "/proj",
+        "pattern": "/a/**/b/**",
+        "rootPath": "/proj/a/b"
+      },
+      "expected": [
+        "/**",
+        "/**/b/**"
+      ]
+    }
+  ],
+  "preprocess": [
+    {
+      "input": " /**",
+      "allow": false,
+      "expected": "\\ /**"
+    },
+    {
+      "input": " /**",
+      "allow": true,
+      "expected": " /**"
+    },
+    {
+      "input": "a\\\\\\",
+      "allow": false,
+      "expected": "a\\\\\\\\"
+    },
+    {
+      "input": "a\\\\\\",
+      "allow": true,
+      "expected": null
+    },
+    {
+      "input": "#secret",
+      "allow": false,
+      "expected": "\\#secret"
+    },
+    {
+      "input": "#secret",
+      "allow": true,
+      "expected": null
+    },
+    {
+      "input": "!#secret",
+      "allow": false,
+      "expected": "!#secret"
+    },
+    {
+      "input": "!#secret",
+      "allow": true,
+      "expected": "!#secret"
+    },
+    {
+      "input": "a[",
+      "allow": false,
+      "expected": "a["
+    },
+    {
+      "input": "a[",
+      "allow": true,
+      "expected": "a["
+    },
+    {
+      "input": "a\\",
+      "allow": false,
+      "expected": "a\\\\"
+    },
+    {
+      "input": "a\\",
+      "allow": true,
+      "expected": null
+    },
+    {
+      "input": " ",
+      "allow": false,
+      "expected": "\\ "
+    },
+    {
+      "input": " ",
+      "allow": true,
+      "expected": null
+    },
+    {
+      "input": "!",
+      "allow": false,
+      "expected": null
+    },
+    {
+      "input": "!",
+      "allow": true,
+      "expected": "!"
+    },
+    {
+      "input": "/a//b/**",
+      "allow": false,
+      "expected": "/a/b/**"
+    },
+    {
+      "input": "/a//b/**",
+      "allow": true,
+      "expected": "/a/b/**"
+    },
+    {
+      "input": "﻿.env",
+      "allow": false,
+      "expected": ".env"
+    },
+    {
+      "input": "﻿.env",
+      "allow": true,
+      "expected": ".env"
+    },
+    {
+      "input": "foo/**",
+      "allow": false,
+      "expected": "foo/**"
+    },
+    {
+      "input": "foo/**",
+      "allow": true,
+      "expected": "foo/**"
+    },
+    {
+      "input": "[a--c]",
+      "allow": false,
+      "expected": "\\[a--c\\]"
+    },
+    {
+      "input": "[a--c]",
+      "allow": true,
+      "expected": null
+    },
+    {
+      "input": "[z-a]",
+      "allow": false,
+      "expected": "[z-a]"
+    },
+    {
+      "input": "[z-a]",
+      "allow": true,
+      "expected": "[z-a]"
+    },
+    {
+      "input": "[z-ab]",
+      "allow": false,
+      "expected": "[z-ab]"
+    },
+    {
+      "input": "[z-ab]",
+      "allow": true,
+      "expected": "[z-ab]"
+    }
+  ]
+}

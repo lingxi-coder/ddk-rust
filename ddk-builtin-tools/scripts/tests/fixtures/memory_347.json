@@ -1,0 +1,1180 @@
+{
+  "version": "2.1.347",
+  "binarySha256": "5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57",
+  "canonical": "/fixture/记忆 🧠/memdir",
+  "prompts": [
+    {
+      "name": "standard",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "disable": null,
+      "section": {
+        "native": {
+          "bytes": 12841,
+          "sha256": "3d6f1daeedd53d4e30cc89c5aecd88be75e88220a588348a654f025a447e029d"
+        },
+        "host": {
+          "bytes": 12841,
+          "sha256": "65c9cc58ebc461d402bc52cf3bc1a8320efd47df682a890d2221ce986751de29"
+        }
+      },
+      "index": {
+        "bytes": 353,
+        "sha256": "cd10d4fa3e7d30570ddd41922bae37bffc9474f66b8824c2e1dc7cc62222f8d8"
+      }
+    },
+    {
+      "name": "lean",
+      "model": "claude-opus-5",
+      "enabled": true,
+      "disable": null,
+      "section": {
+        "native": {
+          "bytes": 2053,
+          "sha256": "fabc5062da9711403435ab963f303d369399d2a0e074e3100e986a93ac61880a"
+        },
+        "host": {
+          "bytes": 2053,
+          "sha256": "eae692b277a85149ee4e0ad6390dc8d3553fd782c20de8cc090046391aa32ec2"
+        }
+      },
+      "index": {
+        "bytes": 353,
+        "sha256": "cd10d4fa3e7d30570ddd41922bae37bffc9474f66b8824c2e1dc7cc62222f8d8"
+      }
+    },
+    {
+      "name": "sonnet",
+      "model": "claude-sonnet-5-5",
+      "enabled": true,
+      "disable": null,
+      "section": {
+        "native": {
+          "bytes": 2053,
+          "sha256": "fabc5062da9711403435ab963f303d369399d2a0e074e3100e986a93ac61880a"
+        },
+        "host": {
+          "bytes": 2053,
+          "sha256": "eae692b277a85149ee4e0ad6390dc8d3553fd782c20de8cc090046391aa32ec2"
+        }
+      },
+      "index": {
+        "bytes": 353,
+        "sha256": "cd10d4fa3e7d30570ddd41922bae37bffc9474f66b8824c2e1dc7cc62222f8d8"
+      }
+    },
+    {
+      "name": "rewrite",
+      "model": "claude-opus-5",
+      "enabled": true,
+      "disable": null,
+      "section": {
+        "native": {
+          "bytes": 2053,
+          "sha256": "fabc5062da9711403435ab963f303d369399d2a0e074e3100e986a93ac61880a"
+        },
+        "host": {
+          "bytes": 2053,
+          "sha256": "eae692b277a85149ee4e0ad6390dc8d3553fd782c20de8cc090046391aa32ec2"
+        }
+      },
+      "index": {
+        "bytes": 353,
+        "sha256": "cd10d4fa3e7d30570ddd41922bae37bffc9474f66b8824c2e1dc7cc62222f8d8"
+      }
+    },
+    {
+      "name": "disabled",
+      "model": "claude-sonnet-4-6",
+      "enabled": false,
+      "disable": null,
+      "section": null,
+      "index": null
+    },
+    {
+      "name": "kill",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "disable": "1",
+      "section": null,
+      "index": null
+    },
+    {
+      "name": "force",
+      "model": "claude-sonnet-4-6",
+      "enabled": false,
+      "disable": "0",
+      "section": {
+        "native": {
+          "bytes": 12841,
+          "sha256": "3d6f1daeedd53d4e30cc89c5aecd88be75e88220a588348a654f025a447e029d"
+        },
+        "host": {
+          "bytes": 12841,
+          "sha256": "65c9cc58ebc461d402bc52cf3bc1a8320efd47df682a890d2221ce986751de29"
+        }
+      },
+      "index": {
+        "bytes": 353,
+        "sha256": "cd10d4fa3e7d30570ddd41922bae37bffc9474f66b8824c2e1dc7cc62222f8d8"
+      }
+    },
+    {
+      "name": "bare",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "disable": null,
+      "section": null,
+      "index": null
+    }
+  ],
+  "indices": [
+    {
+      "name": "empty",
+      "source": {
+        "group": "index_cases",
+        "i": 0
+      },
+      "expected": null
+    },
+    {
+      "name": "trim-bom-preserve-nel",
+      "source": {
+        "group": "index_cases",
+        "i": 1
+      },
+      "expected": {
+        "bytes": 341,
+        "sha256": "559b6687fa3d36201fbc1477cfb3863754717c8d3c1b7568c616938c30d6b1a9"
+      }
+    },
+    {
+      "name": "trim-all-js-space",
+      "source": {
+        "group": "index_cases",
+        "i": 2
+      },
+      "expected": {
+        "bytes": 341,
+        "sha256": "e5ba39d7639e663251d5e382b9245af887d3778efe1fd3a85d8820ceb7261506"
+      }
+    },
+    {
+      "name": "exact-units",
+      "source": {
+        "group": "index_cases",
+        "i": 3
+      },
+      "expected": {
+        "bytes": 25336,
+        "sha256": "03347fcc94ebaa4858167ce9946b0653e248ef6caeaf9e2c3c8d0c50b17790fd"
+      }
+    },
+    {
+      "name": "over-units",
+      "source": {
+        "group": "index_cases",
+        "i": 4
+      },
+      "expected": {
+        "bytes": 25590,
+        "sha256": "71a8a994ce4729997a94beda7418da92d697f50759ce0d331299c2bf4cdd677a"
+      }
+    },
+    {
+      "name": "exact-lines",
+      "source": {
+        "group": "index_cases",
+        "i": 5
+      },
+      "expected": {
+        "bytes": 1227,
+        "sha256": "6cec6f88aad5b9c7dc790c03889d9bcb293b159064d979834ff32c43bf7cbd9a"
+      }
+    },
+    {
+      "name": "over-lines",
+      "source": {
+        "group": "index_cases",
+        "i": 6
+      },
+      "expected": {
+        "bytes": 1443,
+        "sha256": "c6b29663d1193e20007b7d1934f842ef4904ece32254b2734f7ab2f2ca8da734"
+      }
+    },
+    {
+      "name": "trim-final-line",
+      "source": {
+        "group": "index_cases",
+        "i": 7
+      },
+      "expected": {
+        "bytes": 735,
+        "sha256": "b8ab768bd9fe0e37252d703a96f0e779e646df75d92f7688c217cb57e9c337c4"
+      }
+    },
+    {
+      "name": "both-caps",
+      "source": {
+        "group": "index_cases",
+        "i": 8
+      },
+      "expected": {
+        "bytes": 25578,
+        "sha256": "6f145e37ec3181c47bc40ac38e040fe5b4fdffa72817287d38d954147e9c0bae"
+      }
+    },
+    {
+      "name": "byte-cap-keeps-whole-lines",
+      "source": {
+        "group": "index_cases",
+        "i": 9
+      },
+      "expected": {
+        "bytes": 15657,
+        "sha256": "e0a6293e85e183de6422d11af5a4729717a20c32281e1bb8dabba10042d3e57f"
+      }
+    },
+    {
+      "name": "newline-at-cap",
+      "source": {
+        "group": "index_cases",
+        "i": 10
+      },
+      "expected": {
+        "bytes": 25579,
+        "sha256": "c89a85763cd8dd48a0afc904c2a0d77991db1c50fdea00ab569facba2307736b"
+      }
+    },
+    {
+      "name": "surrogate-split-at-cap",
+      "source": {
+        "group": "index_cases",
+        "i": 11
+      },
+      "expected": {
+        "bytes": 25589,
+        "sha256": "edb26c9d38504a6498a5eb4969feaadb07d007fb94bbeb6e7c2a7abfd391b4dc"
+      }
+    },
+    {
+      "name": "surrogate-pair-at-cap",
+      "source": {
+        "group": "index_cases",
+        "i": 12
+      },
+      "expected": {
+        "bytes": 25592,
+        "sha256": "1fe87889221f5b67d1b50da915e22813ccd8a443c6847496dd77594da06d518b"
+      }
+    },
+    {
+      "name": "astral-unicode-is-two-units",
+      "source": {
+        "group": "index_cases",
+        "i": 13
+      },
+      "expected": {
+        "bytes": 50590,
+        "sha256": "7753ca5f94832970118bdb8cee0bd3561dcd6ebf3fb44ad5cea2deb40437a99f"
+      }
+    },
+    {
+      "name": "unicode-newlines-and-preview",
+      "source": {
+        "group": "index_cases",
+        "i": 14
+      },
+      "expected": {
+        "bytes": 1964,
+        "sha256": "f608ec8a6fdc9ab5d272cfc91b5e9441fc917a016c49530653b8ef22e741b69a"
+      }
+    },
+    {
+      "name": "long-word-preview",
+      "source": {
+        "group": "index_cases",
+        "i": 15
+      },
+      "expected": {
+        "bytes": 1029,
+        "sha256": "f4e0f7a8c5b026e9cc797735962e2fa447c35f8bfdb30a3c7a0e80b3a38d99fa"
+      }
+    },
+    {
+      "name": "whole-word-preview",
+      "source": {
+        "group": "index_cases",
+        "i": 16
+      },
+      "expected": {
+        "bytes": 1024,
+        "sha256": "856324a05b4c42aee87d577ef9a3a69c5ee3af1ff503fde3752f88fb5684233d"
+      }
+    },
+    {
+      "name": "astral-preview-boundary",
+      "source": {
+        "group": "index_cases",
+        "i": 17
+      },
+      "expected": {
+        "bytes": 1028,
+        "sha256": "f7d20d5f50052954a9105df5c42016e3e3f011df069e8b1fd5944d80c48c71e8"
+      }
+    },
+    {
+      "name": "sanitize-after-splice",
+      "source": {
+        "group": "loaded_index_cases",
+        "i": 0
+      },
+      "expected": {
+        "bytes": 25589,
+        "sha256": "edb26c9d38504a6498a5eb4969feaadb07d007fb94bbeb6e7c2a7abfd391b4dc"
+      }
+    },
+    {
+      "name": "remove-truncated-surrogate",
+      "source": {
+        "group": "loaded_index_cases",
+        "i": 1
+      },
+      "expected": {
+        "bytes": 25589,
+        "sha256": "edb26c9d38504a6498a5eb4969feaadb07d007fb94bbeb6e7c2a7abfd391b4dc"
+      }
+    },
+    {
+      "name": "normalize-after-line-splice",
+      "source": {
+        "group": "loaded_index_cases",
+        "i": 2
+      },
+      "expected": {
+        "bytes": 963,
+        "sha256": "ca063768701c792f09af0c81c7385b173a9df8dc242bff280bb04aa2fa786396"
+      }
+    },
+    {
+      "name": "neutralize-new-tag",
+      "source": {
+        "group": "loaded_index_cases",
+        "i": 3
+      },
+      "expected": {
+        "bytes": 398,
+        "sha256": "d455904126d5bb998eba28a51b0312887ec6f6b568c2fa9754be63c18c73ad3f"
+      }
+    },
+    {
+      "name": "ordinary-frontmatter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 0
+      },
+      "expected": {
+        "bytes": 361,
+        "sha256": "0707d52f1e57413889d0be9e8a14e992d799e4f5a9e0a5963fb7aa45bdca3b69"
+      }
+    },
+    {
+      "name": "bom-crlf-frontmatter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 1
+      },
+      "expected": {
+        "bytes": 361,
+        "sha256": "0707d52f1e57413889d0be9e8a14e992d799e4f5a9e0a5963fb7aa45bdca3b69"
+      }
+    },
+    {
+      "name": "delimiter-at-eof",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 2
+      },
+      "expected": null
+    },
+    {
+      "name": "delimiter-trailing-space-eof",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 3
+      },
+      "expected": null
+    },
+    {
+      "name": "loose-inline-closing-delimiter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 4
+      },
+      "expected": {
+        "bytes": 350,
+        "sha256": "73662d9f94d556bea708db463c0ef35de419038d9c7221660bb618bdd9341c31"
+      }
+    },
+    {
+      "name": "empty-frontmatter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 5
+      },
+      "expected": {
+        "bytes": 340,
+        "sha256": "2a01ddee68314692f40c72a182873df2cdedceae2b88617090bfe1278e30b17c"
+      }
+    },
+    {
+      "name": "yaml-error-does-not-restore-frontmatter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 6
+      },
+      "expected": {
+        "bytes": 340,
+        "sha256": "2a01ddee68314692f40c72a182873df2cdedceae2b88617090bfe1278e30b17c"
+      }
+    },
+    {
+      "name": "js-space-before-opening-newline",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 7
+      },
+      "expected": {
+        "bytes": 340,
+        "sha256": "2a01ddee68314692f40c72a182873df2cdedceae2b88617090bfe1278e30b17c"
+      }
+    },
+    {
+      "name": "nel-is-not-delimiter-whitespace",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 8
+      },
+      "expected": {
+        "bytes": 360,
+        "sha256": "9e4e8720899e1e19d2f9c9e7225e68cecd749cbe4fc1c6b1baa8caf6178f91cb"
+      }
+    },
+    {
+      "name": "bom-without-frontmatter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 9
+      },
+      "expected": {
+        "bytes": 340,
+        "sha256": "2a01ddee68314692f40c72a182873df2cdedceae2b88617090bfe1278e30b17c"
+      }
+    },
+    {
+      "name": "double-bom-is-not-frontmatter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 10
+      },
+      "expected": {
+        "bytes": 360,
+        "sha256": "9e4e8720899e1e19d2f9c9e7225e68cecd749cbe4fc1c6b1baa8caf6178f91cb"
+      }
+    },
+    {
+      "name": "unterminated-frontmatter",
+      "source": {
+        "group": "index_frontmatter_cases",
+        "i": 11
+      },
+      "expected": {
+        "bytes": 356,
+        "sha256": "b118c7565c69615368c0264e919ec8758112dfff2207d55cb4e5c6d9a7053708"
+      }
+    },
+    {
+      "name": "comment-block",
+      "source": {
+        "text": "before\n\n<!-- note -->\n\nafter"
+      },
+      "expected": {
+        "bytes": 349,
+        "sha256": "2bdd0cad0aa145d2644be97303c2830ba4312bbbb03c0c6d3a02cd02af208d65"
+      }
+    },
+    {
+      "name": "comment-residue",
+      "source": {
+        "text": "a\n<!-- first -->also<!-- second -->\n\nb"
+      },
+      "expected": {
+        "bytes": 345,
+        "sha256": "6fbd3879064529bcfe4763cf22897a88934ff64091bffab2ac94f359753752c8"
+      }
+    },
+    {
+      "name": "comment-paragraph",
+      "source": {
+        "text": "a\n <!-- inline -->\nmore"
+      },
+      "expected": {
+        "bytes": 359,
+        "sha256": "a1f24892c44f20b28d65f6b17458eb4cbda4bbe4db060fdd086d54588097bb07"
+      }
+    },
+    {
+      "name": "comment-heading",
+      "source": {
+        "text": "# heading\n <!-- omit -->\n\nnext"
+      },
+      "expected": {
+        "bytes": 350,
+        "sha256": "5ea00487277f8487b4fef0e9cde49f6a3bdad43adfbb1c00941fd5332108544d"
+      }
+    },
+    {
+      "name": "comment-code",
+      "source": {
+        "text": "a\n```md\n<!-- note -->\n```\nend"
+      },
+      "expected": {
+        "bytes": 365,
+        "sha256": "2e290ae05472a723665b7fd23accf5d2f6bb79cf427c5512ed153d18438a4635"
+      }
+    },
+    {
+      "name": "post-sanitize-trim",
+      "source": {
+        "text": "​   rules  ​"
+      },
+      "expected": {
+        "bytes": 341,
+        "sha256": "559b6687fa3d36201fbc1477cfb3863754717c8d3c1b7568c616938c30d6b1a9"
+      }
+    },
+    {
+      "name": "only-hidden",
+      "source": {
+        "text": "​"
+      },
+      "expected": null
+    },
+    {
+      "name": "literal-import",
+      "source": {
+        "text": "@topic.md\nlist"
+      },
+      "expected": {
+        "bytes": 350,
+        "sha256": "97f1295e3fe26e532d434003162a9d8a6056840a315e573c85a2f01df9a21f1c"
+      }
+    },
+    {
+      "name": "unicode-tags",
+      "source": {
+        "text": "case0 ;\ncase1 ordinary 😀 memory\n;\ncase2 ﻿ab\r\nc\rd e f​g;\ncase3 preserve ‌‍︎️ remove ͸;\ncase4 <bash-input>data</bash-input>;\ncase5 <bash-stdout>data</bash-stdout>;\ncase6 <bash-stderr>data</bash-stderr>;\ncase7 <bash-exit-code>data</bash-exit-code>;\ncase8 <local-command-stdout>data</local-command-stdout>;\ncase9 <local-command-stderr>data</local-command-stderr>;\ncase10 <local-command-caveat>data</local-command-caveat>;\ncase11 <command-name>data</command-name>;\ncase12 <command-message>data</command-message>;\ncase13 <command-args>data</command-args>;\ncase14 <task-notification>data</task-notification>;\ncase15 <agent-message>data</agent-message>;\ncase16 <teammate-message>data</teammate-message>;\ncase17 <cross-session-message>data</cross-session-message>;\ncase18 <remote-review>data</remote-review>;\ncase19 <slack-ping>data</slack-ping>;\ncase20 <slack-tag-message>data</slack-tag-message>;\ncase21 <tick>data</tick>;\ncase22 <fetched-web-content>data</fetched-web-content>;\ncase23 <untrusted-widget-state>data</untrusted-widget-state>;\ncase24 <coordinator-relay>data</coordinator-relay>;\ncase25 <artifact-type-instructions>data</artifact-type-instructions>;\ncase26 <cowritten-artifact-html>data</cowritten-artifact-html>;\ncase27 <artifact-file-content>data</artifact-file-content>;\ncase28 <artifact-origin-notes>data</artifact-origin-notes>;\ncase29 <artifact-stored-declaration>data</artifact-stored-declaration>;\ncase30 <channel>data</channel>;\ncase31 <system-reminder>data</system-reminder>;\ncase32 <system_reminder>data</system_reminder>;\ncase33 <function_results>data</function_results>;\ncase34 <tool_use_error>data</tool_use_error>;\ncase35 <sandbox_violations>data</sandbox_violations>;\ncase36 <persisted-output>data</persisted-output>;\ncase37 <total_tokens>data</total_tokens>;\ncase38 <user-prompt-submit-hook>data</user-prompt-submit-hook>;\ncase39 <untrusted-widget-state>data</untrusted-widget-state>;\ncase40 <channel source=\"fixture\">data</channel>;\ncase41 <channel>plain</channel>;\ncase42 <antml:thing>data</antml:thing>;\ncase43 <SyStEm-ReMiNdEr>caps</SYSTEM-REMINDER>;\ncase44 <\\system-reminder>already neutralized;\ncase45 ＜ｓｙｓｔｅｍ－ｒｅｍｉｎｄｅｒ＞confusable;\ncase46 <śystem-reminder>combining;\ncase47 <s​ystem-reminder>invisible;\ncase48 <ſyſtem-reminder>long-s;\ncase49 <system&#45;reminder>entity;\ncase50 <channel source = \"fixture\">space</channel>;\ncase51 <antml ordinary>not a tag;"
+      },
+      "expected": {
+        "bytes": 2842,
+        "sha256": "aa9f685827a317f803ef00d2cbcf158a395856dfae08d6bd04bc0426b31bdd86"
+      }
+    },
+    {
+      "name": "size-4194304",
+      "source": {
+        "size": 4194304
+      },
+      "expected": {
+        "bytes": 25587,
+        "sha256": "8c4a1aa5c0fccc9c071e2b842861f20571d24d699101440a00e327ec9502be15"
+      }
+    },
+    {
+      "name": "size-4194305",
+      "source": {
+        "size": 4194305
+      },
+      "expected": null
+    }
+  ],
+  "reads": [
+    {
+      "path": "fresh.md",
+      "days": 1,
+      "text": "one\ntwo\n",
+      "range": {},
+      "enabled": true,
+      "expected": "1\tone\n2\ttwo\n3\t"
+    },
+    {
+      "path": "old.md",
+      "days": 2,
+      "text": "one\ntwo\n",
+      "range": {},
+      "enabled": true,
+      "expected": "<system-reminder>This memory is 2 days old. Memories are point-in-time observations, not live state — claims about code behavior or file:line citations may be outdated. Verify against current code before asserting as fact.</system-reminder>\n1\tone\n2\ttwo\n3\t"
+    },
+    {
+      "path": "nested/notes.txt",
+      "days": 7,
+      "text": "a\n🧠\nb",
+      "range": {
+        "offset": 2,
+        "limit": 1
+      },
+      "enabled": true,
+      "expected": "<system-reminder>This memory is 7 days old. Memories are point-in-time observations, not live state — claims about code behavior or file:line citations may be outdated. Verify against current code before asserting as fact.</system-reminder>\n2\t🧠"
+    },
+    {
+      "path": "empty.md",
+      "days": 5,
+      "text": "",
+      "range": {},
+      "enabled": true,
+      "expected": "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>"
+    },
+    {
+      "path": "short.md",
+      "days": 5,
+      "text": "line",
+      "range": {
+        "offset": 50
+      },
+      "enabled": true,
+      "expected": "<system-reminder>Warning: the file exists but is shorter than the provided offset (50). The file has 1 lines.</system-reminder>"
+    },
+    {
+      "path": "blank.md",
+      "days": 7,
+      "text": "line\n\nlast",
+      "range": {
+        "offset": 2,
+        "limit": 1
+      },
+      "enabled": true,
+      "expected": "<system-reminder>This memory is 7 days old. Memories are point-in-time observations, not live state — claims about code behavior or file:line citations may be outdated. Verify against current code before asserting as fact.</system-reminder>\n2\t"
+    },
+    {
+      "path": "../memdir-other/topic.md",
+      "days": 4,
+      "text": "outside",
+      "range": {},
+      "enabled": true,
+      "expected": "1\toutside"
+    },
+    {
+      "path": "off.md",
+      "days": 7,
+      "text": "off",
+      "range": {},
+      "enabled": false,
+      "expected": "1\toff"
+    },
+    {
+      "path": "MEMORY.md",
+      "days": 10,
+      "text": "# topic\n",
+      "range": {},
+      "enabled": true,
+      "expected": "<system-reminder>This memory is 10 days old. Memories are point-in-time observations, not live state — claims about code behavior or file:line citations may be outdated. Verify against current code before asserting as fact.</system-reminder>\n1\t# topic\n2\t"
+    }
+  ],
+  "writes": [
+    {
+      "unit": "x\n",
+      "count": 159,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": null,
+      "system": null
+    },
+    {
+      "unit": "x\n",
+      "count": 160,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": "\n\n<system-reminder>\nPostToolUse:Write hook additional context: The memory index at MEMORY.md is 160 lines, approaching the 200-line read limit. Compact it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>",
+      "system": null
+    },
+    {
+      "unit": "x\n",
+      "count": 200,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": "\n\n<system-reminder>\nPostToolUse:Write hook additional context: The memory index at MEMORY.md is 200 lines, approaching the 200-line read limit. Compact it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>",
+      "system": null
+    },
+    {
+      "unit": "x\n",
+      "count": 201,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": "\n\n<system-reminder>\nPostToolUse:Write hook additional context: Error: this write left the memory index at MEMORY.md at 201 lines, over its 200-line read limit. The write succeeded, but everything past the limit is silently dropped each time the index is loaded — entries at the end are already invisible to readers. Rewrite it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>",
+      "system": null
+    },
+    {
+      "unit": "x",
+      "count": 19999,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": null,
+      "system": null
+    },
+    {
+      "unit": "x",
+      "count": 20000,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": "\n\n<system-reminder>\nPostToolUse:Write hook additional context: The memory index at MEMORY.md is 19.5KB, approaching the 24.4KB read limit. Compact it to under 17.1KB now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>",
+      "system": null
+    },
+    {
+      "unit": "😀",
+      "count": 12501,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": "\n\n<system-reminder>\nPostToolUse:Write hook additional context: Error: this write left the memory index at MEMORY.md at 24.4KB, over its 24.4KB read limit. The write succeeded, but everything past the limit is silently dropped each time the index is loaded — entries at the end are already invisible to readers. Rewrite it to under 17.1KB now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>",
+      "system": null
+    },
+    {
+      "unit": "x\n",
+      "count": 201,
+      "path": "topic.md",
+      "name": "Write",
+      "model": "claude-sonnet-4-6",
+      "notice": null,
+      "system": null
+    },
+    {
+      "unit": "x\n",
+      "count": 160,
+      "path": "MEMORY.md",
+      "name": "Write",
+      "model": "claude-opus-5",
+      "notice": null,
+      "system": "PostToolUse:Write hook additional context: The memory index at MEMORY.md is 160 lines, approaching the 200-line read limit. Compact it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries."
+    },
+    {
+      "unit": "x\n",
+      "count": 201,
+      "path": "MEMORY.md",
+      "name": "Edit",
+      "model": "claude-sonnet-4-6",
+      "notice": "\n\n<system-reminder>\nPostToolUse:Edit hook additional context: Error: this write left the memory index at MEMORY.md at 201 lines, over its 200-line read limit. The write succeeded, but everything past the limit is silently dropped each time the index is loaded — entries at the end are already invisible to readers. Rewrite it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>",
+      "system": null
+    }
+  ],
+  "agents": [
+    {
+      "scope": "user",
+      "unit": null,
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13079,
+        "sha256": "7374d4f654a445fd7048f458ad2d3bec06e85f6d565abd221dc3cc410c1e5ace"
+      },
+      "host": {
+        "bytes": 13079,
+        "sha256": "8ed770ebade60000fb6ca508fe35df370c9e5c54a142e4e5b009f118844f6776"
+      }
+    },
+    {
+      "scope": "project",
+      "unit": " \t\n",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13105,
+        "sha256": "d7c5d859faa5296fbd0f44c67d5899d701c2adf5434b567140c312deab39d03c"
+      },
+      "host": {
+        "bytes": 13105,
+        "sha256": "fae590df0084ba7803dcadd173488363c9aeda45ec1aad91f285e1b180da6e9f"
+      }
+    },
+    {
+      "scope": "local",
+      "unit": "plain 🧠",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13035,
+        "sha256": "c5e58589b08cf1512f1933946989c12e159f8f972362394c6b041e87617fcbba"
+      },
+      "host": {
+        "bytes": 13035,
+        "sha256": "efc8461721fa8db2343a81b2a3a830a7896e5b6befcd30a2229c18738de37413"
+      }
+    },
+    {
+      "scope": "user",
+      "unit": "---\ntitle: example\n---\n\n<!-- keep -->\n# Sample 🧠\n\n",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13045,
+        "sha256": "918293af0ba5d6f55516fd5a3f2a7e151ca1a83c47a3f8cb2fa4d6cdc7e98599"
+      },
+      "host": {
+        "bytes": 13045,
+        "sha256": "878d4cd2255a4292d396be5552a4da75d16254dfc41352e3512d9e9bdbb4fad6"
+      }
+    },
+    {
+      "scope": "project",
+      "unit": "​  note\n<system-reminder>tag</system-reminder>\n",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13067,
+        "sha256": "04656d0cb59fcf3b97b57f1da0bdd9eda9f7bf77089b9e11fd607e22c328b595"
+      },
+      "host": {
+        "bytes": 13067,
+        "sha256": "05f521c44f4c18adc690adafb4cfd75e6d9f52a0064c482c00160a45f1bcf6c3"
+      }
+    },
+    {
+      "scope": "local",
+      "unit": "x\n",
+      "count": 205,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13637,
+        "sha256": "d7c7d5e70fdead40f442950178da59f9d1ffc50436e08f83913194fc180486fd"
+      },
+      "host": {
+        "bytes": 13637,
+        "sha256": "113a65399b83ee9608d37e0109b259949c8e607346ffaade994e125f46f4692a"
+      }
+    },
+    {
+      "scope": "user",
+      "unit": "x",
+      "count": 25001,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 38248,
+        "sha256": "34ddb25a45fa6672295429b2d496c23f3da82d745454baacff269cd18d4c8360"
+      },
+      "host": {
+        "bytes": 38248,
+        "sha256": "0ddde273605f5f50ed812a2458bc4bd50f9c35eeef905d4f36973cfbe271997f"
+      }
+    },
+    {
+      "scope": "user",
+      "unit": "x",
+      "count": 4194305,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 38245,
+        "sha256": "a1cfe3351b45e1e91477b685ff6c012140fb90130453fba44bb0aca290de45ef"
+      },
+      "host": {
+        "bytes": 38245,
+        "sha256": "c757353ad0de5cb2498eeb5a51638b9c4d03f6c93a3c8583765118516412855a"
+      }
+    },
+    {
+      "scope": "user",
+      "unit": "a",
+      "count": 24999,
+      "tail": "🧠",
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 38247,
+        "sha256": "1af2d6e65e09f464c55fe4be4893cefbebfdb3db7bc89632c146bffc1c31e3b1"
+      },
+      "host": {
+        "bytes": 38247,
+        "sha256": "bc5308b93a87c02dbd36e34ea23d60e1549d016b26e903c7bcac7912cee4f7bc"
+      }
+    },
+    {
+      "scope": "local",
+      "unit": "​",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13025,
+        "sha256": "d1a49b05093d784b68c9781bbfd47e3bce2f5c68fe4faf4d80abdd83a3d93d07"
+      },
+      "host": {
+        "bytes": 13025,
+        "sha256": "075c2660775985a7573c7d85c411ca8178d31be602d693f8f272fad0eb13e5a2"
+      }
+    },
+    {
+      "scope": "project",
+      "unit": [
+        65,
+        255,
+        66
+      ],
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13025,
+        "sha256": "4a15506138903e382c9b9abfc9cf35f063ff9c7e06a8a95b42df859b20a7cfab"
+      },
+      "host": {
+        "bytes": 13025,
+        "sha256": "4240de7a4c84cbbc3131f9c1fb7593f098461319cefa060a9019bdcc3071e7ce"
+      }
+    },
+    {
+      "scope": "project",
+      "unit": "namespaced",
+      "count": 1,
+      "agent": "plug:Case_A-1.2",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13038,
+        "sha256": "15a40cfb497a38861cc7e93f8abd4b0ef18fe1bf9d798b25fd0c6b9438855008"
+      },
+      "host": {
+        "bytes": 13038,
+        "sha256": "11fc5b3350c4b8de367ddf886c29cd6f2f2dfbc8c8c591a1488d9bdb498211c5"
+      }
+    },
+    {
+      "scope": "project",
+      "unit": "unicode",
+      "count": 1,
+      "agent": "café hello 🧠",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13033,
+        "sha256": "0a44a2c5ea05fbdd0d1e4e34438e853e7e9637b06892b951dad349992a5eb6f3"
+      },
+      "host": {
+        "bytes": 13033,
+        "sha256": "d6016ddfb1efdc39c9a9fe2683ce453b74037f98281f47f2ffa94591bf35390a"
+      }
+    },
+    {
+      "scope": "local",
+      "unit": "lean",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-opus-5",
+      "enabled": true,
+      "denied": [],
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13029,
+        "sha256": "96b15d7fc65970fd3eebd041fd9d2242f4428028d5af7947368bf9c40796c77e"
+      },
+      "host": {
+        "bytes": 13029,
+        "sha256": "e0c2fa31cfcd0acbcff41689fe1b1e66d1dae2072d5a1e682ac2cf2d127510c6"
+      }
+    },
+    {
+      "scope": "user",
+      "unit": "off",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": false,
+      "denied": [],
+      "tools": [
+        "Read"
+      ],
+      "native": {
+        "bytes": 20,
+        "sha256": "2c41d845d5db1104a7d33bd42bbbf59aa6081d2fac9a8a5ead4a726588fedfb6"
+      },
+      "host": {
+        "bytes": 20,
+        "sha256": "2c41d845d5db1104a7d33bd42bbbf59aa6081d2fac9a8a5ead4a726588fedfb6"
+      }
+    },
+    {
+      "scope": "user",
+      "unit": "no write",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [
+        "Write"
+      ],
+      "tools": [
+        "Read",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13002,
+        "sha256": "e0b0df09853d6ecc13c6b3c1928c09f3921a197ca483068d13f572d661fea0a3"
+      },
+      "host": {
+        "bytes": 13002,
+        "sha256": "4025f2ddda8fc1ee56b9e66e4c1ef6d3b64d9ad59b4a5fc1992c061e11637336"
+      }
+    },
+    {
+      "scope": "local",
+      "unit": "custom",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "custom": "CUSTOM",
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 6,
+        "sha256": "7cd5885327fd60e825d67d32f9d22b018227a208aa3c4819da15b36b5d5869d3"
+      },
+      "host": {
+        "bytes": 6,
+        "sha256": "7cd5885327fd60e825d67d32f9d22b018227a208aa3c4819da15b36b5d5869d3"
+      }
+    },
+    {
+      "scope": "user",
+      "unit": "append",
+      "count": 1,
+      "agent": "fixture",
+      "model": "claude-sonnet-4-6",
+      "enabled": true,
+      "denied": [],
+      "append": "ADDITIONAL",
+      "tools": [
+        "Read",
+        "Write",
+        "Edit"
+      ],
+      "native": {
+        "bytes": 13012,
+        "sha256": "df34fc01e3dbcaefec7fad623dcd4ae2adf0149056f09d80b072b206475cca4e"
+      },
+      "host": {
+        "bytes": 13012,
+        "sha256": "a992e488c63298cb12b025b5b28456f612eef23b75d1abb7a06fba55803f3ac4"
+      }
+    }
+  ]
+}

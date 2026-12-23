@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "new_source": {
+      "type": "string",
+      "description": "The new source code that was written to the cell"
+    },
+    "old_source": {
+      "description": "The previous cell source (replace/delete only). Enables cell-relative diff rendering without re-reading the notebook.",
+      "type": "string"
+    },
+    "cell_id": {
+      "description": "The ID of the cell that was edited",
+      "type": "string"
+    },
+    "cell_type": {
+      "type": "string",
+      "enum": [
+        "code",
+        "markdown"
+      ],
+      "description": "The type of the cell"
+    },
+    "language": {
+      "type": "string",
+      "description": "The programming language of the notebook"
+    },
+    "edit_mode": {
+      "type": "string",
+      "description": "The edit mode that was used"
+    },
+    "error": {
+      "description": "Error message if the operation failed",
+      "type": "string"
+    },
+    "notebook_path": {
+      "type": "string",
+      "description": "The path to the notebook file"
+    },
+    "original_file": {
+      "type": "string",
+      "description": "The original notebook content before modification"
+    },
+    "updated_file": {
+      "type": "string",
+      "description": "The updated notebook content after modification"
+    }
+  },
+  "required": [
+    "new_source",
+    "cell_type",
+    "language",
+    "edit_mode",
+    "notebook_path",
+    "original_file",
+    "updated_file"
+  ],
+  "additionalProperties": false
+}

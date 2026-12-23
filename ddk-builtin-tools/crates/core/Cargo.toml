@@ -1,0 +1,50 @@
+# Reduced from LingXi `harness-runtime/crates/core/Cargo.toml`: without the dependencies nothing here uses.
+[package]
+name = "core"
+version = "0.12.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Package name stays `core` (`cargo test -p core`). The rustc crate name
+# cannot be `core` — that shadows sysroot libcore and breaks `thiserror`
+# (`impl ::core::fmt::Display`) in every dependent.
+[features]
+test-support = []
+
+[lib]
+name = "lingxi_core"
+
+[dependencies]
+async-trait.workspace = true
+branding.workspace = true
+mobile-linux-api.workspace = true
+json-projection.workspace = true
+mcp-wire = { workspace = true }
+rooted-fs = { workspace = true }
+uuid = { version = "1.10", features = ["v4", "serde"] }
+unicode-segmentation = "=1.12.0"
+unicode-width.workspace = true
+url = "2"
+futures-core.workspace = true
+fancy-regex = "0.18.0"
+tokio = { workspace = true, features = ["sync", "io-util", "fs", "process", "rt", "time"] }
+tokio-util.workspace = true
+fs2 = "0.4"
+tempfile = "3.13"
+sha2 = "0.10"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+tracing.workspace = true
+# M3-01 settings module: schemas.
+schemars = "0.8"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

@@ -11,6 +11,8 @@
 cargo run --example chat -- http://127.0.0.1:11434/v1 qwen3:4b 32768
 # llm-client 内置的供应商，密钥放在环境变量里
 DEEPSEEK_API_KEY=... cargo run --example chat -- deepseek deepseek-flash
+# 换成 LingXi 的文件、命令和网页工具
+cargo run --features builtin-tools --example chat -- http://127.0.0.1:11434/v1 qwen3:4b 32768
 ```
 
 [chat.rs](examples/chat.rs) 带一张写诗的图、沙箱里的 shell 和当前目录的技能，执行 shell 命令前会询问 y/N。对话保存在当前目录的 `chat.db`，再次运行会接着聊。agent 工作时可以继续输入，它在下一步之前就会读到。`/now …` 打断正在做的事，`/later …` 留到做完之后。`/compact` 立刻把较长的对话换成摘要，后面可以写明摘要要注意什么。
@@ -123,6 +125,24 @@ async fn equip(agent: LlmAgentBuilder) -> Result<LlmAgentBuilder, Box<dyn std::e
 
 MCP 服务器由宿主启动，也由宿主用 `McpServerManager::shutdown()` 关闭。技能里的 `allowed-tools` 不会给 agent 增加工具。沙箱支持 macOS 和 Linux，无法执行策略时拒绝启动，细节见 [ddk-sandbox](../ddk-sandbox)。
 
+### LingXi 的基础工具
+
+打开功能 `builtin-tools` 后，agent 可以使用 LingXi 的文件、命令、网页和任务工具，例如 `Read`、`Edit`、`Grep`、`Bash` 和 `WebFetch`：
+
+```rust,ignore
+use lingxi_graph::builtin_tools::BuiltinTools;
+
+let tools = BuiltinTools::builder("/work/project").allow("Bash(cargo test *)").build()?;
+let coder = LlmAgentBuilder::new("coder").model(model).toolset(Arc::new(tools.clone()));
+```
+
+- orchestrator 和图内 agent 可以共用一套，各自有自己的工作目录和已读文件记录。
+- 规则没有允许的改动会先问人，与下文[等待人处理](#等待人处理)的方式相同。
+- 命令可以在后台运行。会话空闲时，`tools.next_news(session.identity())` 等到有命令结束，返回要告诉 agent 的话，用 `Session::send` 发给它。
+- 删除会话之前，用 `tools.close_session(session.identity())` 停掉它的后台命令。
+
+权限规则、沙箱和其他设置见 [ddk-builtin-tools](../ddk-builtin-tools)。
+
 ## 钩子和审批
 
 规则写在 `RunConfig` 里，对 orchestrator 和图内所有 agent 都生效。钩子是实现 `InvocationHooks` 的 Rust 代码，可以在 agent、模型和工具调用的前后运行，也可以改写或跳过一次调用。LingXi 的 `settings.json` 命令钩子不会被读取。
@@ -233,12 +253,12 @@ async fn talk(session: &Session) -> lingxi_graph::core::Result<()> {
 
 ## 功能开关
 
-默认全部启用：`sqlite`（`Store::open`）、`mcp`、`skills`、`sandbox`。
+默认启用 `sqlite`（`Store::open`）、`mcp`、`skills`、`sandbox`。`builtin-tools` 带来 LingXi 的基础工具，它的代码较多，需要时再打开。
 
 ## 测试
 
 ```sh
-cargo test
+cargo test --all-features
 ```
 
 [tests/live.rs](tests/live.rs) 用真实模型走完整的对话：重启后续聊、停止后继续、执行中插话和打断、图内 agent 并行、图向人提问，以及 orchestrator 和图内 agent 各自用技能、MCP、函数和沙箱 shell 办完一件事。默认跳过，需要一个 OpenAI 兼容的模型服务：
@@ -248,4 +268,4 @@ LIVE_MODEL_URL=http://127.0.0.1:8000 LIVE_MODEL=unsloth/Qwen4-35B-A3B-MLX-4bit \
   cargo test --test live -- --ignored --test-threads=1
 ```
 
-[tests/capabilities.rs](tests/capabilities.rs) 让 orchestrator 和图内 agent 各自使用 MCP、技能、普通工具和沙箱 shell，并检查钩子与审批对两者一致。[tests/conversation.rs](tests/conversation.rs) 覆盖排队、执行中的消息、停止、删除、重启恢复和等待人处理。[tests/thinking.rs](tests/thinking.rs) 用一个会校验思考签名的模拟模型，检查改动指令、压缩历史和循环执行之后对话仍能继续。
+[tests/capabilities.rs](tests/capabilities.rs) 让 orchestrator 和图内 agent 各自使用 MCP、技能、普通工具和沙箱 shell，并检查钩子与审批对两者一致。[tests/conversation.rs](tests/conversation.rs) 覆盖排队、执行中的消息、停止、删除、重启恢复和等待人处理。[tests/thinking.rs](tests/thinking.rs) 用一个会校验思考签名的模拟模型，检查改动指令、压缩历史和循环执行之后对话仍能继续。[tests/builtin_tools.rs](tests/builtin_tools.rs) 让 orchestrator 和图内 agent 使用 LingXi 的基础工具。
