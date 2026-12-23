@@ -683,6 +683,7 @@ fn map_bash_mod_result_text(result: &Utf16JsonProjection) -> Option<Utf16JsonPro
     let stderr = result.string_units("/stderr")?;
     let interrupted = result.at_pointer("/interrupted")?.as_bool()?;
     Some(bash_model_content_source(
+        tool_api::tool_result_media::failed_exit_code(result),
         &stdout,
         &stderr,
         interrupted,
@@ -712,6 +713,7 @@ fn registered_background_description(
 /// them from their lossy display form. Rust-owned process output can still use
 /// the string mapper above; this path handles Mod-replaced source projections.
 fn bash_model_content_source(
+    exit_code: Option<&str>,
     stdout: &[u16],
     stderr: &[u16],
     interrupted: bool,
@@ -765,6 +767,9 @@ fn bash_model_content_source(
     }
 
     let mut parts: Vec<Vec<u16>> = Vec::new();
+    if let Some(exit_code) = exit_code {
+        parts.push(format!("Exit code {exit_code}").encode_utf16().collect());
+    }
     let command_output = normalized_stdout(stdout);
     if !command_output.is_empty() {
         parts.push(command_output.to_vec());
@@ -790,6 +795,21 @@ fn bash_model_content_source(
         joined.extend(part);
     }
     tool_api::tool_trait::source_text_projection_units(&joined)
+}
+
+/// `returnCodeInterpretation` of a finished command. claude-code throws for a
+/// failed one and builds no result data, so `interpretCommandResult` has no words
+/// for a failed `grep`, `find`, `diff` or `test`. Here the data exists, and hooks,
+/// mods and the image mapper learn of the failure from this field alone.
+fn return_code_interpretation(
+    interp: crate::command_semantics::CommandInterpretation,
+    exit_code: i32,
+) -> Option<String> {
+    interp.message.or_else(|| {
+        interp
+            .is_error
+            .then(|| format!("Command failed with exit code {exit_code}"))
+    })
 }
 
 /// Build the BashTool result `data` — claude-code 2.1.263 `BashTool` outputSchema
@@ -4604,7 +4624,7 @@ impl Tool for BashTool {
                                 &stderr_clean,
                                 false,
                                 true,
-                                interp.message.as_deref(),
+                                return_code_interpretation(interp, out.exit_code).as_deref(),
                                 crate::silent::is_silent_bash_command(&cmd_str),
                                 None,
                                 None,
@@ -4740,7 +4760,10 @@ impl Tool for BashTool {
                     )
                     .is_some();
                 let is_error = memory_worker && interp.is_error;
-                let model_content = if is_error {
+                // Every caller reads the exit code of a failed command, as in
+                // claude-code. Otherwise a failure that prints nothing reads
+                // `(Bash completed with no output)`, like a success.
+                let model_content = if interp.is_error {
                     format!("Exit code {}\n{model_content}", out.exit_code)
                         .trim_end()
                         .to_owned()
@@ -4760,13 +4783,13 @@ impl Tool for BashTool {
                     // claude-code 2.1.191 `BashTool` outputSchema (pure metadata).
                     // A completed text command: `interrupted: false`, `isImage:
                     // false`; `returnCodeInterpretation` only when the exit code
-                    // carries a semantic meaning (`interp.message`, else omitted).
+                    // carries a semantic meaning or the command failed.
                     data: bash_result_data(
                         &stdout_final,
                         &stderr_clean,
                         false,
                         false,
-                        interp.message.as_deref(),
+                        return_code_interpretation(interp, out.exit_code).as_deref(),
                         crate::silent::is_silent_bash_command(&cmd_str),
                         None,
                         output_file.as_ref(),
@@ -5107,6 +5130,24 @@ mod tests {
             .and_then(|text| text.string_at("").map(str::to_owned)),
             Some("[Image content provided in tool result.]".into())
         );
+        for (stdout, interpretation, text) in [
+            (
+                "redacted\n",
+                "Command failed with exit code 3",
+                "Exit code 3\nredacted",
+            ),
+            ("", "Command failed with exit code 3", "Exit code 3"),
+            ("", "No matches found", ""),
+        ] {
+            assert_eq!(
+                map_bash_mod_result_text(&source_json!({
+                    "stdout":stdout, "stderr":"", "interrupted":false,
+                    "isImage":false, "returnCodeInterpretation":interpretation
+                }))
+                .and_then(|text| text.string_at("").map(str::to_owned)),
+                Some(text.to_owned())
+            );
+        }
     }
 
     // ===== Finding #8 — `R0` containment port (`is_within_allowed`) ==========
@@ -5797,6 +5838,84 @@ mod tests {
         );
         assert!(data_value(&res.data).get("exit_code").is_none());
         assert!(data_value(&res.data).get("is_error").is_none());
+        // The model reads the exit code first, like claude-code's error text.
+        assert_eq!(model_text(&res.model_content), Some("Exit code 7\nboom"));
+        assert!(!res.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_failed_command_without_output_tells_its_exit_code() {
+        // An empty text would reach the model as `(Bash completed with no
+        // output)`, which reads like a success.
+        let tool = BashTool::new(shell_test_ctx(ProcessOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 1,
+            timed_out: false,
+        }));
+        let res = tool
+            .call(source_json!({"command": "false"}), use_ctx(), fresh_tx())
+            .await
+            .expect("non-zero exit is data, not Err");
+        assert_eq!(model_text(&res.model_content), Some("Exit code 1"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_search_differs_from_one_without_matches() {
+        for (exit_code, stderr, text, interpretation) in [
+            (1, "", "", "No matches found"),
+            (
+                2,
+                "grep: missing: No such file or directory\n",
+                "Exit code 2\ngrep: missing: No such file or directory",
+                "Command failed with exit code 2",
+            ),
+        ] {
+            let tool = BashTool::new(shell_test_ctx(ProcessOutput {
+                stdout: String::new(),
+                stderr: stderr.into(),
+                exit_code,
+                timed_out: false,
+            }));
+            let res = tool
+                .call(
+                    source_json!({"command": "grep needle missing"}),
+                    use_ctx(),
+                    fresh_tx(),
+                )
+                .await
+                .expect("non-zero exit is data, not Err");
+            assert_eq!(model_text(&res.model_content), Some(text));
+            assert_eq!(
+                data_value(&res.data)["returnCodeInterpretation"],
+                interpretation
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_memory_worker_gets_a_failed_command_as_an_error() {
+        let input = source_json!({"command": "ls missing"});
+        let tool = BashTool::new(shell_test_ctx(ProcessOutput {
+            stdout: String::new(),
+            stderr: "ls: missing: No such file or directory\n".into(),
+            exit_code: 1,
+            timed_out: false,
+        }));
+        let res = lingxi_core::host::memory_tool_scope::with_memory_tool_scope(
+            TOOL_NAME.into(),
+            input.clone(),
+            std::env::temp_dir(),
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            tool.call(input, use_ctx(), fresh_tx()),
+        )
+        .await
+        .expect("non-zero exit is data, not Err");
+        assert_eq!(
+            model_text(&res.model_content),
+            Some("Exit code 1\nls: missing: No such file or directory")
+        );
+        assert!(res.is_error);
     }
 
     #[tokio::test]

@@ -353,8 +353,19 @@ fn media_block(
     ])
 }
 
+/// The exit code of a shell command that failed. A `grep` without a match did
+/// not fail: its `returnCodeInterpretation` says something else.
+#[must_use]
+pub fn failed_exit_code(data: &Utf16JsonProjection) -> Option<&str> {
+    data.string_at("/returnCodeInterpretation")?
+        .strip_prefix("Command failed with exit code ")
+}
+
 /// Claude's Bash `isImage` mapper: require a base64 data URI and sniff the
 /// decoded payload instead of trusting the URI's claimed media type.
+///
+/// A picture says nothing about a command that failed, so its exit code and its
+/// error output come first. Claude Code has no picture then, only the error text.
 #[must_use]
 pub fn bash_image_content_blocks(data: &Utf16JsonProjection) -> Option<Vec<Utf16JsonProjection>> {
     use base64::Engine as _;
@@ -380,9 +391,15 @@ pub fn bash_image_content_blocks(data: &Utf16JsonProjection) -> Option<Vec<Utf16
         .decode(payload)
         .ok()?;
     let media_type = crate::util::image_sniff::sniff_image_media_type(&bytes)?;
+    let mut blocks = Vec::new();
+    if let Some(exit_code) = failed_exit_code(data) {
+        let stderr = data.string_at("/stderr").unwrap_or_default().trim();
+        let text = format!("Exit code {exit_code}\n{stderr}");
+        blocks.push(text_block(source_text_projection(text.trim_end())));
+    }
     // Native Bash's data-URI mapper orders source fields differently from
     // the generic Read/MCP media mapping: type, media_type, then data.
-    Some(vec![source_object(vec![
+    blocks.push(source_object(vec![
         ("type", source_text_projection("image")),
         (
             "source",
@@ -392,7 +409,8 @@ pub fn bash_image_content_blocks(data: &Utf16JsonProjection) -> Option<Vec<Utf16
                 ("data", source_text_projection(payload)),
             ]),
         ),
-    ])])
+    ]));
+    Some(blocks)
 }
 
 /// The media blocks a tool result's `data` should be delivered as, or `None`

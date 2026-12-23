@@ -317,14 +317,19 @@ mod tests {
         }
     }
 
-    /// Has an agent fetch a page, and returns what it reads and which addresses were opened.
-    async fn fetched(set: impl Fn(BuiltinToolsBuilder) -> BuiltinToolsBuilder) -> (String, String) {
+    /// Has an agent fetch `page`, and returns what it reads and which addresses were opened. A page
+    /// that was read once is kept for the whole process.
+    async fn fetched(
+        page: &str,
+        set: impl Fn(BuiltinToolsBuilder) -> BuiltinToolsBuilder,
+    ) -> (String, String) {
         let dir = tempfile::tempdir().unwrap();
         let pages = Arc::new(Pages::default());
         let builder = BuiltinTools::builder(dir.path()).allow("WebFetch(domain:93.184.215.14)");
         let mut engine = set(builder).engine().unwrap();
         engine.http = pages.clone();
-        let args = json!({"url": "http://93.184.215.14/a", "prompt": "What is this?"});
+        let url = format!("http://93.184.215.14/{page}");
+        let args = json!({"url": url, "prompt": "What is this?"});
         let script = [ScriptedResponse::function_call("WebFetch", args)];
         let script = script.into_iter().chain([ScriptedResponse::text("done")]);
         let model = Arc::new(ScriptedLlm::new("scripted", script.collect::<Vec<_>>()));
@@ -363,12 +368,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_is_read_by_the_small_model() {
-        let (page, opened) = fetched(|tools| tools).await;
+        let (page, opened) = fetched("a", |tools| tools).await;
         assert!(page.contains("Welcome") && page.contains("This is https://93.184.215.14/a"));
         assert_eq!(opened, "https://93.184.215.14/a");
 
         let small = Arc::new(ScriptedLlm::new("small", vec![ScriptedResponse::text("A page.")]));
-        let (answer, _) = fetched(|tools| tools.small_model(small.clone())).await;
+        let (answer, _) = fetched("a", |tools| tools.small_model(small.clone())).await;
         assert!(answer.contains("A page.") && !answer.contains("Welcome"), "{answer}");
         let asked = small.last_request().unwrap();
         let question = asked.contents[0].parts[0].text().unwrap();
@@ -378,13 +383,13 @@ mod tests {
         // The agent then reads the page itself.
         let down = ScriptedResponse::error(AdkError::model("down"));
         let down = Arc::new(ScriptedLlm::new("small", vec![down]));
-        let (page, _) = fetched(|tools| tools.small_model(down.clone())).await;
+        let (page, _) = fetched("a", |tools| tools.small_model(down.clone())).await;
         assert!(page.contains("Welcome"), "{page}");
     }
 
     #[tokio::test]
     async fn anthropic_is_asked_about_a_site_only_when_the_application_wants_it() {
-        let (_, opened) = fetched(BuiltinToolsBuilder::check_domains).await;
+        let (_, opened) = fetched("b", BuiltinToolsBuilder::check_domains).await;
         let asked = "https://api.anthropic.com/api/web/domain_info?domain=93.184.215.14";
         assert!(opened.starts_with(asked), "{opened}");
     }

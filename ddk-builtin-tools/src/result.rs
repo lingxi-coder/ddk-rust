@@ -24,9 +24,6 @@ pub(crate) struct Shelf {
 
 /// A result as DDK's agents take it: the text the model reads, with pictures and documents next
 /// to it. `call` names the call, and with it the file of a large result.
-///
-/// LingXi says nothing about the exit code of a command that failed, which then looks like one
-/// that worked. Here the text begins with it, as it does for the agents that keep LingXi's memory.
 pub(crate) async fn for_model(
     tool: &str,
     call: &str,
@@ -41,7 +38,6 @@ pub(crate) async fn for_model(
         tool_dispatch::main_tool_result_content_blocks(tool, &data, &text, false, false, injected);
     let blocks = blocks.as_ref();
 
-    let silent = tool_results::tool_result_is_blank(&text, None);
     let mut texts = Vec::new();
     let mut files = Vec::new();
     if tool_results::tool_result_has_media(blocks) {
@@ -62,12 +58,6 @@ pub(crate) async fn for_model(
             }
         }
     }
-    if let Some(code) = exit_code(&data) {
-        if silent {
-            texts.clear();
-        }
-        texts.insert(0, format!("Exit code {code}"));
-    }
     texts.retain(|text| !text.trim().is_empty());
     let text = texts.join("\n");
     if files.is_empty() {
@@ -75,11 +65,6 @@ pub(crate) async fn for_model(
     } else {
         json!({"response": text, "inline_data": files})
     }
-}
-
-/// The exit code of a command that failed. A `grep` that finds nothing did not.
-pub(crate) fn exit_code(data: &Utf16JsonProjection) -> Option<&str> {
-    data.string_at("/returnCodeInterpretation")?.strip_prefix("Command failed with exit code ")
 }
 
 fn blocks_of(blocks: &Utf16JsonProjection) -> Vec<ContentBlock> {

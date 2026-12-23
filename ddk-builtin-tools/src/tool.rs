@@ -17,12 +17,13 @@ use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use orchestrator::tool_result_persistence::resolve_threshold;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
+use tool_api::tool_result_media::failed_exit_code;
 
 use crate::BuiltinTools;
 use crate::json::{projection, text, value};
 use crate::permission::{Asked, Call};
 use crate::recall::{self, Who};
-use crate::result::{Shelf, exit_code, for_model};
+use crate::result::{Shelf, for_model};
 use crate::session::{AgentTools, Session};
 
 /// How often a running call looks whether its run was cancelled.
@@ -194,8 +195,9 @@ impl Tool for BuiltinTool {
             None => {}
         }
         let result = outcome?.map_err(|error| refused(&error))?;
+        // Of a command that failed, LingXi only tells the exit code.
         let is_error = result.is_error
-            || exit_code(&result.data).is_some()
+            || failed_exit_code(&result.data).is_some()
             || agent.invoker.map_result_is_error(&self.name, &result.data) == Some(true);
         let tool = agent.registry.find_registered(&self.name);
         let shelf = Shelf {

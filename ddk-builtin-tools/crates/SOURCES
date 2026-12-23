@@ -1,4 +1,4 @@
-# LingXi harness-runtime ce82fc4ed853434ff36a5aa5941eca9894b2d061
+# LingXi harness-runtime 58be325efde0d6038cf662f848e745e5b01f3afc
 # `=` is byte for byte the same file, `-` is a reduced one, `+` is written for DDK. The sums are
 # SHA-256 of the files here.
 = 7268c57af07bdc1ec59869210a8156c04433f8fc4fc14d92a025f1dc1ee4506c crates/branding/Cargo.toml
@@ -241,7 +241,7 @@
 = b4796221d3da266febe40cbecf5885fd7304c04a39dd87e7d32db65817d65019 crates/tool-api/src/session_tool_policy.rs
 = 8a85007521e30bcdba089d2391b517a073fc534cc76d2620d31f421e47307663 crates/tool-api/src/todo_tools_gate.rs
 = cc5a9b750fdbb20da00eb608781c91b36ca64875a0d79d7cd9344c9c4b1895ec crates/tool-api/src/tool_discovery.rs
-= f3e7bf9296bd19bd44e39d40b02a2d3f098d80cec6f049b19f0a400bed949fae crates/tool-api/src/tool_result_media.rs
+= a4122fe39dcd2aea5e87d53de8f80e0ad3f64a3862c683e8857e80590ab577bc crates/tool-api/src/tool_result_media.rs
 = 8be31171f21568cf756e88df0904f1fecfb9fc66f7b5b8304167244d815174f9 crates/tool-api/src/tool_result_media_optimization_tests.rs
 = 45124af2bd45c05bc4062f9297e1e7c02c41e8f41382e4488f4683c561c492b2 crates/tool-api/src/tool_search_view.rs
 = 150ea0b636d6276266267691325a487b14e8d4cc9ff57cc351809b241b7a173e crates/tool-api/src/util/ids.rs
@@ -319,7 +319,7 @@
 = b0e43730ca49da038176db253f624f046247e122bf7aead6ca055cd554516f3e crates/tools/file/tests/read_token_counter_322.rs
 = 4759141deb09152fc29f5cf830d87180125c8076d8d8322243e76280f35f8913 crates/tools/file/tests/tool_prompts_319.rs
 = 908ccca1f67312f42c5163c2d5d66c6beb4429d56575e4f0c1bad2f5e1151b10 crates/tools/shell/Cargo.toml
-= a2758ea9ac557ede100dbe903d73fbc4e907b4cf8fe4527daad1ebb213cd05c1 crates/tools/shell/src/bash.rs
+= e776d8bf75c10709fcfb54feb8567cf27230752fcd5341c706817df2fafc36c1 crates/tools/shell/src/bash.rs
 = 878e9c3df5b179184c7fa4e9dad3bc9212acc05d39a6398120f5a3d884a4dc76 crates/tools/shell/src/bash_edit_diff.rs
 = bf1f5e25cfca0cc0b6ac1d1c97a3bb1c27a3c5cf20c4267d3bc7e9efebeb2405 crates/tools/shell/src/command_semantics.rs
 = 9fb2ff197ed338490ef56b3e73e6aae390d89cc8b2145ce6547cad44f78a91fe crates/tools/shell/src/lib.rs

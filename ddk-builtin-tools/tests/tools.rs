@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use ddk_agent::LlmAgentBuilder;
 use ddk_builtin_tools::{
     BuiltinTools, BuiltinToolsBuilder, PermissionMode, WebPage, WebSearch, WebSearchAnswer,
@@ -154,15 +156,17 @@ async fn a_failed_command_is_told_as_the_shell_says_it() {
         vec![
             call("Bash", json!({"command": "echo broken >&2; exit 3"})),
             call("Bash", json!({"command": "false"})),
+            call("Bash", json!({"command": "grep needle missing.txt"})),
             text("done"),
         ],
     )
     .await;
     let events = work.run("go").await;
-    assert_eq!(work.answers(), ["Exit code 3\nbroken", "Exit code 1"]);
+    let missing = "Exit code 2\ngrep: missing.txt: No such file or directory";
+    assert_eq!(work.answers(), ["Exit code 3\nbroken", "Exit code 1", missing]);
     let parts = events.iter().filter_map(|event| event.content()).flat_map(|c| &c.parts);
     let status: Vec<_> = parts.filter_map(Part::tool_result_status).collect();
-    assert_eq!(status, [ToolResultStatus::Failed, ToolResultStatus::Failed]);
+    assert_eq!(status, [ToolResultStatus::Failed; 3]);
 }
 
 #[tokio::test]
@@ -364,23 +368,28 @@ async fn a_long_output_goes_into_a_file() {
 async fn a_picture_is_shown_to_the_model() {
     let desk = Desk::new();
     std::fs::write(desk.root.join("dot.png"), DOT).unwrap();
-    let tools = desk.tools().build().unwrap();
+    let tools = desk.tools().allow("Bash").build().unwrap();
     let read = json!({"file_path": desk.path("dot.png")});
-    let work = Work::new(&tools, vec![call("Read", read), text("done")]).await;
+    let dot = STANDARD.encode(DOT);
+    let plot = format!("printf 'data:image/png;base64,{dot}'; echo broken >&2; exit 3");
+    let plot = json!({"command": plot});
+    let work = Work::new(&tools, vec![call("Read", read), call("Bash", plot), text("done")]).await;
     work.run("go").await;
     let request = work.model.last_request().unwrap();
     let parts = request.contents.iter().flat_map(|content| &content.parts);
-    let files: Vec<_> = parts
+    let shown: Vec<_> = parts
         .filter_map(|part| match part {
-            Part::FunctionResponse { function_response, .. } => {
-                Some(&function_response.inline_data)
-            }
+            Part::FunctionResponse { function_response, .. } => Some(function_response),
             _ => None,
         })
-        .flatten()
         .collect();
-    assert_eq!(files.len(), 1);
-    assert!(files[0].mime_type.starts_with("image/") && !files[0].data.is_empty());
+    assert_eq!(shown.len(), 2);
+    for answer in &shown {
+        let [file] = &answer.inline_data[..] else { panic!("{answer:?}") };
+        assert!(file.mime_type.starts_with("image/") && !file.data.is_empty());
+    }
+    // The picture does not hide that the command failed.
+    assert_eq!(shown[1].response, "Exit code 3\nbroken");
 }
 
 struct Library;
