@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, forgetting a session's approvals).
 //! SQL-backed [`ApprovalStore`](ddk_core::ApprovalStore) implementations.
 //!
 //! Calls held for confirmation and the decisions recorded for them survive restarts
@@ -127,6 +127,13 @@ RETURNING approval";
 const READ_DECISION: &str = "\
 SELECT approval FROM adk_approval_decisions \
 WHERE app_name = $1 AND user_id = $2 AND session_id = $3 AND fingerprint = $4";
+
+const CLEAR_SCOPE: [&str; 2] = [
+    "DELETE FROM adk_approval_pending \
+     WHERE app_name = $1 AND user_id = $2 AND session_id = $3",
+    "DELETE FROM adk_approval_decisions \
+     WHERE app_name = $1 AND user_id = $2 AND session_id = $3",
+];
 
 const CREATE_REQUEST: &str = "\
 INSERT INTO adk_approval_requests \
@@ -467,6 +474,21 @@ macro_rules! sql_approval_store {
                     Some(approval) => live_approval(&approval)?.is_some(),
                     None => false,
                 })
+            }
+
+            async fn clear(&self, scope: &ApprovalScope) -> Result<()> {
+                let failed = |e: sqlx::Error| store_error(format!("approval store write failed: {e}"));
+                let mut tx = self.pool.begin().await.map_err(failed)?;
+                for statement in CLEAR_SCOPE {
+                    sqlx::query(statement)
+                        .bind(&scope.app_name)
+                        .bind(&scope.user_id)
+                        .bind(&scope.session_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(failed)?;
+                }
+                tx.commit().await.map_err(failed)
             }
 
             async fn create_request(&self, request: &ApprovalRequest) -> Result<ApprovalRequest> {

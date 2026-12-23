@@ -180,9 +180,11 @@ async fn decide(session: &Session) -> lingxi_graph::core::Result<()> {
 - 同一会话的轮次依次执行。除正在执行的一轮外，最多再排 8 轮，超出时返回 `session.busy`。不同会话并行执行。
 - `Session::stop()` 或丢弃 `Turn` 会停止这一轮。读取事件的快慢不影响执行。
 - 会话快要超出模型的上下文长度时，较早的内容换成摘要，最近的原样保留。本机模型的长度用 `LlmClientModel::with_context_window` 说明，原因见 [ddk-model](../ddk-model)。
+- `Orchestrator::delete` 删除一个会话和属于它的一切：历史、等待处理的事项、已经做出但还没用上的决定、工具调用记录和图的检查点。正在执行的一轮先停止。之后用同一个名字打开的是新会话。
+- `Store::sessions()` 用来列出、归档或导出会话，请求类型在 `lingxi_graph::sessions` 里。
 - 进程中途退出后重新打开会话，没有结果的工具调用不会自动重做，agent 会得知结果未知。已经批准但被打断的调用重新等待确认。
 - 改动 agent 的指令或工具后，原有会话可以继续，但较新的 Claude 模型会失去此前的思考。细节见 [ddk-model](../ddk-model#思考)。
-- 一个数据库文件同一时间只能由一个进程使用。
+- 一个数据库文件同一时间只能由一个 `Store` 使用，在其他进程或本进程里再次打开会得到 `store.in_use`。`Orchestrator::shutdown` 之后可以重新打开。
 - 图执行完，它的检查点随即删除。等待人处理的图保留检查点，直到处理完。
 
 ## 功能开关
@@ -202,4 +204,4 @@ LIVE_MODEL_URL=http://127.0.0.1:8000 LIVE_MODEL=unsloth/Qwen4-35B-A3B-MLX-4bit \
   cargo test --test live -- --ignored --test-threads=1
 ```
 
-[tests/capabilities.rs](tests/capabilities.rs) 让 orchestrator 和图内 agent 各自使用 MCP、技能、普通工具和沙箱 shell，并检查钩子与审批对两者一致。[tests/conversation.rs](tests/conversation.rs) 覆盖排队、停止、重启恢复和等待人处理。[tests/thinking.rs](tests/thinking.rs) 用一个会校验思考签名的模拟模型，检查改动指令、压缩历史和循环执行之后对话仍能继续。
+[tests/capabilities.rs](tests/capabilities.rs) 让 orchestrator 和图内 agent 各自使用 MCP、技能、普通工具和沙箱 shell，并检查钩子与审批对两者一致。[tests/conversation.rs](tests/conversation.rs) 覆盖排队、停止、删除、重启恢复和等待人处理。[tests/thinking.rs](tests/thinking.rs) 用一个会校验思考签名的模拟模型，检查改动指令、压缩历史和循环执行之后对话仍能继续。

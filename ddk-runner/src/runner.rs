@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in action ledger keys).
 use crate::InvocationContext;
 use crate::cache::CacheManager;
 use async_stream::stream;
@@ -2403,11 +2403,11 @@ impl Runner {
             return Ok(0);
         }
         let ledger = self.action_ledger.clone().or_else(|| self.run_config.action_ledger.clone());
+        let session_prefix = ddk_core::session_ledger_prefix(&self.app_name, user_id, session_id);
         let mut records = HashMap::new();
         for call in &in_flight.0 {
             let (Some(ledger), Some(id)) = (&ledger, &call.id) else { continue };
-            let key =
-                format!("{}/{user_id}/{session_id}/{}/{id}", self.app_name, call.invocation_id);
+            let key = format!("{session_prefix}{}/{id}", call.invocation_id);
             records.insert(id.clone(), ledger.get(&key).await?);
         }
         // Recorded before the calls are answered, so a refused write leaves them for the

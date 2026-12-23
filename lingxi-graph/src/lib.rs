@@ -26,7 +26,7 @@ mod store;
 
 pub use orchestrator::Orchestrator;
 pub use session::{Outcome, SESSION_BUSY_CODE, SESSION_CLOSED_CODE, Session, Turn};
-pub use store::Store;
+pub use store::{STORE_IN_USE_CODE, Store};
 
 pub use data_graph;
 pub use ddk_agent as agent;
@@ -35,6 +35,7 @@ pub use ddk_core as core;
 pub use ddk_model as model;
 #[cfg(feature = "sandbox")]
 pub use ddk_sandbox as sandbox;
+pub use ddk_session as sessions;
 #[cfg(feature = "skills")]
 pub use ddk_skill as skill;
 pub use ddk_tool as tool;

@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, a session's keys and their removal).
 //! Durable record of tool calls whose side effects must not repeat.
 //!
 //! An [`ActionLedger`] records a [`ToolEffect::NonIdempotent`] call before it
@@ -266,6 +266,44 @@ pub trait ActionLedger: std::fmt::Debug + Send + Sync {
     ///
     /// Returns an error when the ledger cannot be read.
     async fn get(&self, key: &str) -> Result<Option<ActionRecord>>;
+
+    /// Removes every record whose key starts with `prefix`, such as those of a session that
+    /// is deleted ([`session_ledger_prefix`]).
+    ///
+    /// Without its record, a call asked for again under the same key is executed again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the records cannot be removed. The default reports
+    /// `tool.action_ledger.unsupported`.
+    async fn delete_prefix(&self, prefix: &str) -> Result<()> {
+        let _ = prefix;
+        Err(AdkError::new(
+            ErrorComponent::Tool,
+            ErrorCategory::Unsupported,
+            "tool.action_ledger.unsupported",
+            "this action ledger does not remove records",
+        ))
+    }
+}
+
+/// What the [ledger](ActionLedger) keys of a session's calls start with:
+/// `{app}/{user}/{session}/`.
+///
+/// A `/` or `%` in a name is percent-encoded, so no session's prefix is the start of another
+/// session's keys.
+///
+/// # Example
+///
+/// ```rust
+/// use ddk_core::session_ledger_prefix;
+///
+/// assert_eq!(session_ledger_prefix("app", "alice", "s1"), "app/alice/s1/");
+/// assert_eq!(session_ledger_prefix("app", "alice", "s1/draft"), "app/alice/s1%2Fdraft/");
+/// ```
+pub fn session_ledger_prefix(app_name: &str, user_id: &str, session_id: &str) -> String {
+    let encoded = |name: &str| name.replace('%', "%25").replace('/', "%2F");
+    format!("{}/{}/{}/", encoded(app_name), encoded(user_id), encoded(session_id))
 }
 
 /// Builds the error a ledger returns when `begin` finds an existing record.
@@ -375,6 +413,11 @@ impl ActionLedger for InMemoryActionLedger {
     async fn get(&self, key: &str) -> Result<Option<ActionRecord>> {
         Ok(self.records.read().await.get(key).cloned())
     }
+
+    async fn delete_prefix(&self, prefix: &str) -> Result<()> {
+        self.records.write().await.retain(|key, _| !key.starts_with(prefix));
+        Ok(())
+    }
 }
 
 /// The action-ledger key of a held tool call that a later run resumes.
@@ -408,8 +451,9 @@ pub fn held_call_ledger_key(
     function_call_id: &str,
     fingerprint: &str,
 ) -> String {
+    let session = session_ledger_prefix(app_name, user_id, session_id);
     let digest = json_digest(&Value::String(fingerprint.to_string()));
-    format!("{app_name}/{user_id}/{session_id}/held/{function_call_id}/{digest}")
+    format!("{session}held/{function_call_id}/{digest}")
 }
 
 /// A call begun in the action ledger by [`begin_ledgered_call`], completed once the tool

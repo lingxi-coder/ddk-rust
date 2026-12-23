@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, removal of a session's records).
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ddk_core::{
@@ -202,5 +202,18 @@ impl ActionLedger for SqliteActionLedger {
                 .map(|text| parse_time(&text, "completed_at"))
                 .transpose()?,
         }))
+    }
+
+    async fn delete_prefix(&self, prefix: &str) -> Result<()> {
+        // A range, which the primary key serves. U+10FFFF sorts after every other character.
+        sqlx::query(
+            "DELETE FROM adk_action_ledger \
+             WHERE idempotency_key >= ?1 AND idempotency_key < ?1 || char(1114111)",
+        )
+        .bind(prefix)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| ledger_error(format!("action ledger delete failed: {e}")))?;
+        Ok(())
     }
 }

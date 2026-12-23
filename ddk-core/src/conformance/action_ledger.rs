@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, removal of a session's records).
 //! Conformance cases for [`ActionLedger`] backends.
 //!
 //! | Case | Contract |
@@ -8,6 +8,7 @@
 //! | [`incomplete_call_is_outcome_unknown_after_restart`] | A begun, never-completed call reads back without an outcome after a restart and cannot begin again |
 //! | [`concurrent_begin_has_one_winner`] | Concurrent `begin` calls for one key, across two handles, admit exactly one |
 //! | [`outcomes_are_write_once`] | `complete` fails for an unknown key or a recorded outcome; concurrent completes admit one |
+//! | [`delete_prefix_removes_one_session`] | `delete_prefix` removes the records of a session's calls and no other |
 //!
 //! Timestamps must round-trip with at least millisecond precision. The suite builds
 //! records whose `started_at` is a whole millisecond and compares them whole.
@@ -20,7 +21,10 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use super::unique;
-use crate::{ActionLedger, ActionOutcome, ActionRecord, ToolEffect, json_digest};
+use crate::{
+    ActionLedger, ActionOutcome, ActionRecord, ToolEffect, held_call_ledger_key, json_digest,
+    session_ledger_prefix,
+};
 
 /// Opens an [`ActionLedger`] backend for the conformance suite.
 ///
@@ -234,4 +238,40 @@ pub async fn outcomes_are_write_once<H: ActionLedgerHarness + ?Sized>(harness: &
     }
     assert_eq!(winners.len(), 1, "exactly one complete wins");
     assert_eq!(read(&*ledger, &key).await.and_then(|stored| stored.outcome), winners.pop());
+}
+
+/// `delete_prefix` removes every record under a session's prefix, held calls included, and
+/// leaves those of sessions with a similar name. The keys can then begin again.
+pub async fn delete_prefix_removes_one_session<H: ActionLedgerHarness + ?Sized>(harness: &H) {
+    let ledger = harness.open().await;
+    let session = unique("session");
+    let key = |user: &str, session: &str| session_ledger_prefix("app", user, session) + "inv/call";
+    let held = |session: &str| held_call_ledger_key("app", "ana", session, "call", "digest");
+    let removed = [key("ana", &session), held(&session)];
+    let (start, rest) = session.split_once('/').expect("the ID holds a slash");
+    let kept = [
+        key("ana", &format!("{session}/draft")),
+        held(&format!("{session}/draft")),
+        key("ana", &format!("{session}2")),
+        key("ana", &session.to_uppercase()),
+        key("bob", &session),
+        key("ana", &session[..session.len() - 1]),
+        // The same names as the first key's, divided elsewhere.
+        key(&format!("ana/{start}"), rest),
+    ];
+    for key in removed.iter().chain(&kept) {
+        ledger.begin(&record(key, ToolEffect::NonIdempotent)).await.expect("begin a new key");
+    }
+
+    let prefix = session_ledger_prefix("app", "ana", &session);
+    ledger.delete_prefix(&prefix).await.expect("remove the session's records");
+
+    for key in &removed {
+        assert_eq!(read(&*ledger, key).await, None, "{key} is gone");
+        ledger.begin(&record(key, ToolEffect::NonIdempotent)).await.expect("begin it again");
+    }
+    for key in &kept {
+        assert!(read(&*ledger, key).await.is_some(), "{key} belongs to another session");
+    }
+    ledger.delete_prefix(&unique("nothing")).await.expect("nothing to remove is no error");
 }

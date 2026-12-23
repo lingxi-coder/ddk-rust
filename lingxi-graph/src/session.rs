@@ -22,14 +22,15 @@ const QUEUED_TURNS: usize = 8;
 pub const SESSION_BUSY_CODE: &str = "session.busy";
 
 /// The error code of a turn, or a conversation, asked for after
-/// [`shutdown`](crate::Orchestrator::shutdown).
+/// [`shutdown`](crate::Orchestrator::shutdown), and of a turn in a conversation that was
+/// [deleted](crate::Orchestrator::delete).
 pub const SESSION_CLOSED_CODE: &str = "session.closed";
 
 fn error(category: ErrorCategory, code: &'static str, message: impl Into<String>) -> AdkError {
     AdkError::new(ErrorComponent::Session, category, code, message)
 }
 
-pub(crate) fn closed() -> AdkError {
+pub(crate) fn shut_down() -> AdkError {
     error(ErrorCategory::Unavailable, SESSION_CLOSED_CODE, "the orchestrator has shut down")
 }
 
@@ -47,6 +48,10 @@ pub(crate) struct Conversation {
     turns: mpsc::Sender<Job>,
     /// Stops the turn that runs.
     running: Mutex<Option<CancellationToken>>,
+    /// Stops every turn, for good.
+    deleted: CancellationToken,
+    /// Cancelled once no turn runs, nor any that was asked for will.
+    over: CancellationToken,
 }
 
 /// One turn that was asked for.
@@ -116,7 +121,8 @@ impl Session {
     /// # Errors
     ///
     /// Returns an error when the message is empty, with the code [`SESSION_BUSY_CODE`] when
-    /// eight turns already wait, or with [`SESSION_CLOSED_CODE`] after a shutdown.
+    /// eight turns already wait, or with [`SESSION_CLOSED_CODE`] after a shutdown or when the
+    /// conversation was deleted.
     pub fn send_content(&self, message: Content) -> Result<Turn> {
         if !message.carries_user_input() {
             return Err(error(
@@ -193,8 +199,8 @@ impl Session {
     }
 
     fn reserve(&self) -> Result<mpsc::Permit<'_, Job>> {
-        if self.0.app.closing.is_cancelled() {
-            return Err(closed());
+        if self.0.app.closing.is_cancelled() || self.0.is_deleted() {
+            return Err(self.0.closed());
         }
         self.0.turns.try_reserve().map_err(|full| match full {
             mpsc::error::TrySendError::Full(()) => error(
@@ -202,13 +208,13 @@ impl Session {
                 SESSION_BUSY_CODE,
                 format!("{QUEUED_TURNS} turns already wait in this conversation"),
             ),
-            mpsc::error::TrySendError::Closed(()) => closed(),
+            mpsc::error::TrySendError::Closed(()) => self.0.closed(),
         })
     }
 
     fn start(&self, place: mpsc::Permit<'_, Job>, message: Content) -> Turn {
         let (events, received) = mpsc::unbounded_channel();
-        let stop = CancellationToken::new();
+        let stop = self.0.deleted.child_token();
         place.send(Job { conversation: Arc::clone(&self.0), message, events, stop: stop.clone() });
         Turn { events: received, outcome: None, _stop: stop.drop_guard() }
     }
@@ -223,14 +229,37 @@ impl Conversation {
     ) -> (Arc<Self>, impl Future<Output = ()> + Send + use<>) {
         let (turns, queue) = mpsc::channel(QUEUED_TURNS);
         let closing = app.closing.clone();
+        let (deleted, over) = (CancellationToken::new(), CancellationToken::new());
+        let runs = run_turns(queue, closing, deleted.clone(), over.clone().drop_guard());
         let conversation = Self {
             app,
             user: user.to_string(),
             id: id.to_string(),
             turns,
             running: Mutex::default(),
+            deleted,
+            over,
         };
-        (Arc::new(conversation), run_turns(queue, closing))
+        (Arc::new(conversation), runs)
+    }
+
+    /// Stops every turn, takes no more, and waits until none is left that could still write.
+    pub(crate) async fn close(&self) {
+        self.deleted.cancel();
+        self.over.cancelled().await;
+    }
+
+    pub(crate) fn is_deleted(&self) -> bool {
+        self.deleted.is_cancelled()
+    }
+
+    /// Why it takes no more turns.
+    fn closed(&self) -> AdkError {
+        if self.is_deleted() {
+            error(ErrorCategory::Unavailable, SESSION_CLOSED_CODE, "the conversation was deleted")
+        } else {
+            shut_down()
+        }
     }
 
     fn scope(&self) -> ApprovalScope {
@@ -325,32 +354,43 @@ fn holds(events: &[Event]) -> Vec<Vec<ToolConfirmationRequest>> {
     holds.into_iter().map(|hold| hold.requests).collect()
 }
 
-/// Runs a conversation's turns in order, until its last handle is gone or `closing` ends.
-async fn run_turns(mut queue: mpsc::Receiver<Job>, closing: CancellationToken) {
+/// Runs a conversation's turns in order, until its last handle is gone or it is `closing` or
+/// `deleted`. Drops `_over` once no turn is left.
+async fn run_turns(
+    mut queue: mpsc::Receiver<Job>,
+    closing: CancellationToken,
+    deleted: CancellationToken,
+    _over: DropGuard,
+) {
     loop {
         let job = tokio::select! {
             biased;
             () = closing.cancelled() => break,
+            () = deleted.cancelled() => break,
             job = queue.recv() => job,
         };
         let Some(job) = job else { return };
-        let conversation = Arc::clone(&job.conversation);
+        let conversation = Arc::downgrade(&job.conversation);
         // On its own task, so a panic ends one turn and not the conversation.
-        if tokio::spawn(job.run()).await.is_err() {
+        if tokio::spawn(job.run()).await.is_err()
+            && let Some(conversation) = conversation.upgrade()
+        {
             conversation.set_running(None);
             let _ = conversation.recover().await;
         }
     }
     queue.close();
+    // Also waits for whoever has reserved a place and writes decisions before taking it.
     while let Some(job) = queue.recv().await {
-        let _ = job.events.send(Err(closed()));
+        let _ = job.events.send(Err(job.conversation.closed()));
     }
 }
 
 impl Job {
     async fn run(self) {
-        // Nobody reads a turn that was dropped while it waited.
+        // Dropped while it waited, so nobody reads this, or its conversation is deleted.
         if self.stop.is_cancelled() {
+            let _ = self.events.send(Err(self.conversation.closed()));
             return;
         }
         self.conversation.set_running(Some(self.stop.clone()));
@@ -362,7 +402,10 @@ impl Job {
         };
         let waiting = self.conversation.waiting().await;
         let outcome = outcome.and_then(|outcome| Ok(Outcome { waiting: waiting?, ..outcome }));
-        let _ = self.events.send(outcome.map(Step::Done));
+        let Self { conversation, events, .. } = self;
+        // Whoever reads the end may close everything and open the store again.
+        drop(conversation);
+        let _ = events.send(outcome.map(Step::Done));
     }
 
     async fn follow(&self) -> Result<Outcome> {

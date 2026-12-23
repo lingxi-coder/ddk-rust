@@ -1,5 +1,8 @@
 //! Conversations, turn by turn: whose history they see, how they stop, queue and wait.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,7 +16,9 @@ use lingxi_graph::core::{
 };
 use lingxi_graph::data_graph::{DataGraph, END, NodeOutput, START};
 use lingxi_graph::model::{ScriptedLlm, ScriptedResponse};
-use lingxi_graph::{Orchestrator, SESSION_BUSY_CODE, SESSION_CLOSED_CODE, Session, Store, answer};
+use lingxi_graph::{
+    Orchestrator, SESSION_BUSY_CODE, SESSION_CLOSED_CODE, STORE_IN_USE_CODE, Session, Store, answer,
+};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
@@ -348,6 +353,61 @@ async fn a_shutdown_finishes_the_running_turn_and_refuses_the_others() {
     assert_eq!(error.code, SESSION_CLOSED_CODE);
 }
 
+#[tokio::test]
+async fn deleting_a_conversation_stops_its_turns_and_closes_its_handles() {
+    let (model, orchestrator, session) = gated().await;
+    let other = orchestrator.session("ana", "2").await.unwrap().send("other").unwrap();
+    model.asked().await;
+    let running = session.send("one").unwrap();
+    model.asked().await;
+    let waiting = session.send("two").unwrap();
+
+    // Asked for while it is deleted, the conversation is a new one.
+    let (deleted, session_after) = soon(async {
+        tokio::join!(orchestrator.delete("ana", "1"), orchestrator.session("ana", "1"))
+    })
+    .await;
+    deleted.unwrap();
+    let new = session_after.unwrap();
+    assert!(new.events().await.unwrap().is_empty());
+
+    assert_eq!(model.dropped.load(Ordering::SeqCst), 1, "the model call was given up");
+    assert!(soon(running.finish()).await.unwrap().stopped);
+    let refused = [soon(waiting.finish()).await.unwrap_err(), session.send("3").err().unwrap()];
+    for error in refused {
+        assert_eq!(error.code, SESSION_CLOSED_CODE);
+        assert!(error.to_string().contains("deleted"), "{error}");
+    }
+
+    model.go.add_permits(2);
+    let outcome = soon(new.send("four").unwrap().finish()).await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("re: four"));
+    assert_eq!(soon(other.finish()).await.unwrap().reply.as_deref(), Some("re: other"));
+
+    orchestrator.delete("ana", "never seen").await.unwrap();
+    assert!(orchestrator.delete("", "1").await.is_err());
+    orchestrator.shutdown().await;
+    let error = orchestrator.delete("ana", "1").await.unwrap_err();
+    assert_eq!(error.code, SESSION_CLOSED_CODE);
+}
+
+#[tokio::test]
+async fn a_conversation_whose_deletion_was_broken_off_can_be_opened_again() {
+    let (model, orchestrator, session) = gated().await;
+    let running = session.send("one").unwrap();
+    model.asked().await;
+    {
+        let mut deletion = pin!(orchestrator.delete("ana", "1"));
+        assert!(futures::poll!(&mut deletion).is_pending(), "it waits for the turn to stop");
+    }
+    let again = soon(orchestrator.session("ana", "1")).await.unwrap();
+    assert!(soon(running.finish()).await.unwrap().stopped);
+    model.go.add_permits(1);
+    let outcome = soon(again.send("two").unwrap().finish()).await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("re: two"));
+    assert_eq!(again.events().await.unwrap().len(), 3);
+}
+
 /// Says when it was called.
 struct Bell(Arc<Notify>);
 
@@ -460,6 +520,7 @@ async fn a_graph_waits_for_a_person_across_restarts() {
     assert_eq!(outcome.waiting.len(), 1);
     let call = &outcome.waiting[0].request;
     assert_eq!((call.tool_name.as_str(), &call.args), ("transfer", &json!({ "amount": 40 })));
+    drop(session);
 
     let session = start().await.session("ana", "1").await.unwrap();
     let waiting = session.waiting().await.unwrap();
@@ -474,6 +535,7 @@ async fn a_graph_waits_for_a_person_across_restarts() {
     assert_eq!(question.args["question"], json!("Who signs?"));
     let error = session.decide(approve).await.err().unwrap();
     assert_eq!(error.code, "session.not_waiting", "a decision counts once");
+    drop(session);
 
     let session = start().await.session("ana", "1").await.unwrap();
     let waiting = session.waiting().await.unwrap();
@@ -485,6 +547,173 @@ async fn a_graph_waits_for_a_person_across_restarts() {
     assert_eq!((teller.requests().len(), assistant.requests().len()), (2, 2));
     let last = results(&session.events().await.unwrap()).pop().unwrap();
     assert_eq!(last, json!({ "paid": "paid 40", "signed": "Ana" }));
+}
+
+/// The database a store keeps in `file`.
+async fn database(file: &Path) -> sqlx::SqliteConnection {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(file);
+    sqlx::ConnectOptions::connect(&options).await.unwrap()
+}
+
+/// How many rows each table of the store in `file` has.
+async fn rows(file: &Path) -> BTreeMap<String, i64> {
+    use sqlx::AssertSqlSafe;
+    let mut store = database(file).await;
+    let tables = "SELECT name FROM sqlite_master WHERE type = 'table'";
+    let tables: Vec<String> = sqlx::query_scalar(tables).fetch_all(&mut store).await.unwrap();
+    let mut rows = BTreeMap::new();
+    for table in tables {
+        let count = AssertSqlSafe(format!("SELECT count(*) FROM \"{table}\""));
+        let count = sqlx::query_scalar(count).fetch_one(&mut store).await.unwrap();
+        rows.insert(table, count);
+    }
+    rows
+}
+
+#[tokio::test]
+async fn deleting_a_conversation_leaves_nothing_of_it_to_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("conversations.db");
+    for (store, file) in
+        [(Store::in_memory(), None), (Store::open(&file).await.unwrap(), Some(&file))]
+    {
+        let transfer = Arc::new(Transfer::default());
+        let teller = model((0..2).map(|_| calls("transfer", json!({ "amount": 7 }))));
+        let pays = || ScriptedResponse::from(calls_as("call_0", "transfer", json!({"amount": 40})));
+        let assistant = model([
+            calls("payout", json!({ "order": "pay" })),
+            calls("payout", json!({ "order": "pay" })),
+            pays(),
+            says("moved"),
+            pays(),
+            pays(),
+            says("moved"),
+        ]);
+        let assistant = agent("assistant", assistant)
+            .tool(Arc::new(payout(&store, teller, transfer.clone())))
+            .tool(transfer.clone())
+            .require_tool_confirmation("transfer");
+        let orchestrator = orchestrator(assistant, &store);
+        let moved = || transfer.0.load(Ordering::SeqCst);
+        let approve = |outcome: lingxi_graph::Outcome| {
+            [(outcome.waiting.last().unwrap().fingerprint.clone(), ToolApproval::approve())]
+        };
+
+        // Another conversation, which waits in a graph.
+        let other = orchestrator.session("ana", "10").await.unwrap();
+        other.send("pay").unwrap().finish().await.unwrap();
+        let before = match file {
+            Some(file) => rows(file).await,
+            None => BTreeMap::new(),
+        };
+
+        // One that waits in a graph, has moved money, and has a decision nobody took.
+        let session = orchestrator.session("ana", "1").await.unwrap();
+        assert_eq!(session.send("pay").unwrap().finish().await.unwrap().waiting.len(), 1);
+        let outcome = session.send("move 40").unwrap().finish().await.unwrap();
+        session.decide(approve(outcome)).await.unwrap().finish().await.unwrap();
+        assert_eq!(moved(), 1);
+        let outcome = session.send("move 40").unwrap().finish().await.unwrap();
+        drop(session.decide(approve(outcome)).await.unwrap());
+
+        orchestrator.delete("ana", "1").await.unwrap();
+        if let Some(file) = file {
+            assert_eq!(rows(file).await, before);
+        }
+
+        // The next one of its name asks again, and does what is approved.
+        let session = orchestrator.session("ana", "1").await.unwrap();
+        assert!(session.events().await.unwrap().is_empty());
+        assert!(session.waiting().await.unwrap().is_empty());
+        let outcome = session.send("move 40").unwrap().finish().await.unwrap();
+        assert_eq!((outcome.waiting.len(), moved()), (1, 1));
+        session.decide(approve(outcome)).await.unwrap().finish().await.unwrap();
+        assert_eq!(moved(), 2);
+        assert_eq!(other.waiting().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn what_a_deleted_conversation_was_writing_is_deleted_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("conversations.db");
+    let store = Store::open(&file).await.unwrap();
+    let (started, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (starts, goes) = (Arc::clone(&started), Arc::clone(&go));
+    let graph = DataGraph::builder("work")
+        .channels(&["topic"])
+        .node_fn("first", move |_| {
+            let (starts, goes) = (Arc::clone(&starts), Arc::clone(&goes));
+            async move {
+                starts.notify_one();
+                goes.notified().await;
+                Ok(NodeOutput::new().with_update("topic", json!("private")))
+            }
+        })
+        .node_fn("second", |_| std::future::pending())
+        .edge(START, "first")
+        .edge("first", "second")
+        .edge("second", END)
+        .checkpointer_arc(store.checkpointer())
+        .build()
+        .unwrap();
+    let topic = json!({ "type": "object", "properties": { "topic": { "type": "string" } } });
+    let assistant = agent("assistant", model([calls("work", json!({ "topic": "x" }))]))
+        .tool(Arc::new(GraphTool::new(graph, topic).unwrap()));
+    let orchestrator = orchestrator(assistant, &store);
+    let before = rows(&file).await;
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    let _turn = session.send("work").unwrap();
+    soon(started.notified()).await;
+
+    // Another writer keeps the graph's checkpoint waiting, longer than what is written after it.
+    let mut other = database(&file).await;
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut other).await.unwrap();
+    go.notify_one();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        sqlx::query("ROLLBACK").execute(&mut other).await.unwrap();
+    };
+    let (deleted, ()) =
+        soon(async { tokio::join!(orchestrator.delete("ana", "1"), release) }).await;
+    deleted.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rows(&file).await, before);
+}
+
+#[tokio::test]
+async fn a_file_belongs_to_one_store_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("conversations.db");
+    let store = Store::open(&file).await.unwrap();
+    let session = orchestrator(agent("assistant", model([says("hello")])), &store)
+        .session("ana", "1")
+        .await
+        .unwrap();
+    drop(store);
+    let turn = session.send("hi").unwrap();
+    drop(session);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&file, dir.path().join("link.db")).unwrap();
+    for name in [
+        "conversations.db",
+        #[cfg(unix)]
+        "link.db",
+    ] {
+        let error = Store::open(dir.path().join(name)).await.err().unwrap();
+        assert_eq!(error.code, STORE_IN_USE_CODE, "{name}");
+    }
+    // Once the last turn is over, nothing uses it any more.
+    turn.finish().await.unwrap();
+
+    // The same goes for an orchestrator that has shut down.
+    let store = Store::open(&file).await.unwrap();
+    let orchestrator = orchestrator(agent("assistant", model([])), &store);
+    drop(store);
+    assert!(Store::open(&file).await.is_err());
+    orchestrator.shutdown().await;
+    Store::open(&file).await.unwrap();
 }
 
 #[tokio::test]
@@ -659,6 +888,7 @@ async fn an_approved_call_that_was_broken_off_waits_again_and_is_not_repeated() 
             assert!(session.stop());
             let outcome = soon(turn.finish()).await.unwrap();
             assert!(outcome.stopped, "{case}");
+            drop(session);
             outcome.waiting
         } else {
             drop(session);

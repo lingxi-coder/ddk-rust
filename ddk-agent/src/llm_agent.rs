@@ -2230,14 +2230,9 @@ impl ToolContext for AgentToolContext {
     /// (spec 3.1 §7.12). Any other call uses the trait's default form.
     fn idempotency_key(&self) -> String {
         self.idempotency_key.clone().unwrap_or_else(|| {
-            format!(
-                "{}/{}/{}/{}/{}",
-                self.app_name(),
-                self.user_id(),
-                self.session_id(),
-                self.invocation_id(),
-                self.function_call_id
-            )
+            let session =
+                ddk_core::session_ledger_prefix(self.app_name(), self.user_id(), self.session_id());
+            format!("{session}{}/{}", self.invocation_id(), self.function_call_id)
         })
     }
 

@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, removal of a session's records).
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ddk_core::{
@@ -192,5 +192,14 @@ impl ActionLedger for PostgresActionLedger {
                 .try_get::<Option<DateTime<Utc>>, _>("completed_at")
                 .map_err(|e| corrupt("completed_at", e))?,
         }))
+    }
+
+    async fn delete_prefix(&self, prefix: &str) -> Result<()> {
+        sqlx::query("DELETE FROM adk_action_ledger WHERE starts_with(idempotency_key, $1)")
+            .bind(prefix)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| ledger_error(format!("action ledger delete failed: {e}")))?;
+        Ok(())
     }
 }

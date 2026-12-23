@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, forgetting a session's approvals).
 //! Governed tool execution.
 //!
 //! Every agent runs a tool call through [`authorize_tool_call`] after all plugin and
@@ -1115,6 +1115,16 @@ pub trait ApprovalStore: std::fmt::Debug + Send + Sync {
         }))
     }
 
+    /// Forgets the calls in `scope` that wait for a decision, and the decisions nobody took,
+    /// as when the session is deleted. Requests stored with
+    /// [`create_request`](Self::create_request) stay.
+    ///
+    /// The default reports `approval.store_unsupported`.
+    async fn clear(&self, scope: &ApprovalScope) -> Result<()> {
+        let _ = scope;
+        Err(crate::approval::store_unsupported("clear"))
+    }
+
     /// Stores a new [`ApprovalRequest`] unless one with the same ID exists, and returns
     /// the stored request: `request` when it was created, otherwise the existing one,
     /// unchanged.
@@ -1271,6 +1281,11 @@ impl ApprovalStore for InMemoryApprovalStore {
             return Ok(None);
         };
         Ok(entries.decisions.remove(fingerprint).filter(|approval| approval.is_live(Utc::now())))
+    }
+
+    async fn clear(&self, scope: &ApprovalScope) -> Result<()> {
+        self.scopes.write().await.remove(scope);
+        Ok(())
     }
 
     async fn has_decision(&self, scope: &ApprovalScope, fingerprint: &str) -> Result<bool> {

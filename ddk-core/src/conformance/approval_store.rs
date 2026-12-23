@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, forgetting a session's approvals).
 //! Conformance cases for [`ApprovalStore`] backends.
 //!
 //! | Case | Contract |
@@ -18,6 +18,7 @@
 //! | [`requests_list_by_session`] | `list_requests` filtered by session (application, user and session ID) returns that session's requests alone, in order and by page, however many requests of other sessions list first (spec 3.3 §10 C1) |
 //! | [`delegations_round_trip`] | Delegations are stored, replaced by ID, listed per delegate by ID, and deleted once |
 //! | [`approval_requests_survive_a_restart`] | Requests and delegations read back unchanged after a restart |
+//! | [`clear_forgets_one_session`] | `clear` removes a session's pending calls and its decisions, and no other session's |
 //! | [`evidence_round_trips`] | A held call's evidence and a request's evidence read back unchanged after a restart; a decision binds to the evidence digest |
 //!
 //! Every request carries an [`ActingContext`] and a [`ToolOrigin`], and the cases compare
@@ -313,6 +314,39 @@ pub async fn concurrent_take_has_one_winner<H: ApprovalStoreHarness + ?Sized>(ha
         }
     }
     assert_eq!(taken, [ToolConfirmationDecision::Approve], "exactly one take wins");
+}
+
+/// `clear` removes what waits and what was decided in one session. A session of the same
+/// name that starts afterwards is asked again, and other sessions keep theirs.
+pub async fn clear_forgets_one_session<H: ApprovalStoreHarness + ?Sized>(harness: &H) {
+    let store = harness.open().await;
+    let scope = scope();
+    let others = [
+        ApprovalScope::new(&scope.app_name, &scope.user_id, unique("session")),
+        ApprovalScope::new(&scope.app_name, unique("user"), &scope.session_id),
+        ApprovalScope::new(unique("app"), &scope.user_id, &scope.session_id),
+    ];
+    let waiting = request(10, "call-1");
+    let decided = request(20, "call-2").fingerprint();
+    for scope in others.iter().chain([&scope]) {
+        store.record_pending(scope, &waiting).await.expect("record");
+        store.decide(scope, &decided, ToolApproval::approve()).await.expect("decide");
+    }
+
+    store.clear(&scope).await.expect("clear");
+
+    let store = harness.open().await;
+    assert_eq!(pending(&*store, &scope).await, [], "nothing waits");
+    assert_eq!(take(&*store, &scope, &decided).await, None, "the decision is gone");
+    for other in &others {
+        assert_eq!(pending(&*store, other).await.len(), 1, "{other:?}");
+        assert_eq!(
+            take(&*store, other, &decided).await,
+            Some(ToolConfirmationDecision::Approve),
+            "{other:?}"
+        );
+    }
+    store.clear(&scope).await.expect("nothing to forget is no error");
 }
 
 /// Pending requests and decisions read back unchanged through a new handle.

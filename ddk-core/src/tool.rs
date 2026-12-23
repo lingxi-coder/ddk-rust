@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in idempotency keys).
 use crate::{
     CallbackContext, Event, EventActions, LlmRequest, Memory, MemoryEntry, ReadonlyContext, Result,
     RunConfig, Session,
@@ -473,7 +473,8 @@ pub trait ToolContext: CallbackContext {
     fn function_call_id(&self) -> &str;
     /// Returns the key that identifies this tool call across retries and replays.
     ///
-    /// The default is `"{app}/{user}/{session}/{invocation}/{function_call_id}"`.
+    /// The default is `"{app}/{user}/{session}/{invocation}/{function_call_id}"`, with the
+    /// first three as in [`session_ledger_prefix`](crate::session_ledger_prefix).
     /// Every attempt of one call shares the key and no other call has it, so a
     /// tool can pass it to a downstream API that accepts an idempotency key, and
     /// the [`ActionLedger`](crate::ActionLedger) records non-idempotent calls
@@ -488,14 +489,9 @@ pub trait ToolContext: CallbackContext {
     /// }
     /// ```
     fn idempotency_key(&self) -> String {
-        format!(
-            "{}/{}/{}/{}/{}",
-            self.app_name(),
-            self.user_id(),
-            self.session_id(),
-            self.invocation_id(),
-            self.function_call_id()
-        )
+        let session =
+            crate::session_ledger_prefix(self.app_name(), self.user_id(), self.session_id());
+        format!("{session}{}/{}", self.invocation_id(), self.function_call_id())
     }
     /// Get the current event actions. Returns an owned copy for thread safety.
     fn actions(&self) -> EventActions;

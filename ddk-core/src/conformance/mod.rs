@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, removal of a session).
 //! Conformance suites for the durable stores behind safe actions and the durable runtime.
 //!
 //! Every store backend — the in-memory ones here, the SQL, Redis, MongoDB, Neo4j, and
@@ -202,6 +202,11 @@ macro_rules! action_ledger_conformance_tests {
         async fn action_outcomes_are_write_once() {
             $crate::conformance::action_ledger::outcomes_are_write_once(&$harness).await;
         }
+        $(#[$attr])*
+        #[::tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn action_delete_prefix_removes_one_session() {
+            $crate::conformance::action_ledger::delete_prefix_removes_one_session(&$harness).await;
+        }
     };
 }
 
@@ -256,6 +261,11 @@ macro_rules! approval_store_conformance_tests {
         #[::tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn approval_records_survive_a_restart() {
             $crate::conformance::approval_store::records_survive_a_restart(&$harness).await;
+        }
+        $(#[$attr])*
+        #[::tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn approval_clear_forgets_one_session() {
+            $crate::conformance::approval_store::clear_forgets_one_session(&$harness).await;
         }
         $(#[$attr])*
         #[::tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1,16 +1,16 @@
 //! The agent people talk to, and the conversations it holds.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::fs::File;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use ddk_core::{Agent, ErrorCategory, Result, RunConfig};
 use ddk_runner::Runner;
 use ddk_session::CreateRequest;
-use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::session::{Conversation, Session, closed};
+use crate::session::{Conversation, Session, shut_down};
 use crate::store::Store;
 
 /// Runs conversations with one agent, the orchestrator, which calls graphs, and any other tool
@@ -76,15 +76,23 @@ use crate::store::Store;
 /// ```
 pub struct Orchestrator {
     app: Arc<App>,
-    open: Mutex<HashMap<(String, String), Weak<Conversation>>>,
-    turns: TaskTracker,
+    /// The conversations in use, by user and ID.
+    open: Mutex<HashMap<(String, String), Arc<Slot>>>,
+    /// What still writes to the store.
+    work: TaskTracker,
 }
+
+/// Where a conversation in use is found. The lock is held while it is opened or deleted, which
+/// holds up no other conversation.
+type Slot = tokio::sync::Mutex<Weak<Conversation>>;
 
 /// What every conversation of an orchestrator shares.
 pub(crate) struct App {
     pub(crate) name: String,
     pub(crate) runner: Runner,
     pub(crate) store: Store,
+    /// The lock of the store's file, held until the orchestrator has shut down.
+    lock: Mutex<Option<Arc<File>>>,
     /// Cancelled once no more turns are taken.
     pub(crate) closing: CancellationToken,
 }
@@ -99,7 +107,7 @@ impl Orchestrator {
     pub fn new(
         app: impl Into<String>,
         agent: Arc<dyn Agent>,
-        store: Store,
+        mut store: Store,
         rules: RunConfig,
     ) -> Result<Self> {
         let name = app.into();
@@ -111,8 +119,9 @@ impl Orchestrator {
             .approval_store(Arc::clone(&store.approvals))
             .run_config(rules)
             .build()?;
-        let app = App { name, runner, store, closing: CancellationToken::new() };
-        Ok(Self { app: Arc::new(app), open: Mutex::default(), turns: TaskTracker::new() })
+        let lock = Mutex::new(store.lock.take());
+        let app = App { name, runner, store, lock, closing: CancellationToken::new() };
+        Ok(Self { app: Arc::new(app), open: Mutex::default(), work: TaskTracker::new() })
     }
 
     /// The conversation `id` of `user`, which starts empty when it does not exist yet.
@@ -126,13 +135,18 @@ impl Orchestrator {
     /// Returns an error when `user` or `id` is empty, when the store fails, or after
     /// [`shutdown`](Self::shutdown).
     pub async fn session(&self, user: &str, id: &str) -> Result<Session> {
-        let mut open = self.open.lock().await;
+        let _work = self.work.token();
+        let slot = self.slot(user, id);
+        let mut slot = slot.lock().await;
         if self.app.closing.is_cancelled() {
-            return Err(closed());
+            return Err(shut_down());
         }
-        let key = (user.to_string(), id.to_string());
-        if let Some(conversation) = open.get(&key).and_then(Weak::upgrade) {
-            return Ok(Session(conversation));
+        if let Some(conversation) = slot.upgrade() {
+            if !conversation.is_deleted() {
+                return Ok(Session(conversation));
+            }
+            // A deletion that was broken off may have left it stopping.
+            conversation.close().await;
         }
         let created = self
             .app
@@ -153,20 +167,61 @@ impl Orchestrator {
             }
             Err(error) => return Err(error),
         }
-        self.turns.spawn(turns);
-        open.retain(|_, conversation| conversation.strong_count() > 0);
-        open.insert(key, Arc::downgrade(&conversation));
+        self.work.spawn(turns);
+        *slot = Arc::downgrade(&conversation);
         Ok(Session(conversation))
     }
 
-    /// Takes no more turns, waits for the ones that run, and closes the agent's tools.
+    fn slot(&self, user: &str, id: &str) -> Arc<Slot> {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (user.to_string(), id.to_string());
+        if let Some(slot) = open.get(&key) {
+            return Arc::clone(slot);
+        }
+        // A slot that someone else holds is about to be used.
+        open.retain(|_, slot| {
+            Arc::get_mut(slot).is_none_or(|slot| slot.get_mut().strong_count() > 0)
+        });
+        Arc::clone(open.entry(key).or_default())
+    }
+
+    /// Deletes the conversation `id` of `user` and everything that belongs to it: what was
+    /// said and done, the calls that wait for a person and the decisions about them, the
+    /// record of its tool calls, and what its graphs saved in the store's checkpointer.
+    ///
+    /// Its turns are stopped first, and its handles are of no use afterwards.
+    /// [`session`](Self::session) starts it anew. A conversation that does not exist is
+    /// deleted already.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `user` or `id` is empty, after [`shutdown`](Self::shutdown), or
+    /// when the store fails. The conversation is then not deleted, or in part, until this is
+    /// called again.
+    pub async fn delete(&self, user: &str, id: &str) -> Result<()> {
+        let _work = self.work.token();
+        let slot = self.slot(user, id);
+        let slot = slot.lock().await;
+        if self.app.closing.is_cancelled() {
+            return Err(shut_down());
+        }
+        if let Some(conversation) = slot.upgrade() {
+            conversation.close().await;
+        }
+        self.app.store.delete(&self.app.name, user, id).await
+    }
+
+    /// Takes no more turns, waits for the ones that run, and closes the agent's tools. Its
+    /// store's file can be [opened](Store::open) again then, unless a clone of the store is
+    /// left.
     ///
     /// Turns that have not started end with an error. [Stop](Session::stop) a conversation
     /// first to end its running turn early.
     pub async fn shutdown(&self) {
         self.app.closing.cancel();
-        self.turns.close();
-        self.turns.wait().await;
+        self.work.close();
+        self.work.wait().await;
         self.app.runner.close().await;
+        *self.app.lock.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
