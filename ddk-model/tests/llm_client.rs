@@ -331,8 +331,8 @@ async fn tool_answers_are_sent_in_the_order_of_the_calls() {
 
 #[tokio::test]
 async fn a_turn_changed_after_the_model_wrote_it_is_sent_as_changed() {
-    let answers = || Reply::Answer(says(&["ok"]));
-    let (model, http) = model([Reply::Answer(calls_two_tools()), answers(), answers()]);
+    let ok = || Reply::Answer(says(&["ok"]));
+    let (model, http) = model([Reply::Answer(calls_two_tools()), ok(), ok(), ok()]);
     let history = after_tools(&model).await;
 
     // One call removed and the other's input changed: the reasoning still returns.
@@ -345,6 +345,16 @@ async fn a_turn_changed_after_the_model_wrote_it_is_sent_as_changed() {
         }
     }
     all(&model, ask(cut), true).await;
+    // The agent gave the second call another ID: it goes by that one in both places.
+    let mut renamed = history.clone();
+    for part in renamed.iter_mut().flat_map(|content| &mut content.parts) {
+        if let Part::FunctionCall { id, .. } | Part::FunctionResponse { id, .. } = part
+            && id.as_deref() == Some("toolu_2")
+        {
+            *id = Some("toolu_2_2".into());
+        }
+    }
+    all(&model, ask(renamed), true).await;
     // Text rewritten, by a hook for example: the change is sent, in the text's place.
     let mut rewritten = history;
     for part in &mut rewritten[1].parts {
@@ -360,6 +370,10 @@ async fn a_turn_changed_after_the_model_wrote_it_is_sent_as_changed() {
     assert_eq!(turn[0]["data"], "SEALED");
     assert_eq!(turn[2]["input"], json!({"city": "Lyon"}));
     let turn = sent[2]["messages"][1]["content"].as_array().unwrap();
+    assert_eq!((turn.len(), &turn[0]["data"]), (4, &json!("SEALED")));
+    assert_eq!((&turn[2]["id"], &turn[3]["id"]), (&json!("toolu_1"), &json!("toolu_2_2")));
+    assert_eq!(sent[2]["messages"][2]["content"][1]["tool_use_id"], "toolu_2_2");
+    let turn = sent[3]["messages"][1]["content"].as_array().unwrap();
     assert_eq!(turn.len(), 4);
     assert_eq!((&turn[0]["data"], &turn[1]["text"]), (&json!("SEALED"), &json!("[removed]")));
     assert_eq!((&turn[2]["id"], &turn[3]["id"]), (&json!("toolu_1"), &json!("toolu_2")));
@@ -539,6 +553,35 @@ async fn deepseek_and_kimi_get_their_reasoning_back() {
         all(&model, ask(vec![Content::new("user").with_text("hello"), turn, answer]), true).await;
         let sent = &http.bodies.lock().unwrap()[1]["messages"][1];
         assert_eq!(sent["reasoning_content"], "Look it up.", "{name}: {sent}");
+    }
+}
+
+#[tokio::test]
+async fn calls_a_server_sends_without_an_id_get_one_each() {
+    let call = |index, city| {
+        let arguments = json!({"city": city}).to_string();
+        json!({"index":index,"type":"function",
+            "function":{"name":"weather","arguments":arguments}})
+    };
+    let (model, http) = served(
+        profile("local", "open_ai_chat", "http://localhost:8080/v1"),
+        [
+            chat_says(json!({"tool_calls": [call(0, "Paris"), call(1, "Rome")]})),
+            chat_says(json!({"content": "Clear, and rain."})),
+        ],
+    );
+    let turn = all(&model, hello(), true).await.pop().unwrap().content.unwrap();
+    let ids: Vec<_> = turn.parts.iter().filter_map(call_id).map(str::to_owned).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1] && !ids.contains(&String::new()), "{ids:?}");
+    let mut answers = Content::new("function");
+    answers.parts = vec![answer_to(&ids[1], json!("rain")), answer_to(&ids[0], json!("clear"))];
+    all(&model, ask(vec![Content::new("user").with_text("hello"), turn, answers]), true).await;
+
+    let sent = &http.bodies.lock().unwrap()[1]["messages"];
+    for (at, sky) in ["clear", "rain"].into_iter().enumerate() {
+        assert_eq!(sent[1]["tool_calls"][at]["id"], ids[at]);
+        let answer = &sent[2 + at];
+        assert_eq!((&answer["tool_call_id"], &answer["content"]), (&json!(ids[at]), &json!(sky)));
     }
 }
 

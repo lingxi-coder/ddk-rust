@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, an empty call ID counts as none).
 use crate::error::{AdkError, ErrorCategory, ErrorComponent, Result};
 use serde::{Deserialize, Serialize};
 
@@ -479,8 +479,8 @@ pub enum Part {
 pub const GENERATED_CALL_ID_PREFIX: &str = "adk-call-";
 
 impl Content {
-    /// Gives each function call without an ID a generated one, prefixed with
-    /// [`GENERATED_CALL_ID_PREFIX`]. Calls that carry an ID keep it.
+    /// Gives each function call without an ID, or with an empty one, a generated ID prefixed
+    /// with [`GENERATED_CALL_ID_PREFIX`]. Calls that carry an ID keep it.
     ///
     /// # Example
     ///
@@ -509,7 +509,9 @@ impl Content {
     /// ```
     pub fn assign_call_ids(&mut self) {
         for part in &mut self.parts {
-            if let Part::FunctionCall { id: id @ None, .. } = part {
+            if let Part::FunctionCall { id, .. } = part
+                && id.as_deref().is_none_or(str::is_empty)
+            {
                 *id = Some(format!("{GENERATED_CALL_ID_PREFIX}{}", uuid::Uuid::new_v4().simple()));
             }
         }
@@ -568,6 +570,13 @@ impl Content {
     /// ```
     pub fn has_function_calls(&self) -> bool {
         self.parts.iter().any(|p| matches!(p, Part::FunctionCall { .. }))
+    }
+
+    /// Returns `true` if one of this content's function calls has the ID `id`.
+    pub fn has_function_call_id(&self, id: &str) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::FunctionCall { id: Some(known), .. } if known == id))
     }
 
     /// Returns `true` if this content carries input from its author: a part other than
@@ -797,6 +806,19 @@ mod tests {
         assert!(
             matches!(&content.parts[1], Part::FileData { file_uri, .. } if file_uri == "https://example.com/image.jpg")
         );
+    }
+
+    #[test]
+    fn a_call_with_an_empty_id_is_given_one() {
+        let call = |id: &str| Part::FunctionCall {
+            name: "transfer".into(),
+            args: serde_json::json!({}),
+            id: Some(id.into()),
+            thought_signature: None,
+        };
+        let mut content = Content { role: "model".into(), parts: vec![call(""), call("c1")] };
+        content.assign_call_ids();
+        assert!(!content.has_function_call_id("") && content.has_function_call_id("c1"));
     }
 
     #[test]

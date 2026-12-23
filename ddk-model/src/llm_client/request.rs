@@ -143,7 +143,7 @@ pub(super) fn text_block(text: impl Into<String>) -> ContentBlock {
 }
 
 /// A history written without call ids still pairs each call with its answer by name.
-fn tool_id(id: Option<&str>, name: &str) -> ToolUseId {
+pub(super) fn tool_id(id: Option<&str>, name: &str) -> ToolUseId {
     ToolUseId::from(id.map_or_else(|| format!("call_{name}"), str::to_owned))
 }
 

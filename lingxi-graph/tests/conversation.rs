@@ -31,6 +31,15 @@ fn calls(tool: &str, args: Value) -> ScriptedResponse {
     ScriptedResponse::function_call(tool, args)
 }
 
+/// A call to which the model gives the ID `id`.
+fn calls_as(id: &str, tool: &str, args: Value) -> LlmResponse {
+    let (name, id) = (tool.to_string(), Some(id.to_string()));
+    let parts = vec![Part::FunctionCall { name, args, id, thought_signature: None }];
+    let mut response = LlmResponse::new(Content { role: "model".to_string(), parts });
+    response.turn_complete = true;
+    response
+}
+
 fn model(script: impl IntoIterator<Item = ScriptedResponse>) -> Arc<ScriptedLlm> {
     Arc::new(ScriptedLlm::new("scripted", script))
 }
@@ -109,6 +118,23 @@ async fn a_turn_streams_its_own_events_in_order() {
     }
     assert_eq!(seen, ["call lookup", r#"result {"found":7}"#, "found it"]);
     assert_eq!(turn.finish().await.unwrap().reply.as_deref(), Some("found it"));
+}
+
+#[tokio::test]
+async fn a_model_that_repeats_its_call_ids_has_every_call_answered() {
+    let assistant = model([
+        calls_as("call_0", "lookup", json!({ "id": 1 })).into(),
+        calls_as("call_0", "lookup", json!({ "id": 2 })).into(),
+        says("found both"),
+        calls_as("call_0", "lookup", json!({ "id": 3 })).into(),
+        says("found it"),
+    ]);
+    let assistant = agent("assistant", assistant).tool(Arc::new(Lookup::default()));
+    let session = orchestrator(assistant, &Store::in_memory()).session("ana", "1").await.unwrap();
+    session.send("find 1 and 2").unwrap().finish().await.unwrap();
+    session.send("find 3").unwrap().finish().await.unwrap();
+    let found = results(&session.events().await.unwrap());
+    assert_eq!(found, [1, 2, 3].map(|id| json!({ "found": id })));
 }
 
 #[tokio::test]
@@ -346,16 +372,7 @@ async fn a_turn_does_not_wait_for_its_reader() {
         partial: true,
         ..Default::default()
     };
-    let mut call = lingxi_graph::core::LlmResponse::new(Content {
-        role: "model".to_string(),
-        parts: vec![Part::FunctionCall {
-            name: "bell".to_string(),
-            args: json!({}),
-            id: Some("c1".to_string()),
-            thought_signature: None,
-        }],
-    });
-    call.turn_complete = true;
+    let call = calls_as("c1", "bell", json!({}));
     let chatty = ScriptedResponse::stream((0..500).map(|_| chunk("文")).chain([call]));
     let rang = Arc::new(Notify::new());
     let assistant = agent("assistant", model([chatty, says("done")]));

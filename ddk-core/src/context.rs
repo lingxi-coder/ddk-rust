@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID).
 use crate::identity::{AdkIdentity, AppName, ExecutionIdentity, InvocationId, SessionId, UserId};
 use crate::{AdkError, Agent, Result, ToolApproval, Toolset, types::Content};
 use async_trait::async_trait;
@@ -354,6 +354,16 @@ pub trait Session: Send + Sync {
     /// events itself. The default is `false`.
     fn records_invocation_events(&self) -> bool {
         false
+    }
+    /// Whether a tool call in this session already has the ID `id`, whichever agent made it.
+    ///
+    /// Some providers repeat their call IDs, for example by numbering the calls of each answer.
+    /// The calls of a session are told apart by ID, so an agent gives a new call whose ID is
+    /// taken another one. The default looks in
+    /// [`conversation_history`](Self::conversation_history). Implementations backed by an event
+    /// log look at every event, also at those a compaction covers.
+    fn has_tool_call(&self, id: &str) -> bool {
+        self.conversation_history().iter().any(|content| content.has_function_call_id(id))
     }
     /// Returns the tool calls `agent_name` holds for confirmation on `branch`.
     ///

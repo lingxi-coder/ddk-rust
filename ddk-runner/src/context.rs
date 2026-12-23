@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID,
+// answers in the order of their calls).
 use async_trait::async_trait;
 use ddk_core::{
     AdkIdentity, Agent, AppName, Artifacts, CallbackContext, Content, Event, ExecutionIdentity,
@@ -515,7 +516,48 @@ fn close_interrupted_tool_calls(history: Vec<HistoryContent>) -> Vec<Content> {
         }
     }
 
+    answer_in_call_order(&mut normalized);
     normalized
+}
+
+/// Puts the answers that follow a turn's calls in the order of the calls.
+///
+/// Calls that run at once end in any order, and the session has their answers in that order. The
+/// run itself went on from them in the order of the calls. Which answer is whose may show only
+/// in that order: an agent removes the IDs it generated before its model sees them.
+fn answer_in_call_order(history: &mut [Content]) {
+    for turn in 0..history.len() {
+        let (turns, later) = history.split_at_mut(turn + 1);
+        let calls: Vec<_> = turns[turn]
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::FunctionCall { id: Some(id), .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        if calls.len() < 2 {
+            continue;
+        }
+        let call = |part: &Part| match part {
+            Part::FunctionResponse { id: Some(id), .. } => {
+                calls.iter().position(|call| *call == id)
+            }
+            _ => None,
+        };
+        let mut places: Vec<_> = later
+            .iter_mut()
+            .take_while(|content| content.parts.iter().all(|part| call(part).is_some()))
+            .flat_map(|content| &mut content.parts)
+            .collect();
+        if !places.is_sorted_by_key(|part| call(part)) {
+            let mut answers: Vec<_> = places.iter().map(|part| (**part).clone()).collect();
+            answers.sort_by_key(call);
+            for (place, answer) in places.iter_mut().zip(answers) {
+                **place = answer;
+            }
+        }
+    }
 }
 
 /// Rearranges a history whose newest turn answers long-running calls after something else
@@ -653,6 +695,14 @@ impl ddk_core::Session for MutableSession {
 
     fn records_invocation_events(&self) -> bool {
         true
+    }
+
+    fn has_tool_call(&self, id: &str) -> bool {
+        self.read_events(|events| {
+            // A streamed call is also in the complete event that follows.
+            let complete = events.iter().filter(|event| !event.llm_response.partial);
+            complete.filter_map(Event::content).any(|content| content.has_function_call_id(id))
+        })
     }
 
     fn held_tool_calls(&self, agent_name: &str, branch: &str) -> Vec<ddk_core::HeldToolCall> {
@@ -1258,6 +1308,41 @@ mod snapshot_tests {
         );
         assert_eq!(identity, ("session", "app", "user"));
         assert_eq!(ddk_core::State::get(&session, "topic"), Some(serde_json::json!("billing")));
+    }
+
+    #[test]
+    fn a_session_knows_every_call_it_has_a_complete_event_of() {
+        let session =
+            MutableSession::new(Arc::new(CountingSession::new(&Arc::default(), &Arc::default())));
+        let called = |author: &str, id: &str, partial: bool| {
+            let mut event = Event::new("inv-1");
+            event.author = author.into();
+            event.llm_response.partial = partial;
+            event.set_content(Content {
+                role: "model".into(),
+                parts: vec![Part::FunctionCall {
+                    name: "transfer".into(),
+                    args: serde_json::json!({}),
+                    id: Some(id.into()),
+                    thought_signature: None,
+                }],
+            });
+            event
+        };
+        session.append_event(called("one", "compacted", false));
+        let mut compaction = Event::new("inv-1");
+        compaction.actions.compaction = Some(ddk_core::EventCompaction {
+            start_timestamp: compaction.timestamp,
+            end_timestamp: compaction.timestamp,
+            compacted_content: Content::new("model").with_text("summary"),
+        });
+        session.append_event(compaction);
+        session.append_event(called("another", "other-agent", false));
+        session.append_event(called("one", "streaming", true));
+
+        let known = ["compacted", "other-agent", "streaming", "never"]
+            .map(|id| ddk_core::Session::has_tool_call(&session, id));
+        assert_eq!(known, [true, true, false, false]);
     }
 
     #[test]

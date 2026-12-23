@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 本机的 OpenAI 兼容服务用 `LlmClientModel::openai_compatible("http://127.0.0.1:11434/v1", "qwen3:4b")` 接入，不需要密钥。
 - 其他自建服务用自定义 `ProviderProfile`。走 Anthropic 协议时，模型要在 `metadata.applicationOutputTokens` 写明输出上限。
 - 限流、过载、超时和断线会重试，默认 3 次，用 `with_retry` 调整。一旦已经收到部分回答就不再重发。
+- 服务没有给出工具调用 ID 时自动补上。
 - Anthropic 模型默认标记 5 分钟的提示词缓存，用 `with_prompt_cache` 调整。
 
 ## 思考

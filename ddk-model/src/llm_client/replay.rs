@@ -42,14 +42,12 @@ pub(super) fn restore(parts: &[Part]) -> Option<Vec<ContentBlock>> {
     })?;
     let mut text = String::new();
     let mut thoughts = 0;
-    let mut calls: Vec<(&str, &str, &Value)> = Vec::new();
+    let mut calls: Vec<(Option<&str>, &str, &Value)> = Vec::new();
     for part in parts {
         match part {
             Part::Text { text: more } => text.push_str(more),
             Part::Thinking { .. } => thoughts += 1,
-            Part::FunctionCall { name, args, id, .. } => {
-                calls.push((id.as_deref().unwrap_or_default(), name, args));
-            }
+            Part::FunctionCall { name, args, id, .. } => calls.push((id.as_deref(), name, args)),
             _ => {}
         }
     }
@@ -60,15 +58,29 @@ pub(super) fn restore(parts: &[Part]) -> Option<Vec<ContentBlock>> {
     if blocks.iter().filter_map(block_text).collect::<String>().trim() != text.trim() {
         rewrite(&mut blocks, text);
     }
-    blocks.retain_mut(|block| {
-        let ContentBlock::ToolUse { id, name, input, .. } = block else { return true };
-        let same = |(call, called, _): &(&str, &str, _)| *call == id.as_str() && *called == name;
-        let Some(at) = calls.iter().position(same) else { return false };
-        let (_, _, args) = calls.swap_remove(at);
-        if serde_json::to_value(&*input).ok().as_ref() != Some(args) {
-            *input = payload(args);
+    // Each call goes with the block of its ID. An agent gives a call whose ID is taken another
+    // one, so a call no block has the ID of goes with the next block that calls its tool.
+    let mut called = vec![false; blocks.len()];
+    for by_id in [true, false] {
+        for (block, called) in blocks.iter_mut().zip(&mut called).filter(|(_, called)| !**called) {
+            let ContentBlock::ToolUse { id, name, input, .. } = block else { continue };
+            let same = |(call, tool, _): &(Option<&str>, &str, _)| {
+                *tool == name && (!by_id || *call == Some(id.as_str()))
+            };
+            let Some(at) = calls.iter().position(same) else { continue };
+            let (call, _, args) = calls.remove(at);
+            *called = true;
+            if !by_id {
+                *id = request::tool_id(call, name);
+            }
+            if serde_json::to_value(&*input).ok().as_ref() != Some(args) {
+                *input = payload(args);
+            }
         }
-        true
+    }
+    let mut called = called.into_iter();
+    blocks.retain(|block| {
+        called.next() == Some(true) || !matches!(block, ContentBlock::ToolUse { .. })
     });
     // A call left over is one the model did not write, so the copy cannot stand for the turn.
     calls.is_empty().then_some(blocks)

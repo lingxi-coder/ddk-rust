@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID).
 #[cfg(feature = "skills")]
 use crate::skill_shim::load_skill_index;
 use crate::skill_shim::{SelectionPolicy, SkillIndex};
@@ -375,6 +375,12 @@ impl Session for HistoryTrackingSession {
 
     fn records_invocation_events(&self) -> bool {
         self.delegates()
+    }
+
+    fn has_tool_call(&self, id: &str) -> bool {
+        let history = self.history.read().unwrap_or_else(|e| e.into_inner());
+        history.contents.iter().any(|content| content.has_function_call_id(id))
+            || self.parent_ctx.session().has_tool_call(id)
     }
 
     fn held_tool_calls(&self, agent_name: &str, branch: &str) -> Vec<ddk_core::HeldToolCall> {

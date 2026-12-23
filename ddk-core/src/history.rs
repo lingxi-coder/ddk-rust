@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, call IDs that hold a dot).
 //! Building model history from session events.
 //!
 //! An agent's model request carries the conversation as the agent sees it. Its own turns go
@@ -262,12 +262,12 @@ pub fn is_tool_branch_event(
             None => return false,
         }
     };
-    !below.is_empty()
-        && below.split('.').any(|segment| {
-            segment
-                .rsplit_once('@')
-                .is_some_and(|(tool, id)| !tool.is_empty() && call_ids.contains(id))
-        })
+    below.match_indices('@').any(|(at, _)| {
+        let (tool, id) = (&below[..at], &below[at + 1..]);
+        // An ID can hold dots of its own, so each one may end it.
+        let mut ends = id.match_indices('.').map(|(dot, _)| dot).chain([id.len()]);
+        !tool.is_empty() && !tool.ends_with('.') && ends.any(|end| call_ids.contains(&id[..end]))
+    })
 }
 
 /// The function call IDs in `events`, for [`is_tool_branch_event`].
@@ -653,5 +653,16 @@ mod tests {
         assert!(!is_tool_branch_event("", "helper@unknown", &calls));
         assert!(!is_tool_branch_event("", "", &calls));
         assert!(!is_tool_branch_event("other", "root.helper@c1", &calls));
+    }
+
+    #[test]
+    fn a_tool_branch_is_recognised_by_a_call_id_that_holds_a_dot() {
+        let calls = HashSet::from(["functions.helper:0".to_string()]);
+        let branch = tool_branch("root", "helper", "functions.helper:0");
+        assert!(is_tool_branch_event("root", &branch, &calls));
+        assert!(is_tool_branch_event("", &format!("{branch}.inner"), &calls));
+        assert!(!is_tool_branch_event(&branch, &format!("{branch}.inner"), &calls));
+        assert!(!is_tool_branch_event("", "root.@functions.helper:0", &calls));
+        assert!(!is_tool_branch_event("", "root.helper@functions.helper:01", &calls));
     }
 }

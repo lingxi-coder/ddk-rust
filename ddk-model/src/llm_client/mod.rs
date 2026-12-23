@@ -289,12 +289,14 @@ impl Llm for LlmClientModel {
                     Err(error) => error,
                     Ok(mut events) => {
                         let mut answer = StreamAccumulator::new();
+                        let mut call_ids = response::CallIds::default();
                         let broken = loop {
-                            let event = match events.next().await {
+                            let mut event = match events.next().await {
                                 None => break None,
                                 Some(Err(error)) => break Some(error),
                                 Some(Ok(event)) => event,
                             };
+                            call_ids.fill_in(&mut event);
                             answer.observe(&event);
                             if stream && let Some(part) = response::delta(&event) {
                                 shown = true;

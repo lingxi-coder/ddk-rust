@@ -1,15 +1,33 @@
 //! An llm-client answer as a `ddk-core` response.
+use std::collections::HashMap;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ddk_core::{
     BuiltinToolUse, CitationMetadata, CitationSource, FinishReason, Part, UsageMetadata,
 };
 use lingxi_llm_client::protocol::{
-    ContentBlock, DocumentSource, ImageSource, JsonPayload, StopReason, StreamEvent, Usage,
-    VideoSource,
+    ContentBlock, DocumentSource, ImageSource, JsonPayload, StopReason, StreamEvent, ToolUseId,
+    Usage, VideoSource,
 };
 use serde_json::Value;
 
 use super::replay::{self, block_text};
+
+/// Gives each tool call of an answer that the server sent without an ID one of its own.
+/// llm-client takes such a call for one that broke off, and an agent tells calls apart by ID.
+#[derive(Default)]
+pub(super) struct CallIds(HashMap<usize, ToolUseId>);
+
+impl CallIds {
+    pub(super) fn fill_in(&mut self, event: &mut StreamEvent) {
+        if let StreamEvent::ToolCallDelta { block, id, .. } = event
+            && id.as_str().is_empty()
+        {
+            let own = || ToolUseId::from(format!("call_{}", uuid::Uuid::new_v4().simple()));
+            id.clone_from(self.0.entry(*block).or_insert_with(own));
+        }
+    }
+}
 
 /// What `event` adds that a caller can show at once.
 pub(super) fn delta(event: &StreamEvent) -> Option<Part> {

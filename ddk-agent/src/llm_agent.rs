@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, an ID of its own for each call).
 use async_stream::stream;
 use async_trait::async_trait;
 use ddk_core::audit_log::{AuditActor, AuditRecordDraft, AuditRecordKind, AuditRecordOutcome};
@@ -26,6 +26,7 @@ use ddk_plugin::{
 #[cfg(feature = "skills")]
 use crate::skill_shim::load_skill_index;
 use crate::{
+    call_ids::CallIds,
     grounding::answer_citations,
     guardrails::{
         Grounding, GuardrailScreen, GuardrailSet, Phase, Screened, ToolGuardrailSet, Warnings,
@@ -4328,6 +4329,7 @@ impl Agent for LlmAgent {
             // pass compacts for and sends once more; set once per model call.
             let mut rejected_as_too_long: Option<ddk_core::AdkError> = None;
             let mut resent_after_compaction = false;
+            let mut call_ids = CallIds::default();
 
             'model_calls: loop {
                 // Cooperative cancellation: exit before starting another turn
@@ -4342,6 +4344,7 @@ impl Agent for LlmAgent {
                     return;
                 }
                 iteration += 1;
+                call_ids.next_answer();
                 if iteration > max_iterations {
                     yield Err(ddk_core::AdkError::agent(
                         format!("Max iterations ({max_iterations}) exceeded")
@@ -4567,6 +4570,12 @@ impl Agent for LlmAgent {
                     accumulated_content = cached_response.content.clone();
                     final_provider_metadata = cached_response.provider_metadata.clone();
                     normalize_option_content(&mut accumulated_content);
+                    call_ids.tell_apart(
+                        accumulated_content.as_mut(),
+                        true,
+                        ctx.session(),
+                        &conversation_history,
+                    );
                     // Text beside a tool call, or in a paused turn, reaches the client and the
                     // session as the final text does, so it is screened too.
                     let mut output_warnings = Warnings::default();
@@ -4821,13 +4830,23 @@ impl Agent for LlmAgent {
                         }
 
                         normalize_option_content(&mut chunk.content);
+                        let whole = !chunk.partial
+                            && chunk
+                                .provider_metadata
+                                .as_ref()
+                                .and_then(|metadata| metadata.get("content_complete"))
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true);
+                        call_ids.tell_apart(
+                            chunk.content.as_mut(),
+                            whole,
+                            ctx.session(),
+                            &conversation_history,
+                        );
 
                         // Accumulate content for conversation history (always needed)
                         if let Some(chunk_content) = chunk.content.clone() {
-                            if !chunk.partial && chunk.provider_metadata.as_ref()
-                                .and_then(|metadata| metadata.get("content_complete"))
-                                .and_then(serde_json::Value::as_bool) == Some(true)
-                            {
+                            if whole {
                                 accumulated_content = Some(chunk_content);
                             } else if let Some(ref mut acc) = accumulated_content {
                                 append_streamed_parts(&mut acc.parts, chunk_content.parts);

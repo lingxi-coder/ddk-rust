@@ -14,6 +14,7 @@
 #![deny(missing_docs)]
 
 mod acting_agent_context;
+mod call_ids;
 pub mod compaction;
 mod custom_agent;
 #[cfg(feature = "graph")]
