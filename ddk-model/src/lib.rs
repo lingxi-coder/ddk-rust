@@ -12,7 +12,7 @@ mod scripted;
 #[cfg(feature = "llm-client")]
 pub use lingxi_llm_client as client;
 #[cfg(feature = "llm-client")]
-pub use llm_client::{LlmClientModel, RetryPolicy};
+pub use llm_client::{LlmClientModel, RetryPolicy, WebSearchResults};
 pub use mock::MockLlm;
 pub use scripted::{SCRIPT_EXHAUSTED_CODE, ScriptedLlm, ScriptedResponse};
 

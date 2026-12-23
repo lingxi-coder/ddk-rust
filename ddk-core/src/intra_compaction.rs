@@ -1,15 +1,16 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name, a provider's copy of a turn not counted).
-//! Auto-compaction: when an agent's history is compacted during a run, the token estimate
-//! that decides it, and the hook an agent calls before each model call.
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, a provider's copy of a turn not counted,
+// the limits of a model, what LingXi's compaction needs to know and tells).
+//! Auto-compaction: when an agent's history is compacted during a run, what a compactor is told
+//! of it, and the hook an agent calls before each model call.
 //!
-//! [`IntraCompactionConfig`] sets the threshold: by default a fraction of the model's
-//! context window ([`Llm::context_window`]), or
-//! [`DEFAULT_TOKEN_THRESHOLD`](crate::intra_compaction::DEFAULT_TOKEN_THRESHOLD) when the model
-//! reports none. [`HistoryCompactor`] is the hook: the runner installs one on
+//! [`HistoryCompactor`] is the hook: the runner installs one on
 //! [`RunConfig::history_compactor`](crate::RunConfig::history_compactor) at the start of each
-//! run, and `LlmAgent` and `CodeActAgent` call it before every model call, and again when the
-//! model rejects a request as longer than its context window
-//! ([`is_context_limit_error`](crate::intra_compaction::is_context_limit_error)).
+//! run. `LlmAgent` calls it before every model call, again when the model rejects a request as
+//! longer than its context window
+//! ([`is_context_limit_error`](crate::intra_compaction::is_context_limit_error)), and when a
+//! person asks for a summary ([`RunConfig::compact`](crate::RunConfig::compact)). By default it
+//! is LingXi's compaction, the crate `ddk-compaction`. [`IntraCompactionConfig`] sets when it
+//! starts.
 //!
 //! The session-level [`EventsCompactionConfig`](crate::EventsCompactionConfig) compacts after
 //! every N invocations instead; both summarize through
@@ -20,19 +21,21 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::{
-    AdkError, Content, ErrorCategory, ErrorComponent, Event, GenerateContentConfig,
-    InvocationContext, Llm, LlmRequest, Part, ToolDeclarations,
+    AdkError, BeforeCompactionResult, Content, ErrorCategory, ErrorComponent, Event,
+    GenerateContentConfig, InvocationContext, Llm, LlmRequest, Part, ToolDeclarations, Toolset,
 };
 
-/// The threshold, in estimated tokens, when the model reports no context window.
+/// The threshold, in tokens, when nothing is known of the model's limits.
 ///
 /// The smallest context window of a current hosted model is about 128,000 tokens; this stays
 /// below it.
 pub const DEFAULT_TOKEN_THRESHOLD: u64 = 100_000;
 
-/// The share of the model's context window a request may reach before it is compacted.
+/// The share of the model's context window a request may reach before a summarizer or a strategy
+/// of the application, or the provider's own compaction, shortens it.
 ///
 /// The rest leaves room for the response and for the error of a character-based estimate.
+/// LingXi's compaction uses more of the window ([`IntraCompactionConfig`]).
 pub const DEFAULT_CONTEXT_WINDOW_FRACTION: f64 = 0.8;
 
 /// The share of the threshold at which a background compaction starts
@@ -41,48 +44,48 @@ pub const DEFAULT_BACKGROUND_FRACTION: f64 = 0.7;
 
 /// When an agent's history is compacted during a run.
 ///
-/// Before each model call, `LlmAgent` and `CodeActAgent` ask the run's
-/// [`HistoryCompactor`] to compact their history once the estimated request
-/// ([`estimate_content_tokens`]) or the prompt size the provider reported for the previous
-/// call passes [`threshold_for`](Self::threshold_for) the model. The runner's compactor
-/// summarizes all but the most recent history entries: at most `overlap_event_count` of
-/// them, within half the threshold.
+/// Before each model call, `LlmAgent` asks the run's [`HistoryCompactor`] to compact its history,
+/// which it does once the request has become too long. The default is on.
 ///
-/// The default is on: the threshold is [`DEFAULT_CONTEXT_WINDOW_FRACTION`] of the model's
-/// context window, or [`DEFAULT_TOKEN_THRESHOLD`] when the model reports none. A fixed
-/// `token_threshold` takes precedence over the window.
+/// The runner's own compactor, LingXi's, goes by the [limits](ContextLimits) of the model: a
+/// request may have 13,000 tokens less than the model takes in, or a tenth less where that is
+/// fewer, and [`DEFAULT_TOKEN_THRESHOLD`] when nothing is known of the model. A
+/// `token_threshold` below that takes precedence. What stays beside the summary is its own
+/// decision too.
+///
+/// A summarizer or a strategy of the application, and a provider that compacts conversations
+/// itself, take their turn at [`threshold_for`](Self::threshold_for) the model's window. They
+/// leave at most `overlap_event_count` of the most recent entries as they are, within half the
+/// threshold.
 ///
 /// # Example
 ///
 /// ```rust
 /// use ddk_core::IntraCompactionConfig;
-/// use ddk_core::intra_compaction::DEFAULT_TOKEN_THRESHOLD;
 ///
-/// // On by default, at 80% of a 1,000,000-token window.
-/// let config = IntraCompactionConfig::default();
-/// assert_eq!(config.threshold_for(Some(1_000_000)), 800_000);
-/// assert_eq!(config.threshold_for(None), DEFAULT_TOKEN_THRESHOLD);
-///
-/// // A fixed threshold, whatever the window.
-/// let fixed = IntraCompactionConfig::at_tokens(50_000);
-/// assert_eq!(fixed.threshold_for(Some(1_000_000)), 50_000);
-///
+/// assert!(IntraCompactionConfig::default().enabled);
 /// assert!(!IntraCompactionConfig::disabled().enabled);
+///
+/// // Earlier than the model would require it.
+/// let config = IntraCompactionConfig::at_tokens(50_000);
+/// assert_eq!(config.threshold_for(Some(1_000_000)), 50_000);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct IntraCompactionConfig {
-    /// Whether history is compacted during a run.
+    /// Whether history is compacted during a run. A summary that a person asks for is written
+    /// all the same.
     pub enabled: bool,
-    /// A fixed threshold in estimated tokens. `None` derives it from the model's context
-    /// window.
+    /// A fixed threshold in tokens. `None` derives it from the limits of the model.
     pub token_threshold: Option<u64>,
     /// The share of the model's context window a request may reach, when `token_threshold`
     /// is `None` and the model reports its window. Values outside `(0, 1]` use
-    /// [`DEFAULT_CONTEXT_WINDOW_FRACTION`].
+    /// [`DEFAULT_CONTEXT_WINDOW_FRACTION`]. LingXi's compaction goes by it only when it is not
+    /// that default.
     pub context_window_fraction: f64,
-    /// The most recent history entries kept as they are, within half the threshold.
+    /// The most recent history entries kept as they are, within half the threshold. LingXi's
+    /// compaction has a rule of its own.
     pub overlap_event_count: usize,
-    /// Characters per token for the estimate (default: 4).
+    /// Characters per token for the estimate (default: 4). LingXi's compaction has its own.
     pub chars_per_token: u32,
     /// Whether a model whose provider compacts conversations itself
     /// ([`Llm::native_compaction`]) writes the summary, in place of the runner's summarizer
@@ -185,10 +188,22 @@ impl IntraCompactionConfig {
         (self.threshold_for(context_window) as f64 * fraction) as u64
     }
 
-    /// The threshold, in estimated tokens, for a model with `context_window` tokens.
+    /// The threshold, in estimated tokens, for a model with `context_window` tokens, where not
+    /// LingXi's compaction but something else shortens the history.
     ///
     /// A fixed `token_threshold` wins; otherwise the window times
     /// `context_window_fraction`, or [`DEFAULT_TOKEN_THRESHOLD`] for an unknown window.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use ddk_core::IntraCompactionConfig;
+    /// use ddk_core::intra_compaction::DEFAULT_TOKEN_THRESHOLD;
+    ///
+    /// let config = IntraCompactionConfig::default();
+    /// assert_eq!(config.threshold_for(Some(1_000_000)), 800_000);
+    /// assert_eq!(config.threshold_for(None), DEFAULT_TOKEN_THRESHOLD);
+    /// ```
     pub fn threshold_for(&self, context_window: Option<u64>) -> u64 {
         if let Some(threshold) = self.token_threshold {
             return threshold;
@@ -206,6 +221,45 @@ impl IntraCompactionConfig {
     }
 }
 
+/// What is known of the tokens a request to a model may have ([`Llm::context_limits`]).
+///
+/// # Example
+///
+/// ```rust
+/// use ddk_core::ContextLimits;
+///
+/// let mut limits = ContextLimits::of_window(Some(400_000));
+/// assert_eq!(limits.input_budget, Some(400_000));
+/// // Longer prompts cost twice as much.
+/// limits.input_budget = Some(272_000);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContextLimits {
+    /// The model's context window.
+    pub window: Option<u64>,
+    /// Whether the application set the window, rather than reading it from a list of models.
+    pub window_is_set: bool,
+    /// The most tokens the provider takes as input, where it says so apart from the window.
+    pub max_input: Option<u64>,
+    /// The input tokens beyond which the provider turns a request down.
+    pub hard_input: Option<u64>,
+    /// The input tokens to stay within. Fewer than [`hard_input`](Self::hard_input) when more
+    /// would cost a higher price or are not recommended.
+    pub input_budget: Option<u64>,
+    /// The tokens set aside for the answer, where it shares the window with the input.
+    pub output_reserve: u64,
+    /// The name of a Claude model that Anthropic serves itself.
+    pub claude: Option<String>,
+}
+
+impl ContextLimits {
+    /// The limits of a model of which only the window is known, or nothing at all.
+    pub fn of_window(window: Option<u64>) -> Self {
+        Self { window, hard_input: window, input_budget: window, ..Self::default() }
+    }
+}
+
 /// Why an agent asks its run's [`HistoryCompactor`] to compact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionTrigger {
@@ -215,6 +269,18 @@ pub enum CompactionTrigger {
     /// ([`is_context_limit_error`]): compacts whatever the estimate says, so the call can be
     /// sent again.
     ContextLimitExceeded,
+    /// A person asked for it ([`RunConfig::compact`](crate::RunConfig::compact)): compacts
+    /// however short the history is.
+    Requested,
+}
+
+/// What the provider counted for an agent's last request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeasuredHistory {
+    /// The entries of the history that the request and its answer cover.
+    pub entries: usize,
+    /// The tokens of both, with those of the instructions and the tools.
+    pub tokens: u64,
 }
 
 /// What an agent asks its run's [`HistoryCompactor`] to compact.
@@ -234,7 +300,7 @@ pub enum CompactionTrigger {
 /// assert_eq!(request.preamble.len(), 1);
 /// assert_eq!(request.reported_prompt_tokens, Some(12_000));
 /// ```
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct HistoryCompactionRequest<'a> {
     /// Contents sent with every request and never compacted, such as the agent's
@@ -252,6 +318,28 @@ pub struct HistoryCompactionRequest<'a> {
     pub tools: Option<&'a ToolDeclarations>,
     /// The generation config of the agent's next request: its thinking and output settings.
     pub config: Option<&'a GenerateContentConfig>,
+    /// What the provider counted for the agent's last request, if the history still begins with
+    /// what it held.
+    pub measured: Option<MeasuredHistory>,
+    /// The error with which the model turned the last request down as too long.
+    pub rejection: Option<&'a AdkError>,
+    /// What the summary has to pay attention to, in the words of the person who asked for it.
+    pub instructions: Option<&'a str>,
+    /// The agent's toolsets, which know what to put back after a compaction
+    /// ([`Toolset::after_compaction`]).
+    pub toolsets: &'a [Arc<dyn Toolset>],
+}
+
+impl std::fmt::Debug for HistoryCompactionRequest<'_> {
+    /// Tells the sizes: the texts are the conversation's.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HistoryCompactionRequest")
+            .field("trigger", &self.trigger)
+            .field("preamble", &self.preamble.len())
+            .field("history", &self.history.len())
+            .field("measured", &self.measured)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> HistoryCompactionRequest<'a> {
@@ -264,6 +352,10 @@ impl<'a> HistoryCompactionRequest<'a> {
             trigger,
             tools: None,
             config: None,
+            measured: None,
+            rejection: None,
+            instructions: None,
+            toolsets: &[],
         }
     }
 
@@ -290,13 +382,95 @@ impl<'a> HistoryCompactionRequest<'a> {
         self.config = config;
         self
     }
+
+    /// What the provider counted for the agent's last request.
+    pub fn with_measured(mut self, measured: Option<MeasuredHistory>) -> Self {
+        self.measured = measured;
+        self
+    }
+
+    /// The error with which the model turned the last request down.
+    pub fn with_rejection(mut self, error: Option<&'a AdkError>) -> Self {
+        self.rejection = error;
+        self
+    }
+
+    /// What the summary has to pay attention to.
+    pub fn with_instructions(mut self, instructions: Option<&'a str>) -> Self {
+        self.instructions = instructions;
+        self
+    }
+
+    /// The agent's toolsets.
+    pub fn with_toolsets(mut self, toolsets: &'a [Arc<dyn Toolset>]) -> Self {
+        self.toolsets = toolsets;
+        self
+    }
+
+    /// Asks the [hooks](crate::InvocationHooks::before_compaction) of the run that `ctx` belongs
+    /// to. Returns [`instructions`](Self::instructions) with what the hooks add to them, or why
+    /// one of them wants no compaction. A hook that fails has no say.
+    pub async fn ask_hooks(
+        &self,
+        ctx: &Arc<dyn InvocationContext>,
+    ) -> std::result::Result<Option<String>, String> {
+        let mut instructions: Vec<_> = self.instructions.map(str::to_owned).into_iter().collect();
+        for hook in &ctx.run_config().invocation_hooks {
+            match hook.before_compaction(ctx.clone(), self.trigger, self.instructions).await {
+                Ok(BeforeCompactionResult::Continue(more)) => instructions.extend(more),
+                Ok(BeforeCompactionResult::Block(reason)) => return Err(reason),
+                Err(error) => tracing::warn!(
+                    error = %error.diagnostics(),
+                    "a hook before a compaction failed"
+                ),
+            }
+        }
+        instructions.retain(|text| !text.trim().is_empty());
+        Ok((!instructions.is_empty()).then(|| instructions.join("\n\n")))
+    }
+
+    /// What goes after `kept`, the entries that stay beside `summary`: what the
+    /// [toolsets](Toolset::after_compaction) give back, then what the
+    /// [hooks](crate::InvocationHooks::after_compaction) of the run say.
+    pub async fn restored(
+        &self,
+        ctx: &Arc<dyn InvocationContext>,
+        kept: &[Content],
+        summary: &str,
+    ) -> Vec<Content> {
+        let config = ctx.run_config();
+        let mut restored = Vec::new();
+        let given = config.runtime_toolsets.iter().map(|given| given.toolset());
+        for toolset in self.toolsets.iter().chain(given) {
+            match toolset.after_compaction(ctx.as_ref(), kept).await {
+                Ok(contents) => restored.extend(contents),
+                Err(error) => tracing::warn!(
+                    toolset.name = %toolset.name(),
+                    error = %error.diagnostics(),
+                    "a toolset could not give back what the agent needs"
+                ),
+            }
+        }
+        for hook in &config.invocation_hooks {
+            match hook.after_compaction(ctx.clone(), self.trigger, summary).await {
+                Ok(text) => {
+                    restored.extend(text.map(|text| crate::history::system_notice(&text)));
+                }
+                Err(error) => tracing::warn!(
+                    error = %error.diagnostics(),
+                    "a hook after a compaction failed"
+                ),
+            }
+        }
+        restored
+    }
 }
 
 /// A compacted history.
 #[derive(Debug, Clone)]
 pub struct CompactedHistory {
     /// What replaces [`HistoryCompactionRequest::history`]: a summary, then the most recent
-    /// entries as they were.
+    /// entries as they were, then what was put back.
     pub history: Vec<Content>,
     /// The event that records the compaction in the session
     /// ([`EventActions::compaction`](crate::EventActions::compaction)), so later runs start
@@ -308,11 +482,12 @@ pub struct CompactedHistory {
 /// Compacts an agent's history before a model call.
 ///
 /// The runner installs one on [`RunConfig::history_compactor`](crate::RunConfig::history_compactor)
-/// at the start of each run, from [`IntraCompactionConfig`] and a summarizer or compaction
-/// strategy. `LlmAgent` and `CodeActAgent` call it before every model call
-/// ([`CompactionTrigger::BeforeModelCall`]) and after a model rejects a request as too long
-/// ([`CompactionTrigger::ContextLimitExceeded`]), up to three times in a row; an agent that
-/// calls a model itself does the same. `Ok(None)` leaves the history as it is.
+/// at the start of each run: LingXi's, or one that uses the application's summarizer or
+/// compaction strategy. `LlmAgent` calls it before every model call
+/// ([`CompactionTrigger::BeforeModelCall`]), after a model rejects a request as too long
+/// ([`CompactionTrigger::ContextLimitExceeded`]), up to three times in a row, and when a person
+/// asks for a summary ([`CompactionTrigger::Requested`]); an agent that calls a model itself does
+/// the same. `Ok(None)` leaves the history as it is.
 ///
 /// A compactor never separates a function response from its call
 /// ([`balanced_content_cut`](crate::history::balanced_content_cut)), keeps a call still held
@@ -361,14 +536,40 @@ pub trait HistoryCompactor: Send + Sync + std::fmt::Debug {
     ///
     /// # Errors
     ///
-    /// An error ends the agent's turn with it. The runner's compactor returns none: a summary
-    /// that fails leaves the history as it is.
+    /// An error ends the agent's turn with it. The runner's compactor returns none before a model
+    /// call: a summary that fails leaves the history as it is. After a request that was too long
+    /// it tells why there is no summary, and so it does when a person asked for one.
     async fn compact(
         &self,
         ctx: Arc<dyn InvocationContext>,
         model: Arc<dyn Llm>,
         request: HistoryCompactionRequest<'_>,
     ) -> crate::Result<Option<CompactedHistory>>;
+}
+
+/// How the summary begins with which an agent goes on in a new context. LingXi's compaction, the
+/// runner's own, writes it.
+pub const CONTINUED_CONVERSATION_OPENING: &str =
+    "This session is being continued from a previous conversation that ran out of context.";
+
+/// Whether `content` is a summary that stands for the earlier part of a conversation, whoever
+/// wrote it.
+///
+/// # Example
+///
+/// ```rust
+/// use ddk_core::Content;
+/// use ddk_core::intra_compaction::{compaction_summary, is_compaction_summary};
+///
+/// assert!(is_compaction_summary(&compaction_summary("Two invoices were found.")));
+/// assert!(!is_compaction_summary(&Content::new("user").with_text("Find the invoices.")));
+/// ```
+pub fn is_compaction_summary(content: &Content) -> bool {
+    is_native_compaction(content)
+        || content.parts.iter().filter_map(Part::text).any(|text| {
+            text.starts_with(CONTINUED_CONVERSATION_OPENING)
+                || text.contains(COMPACTION_SUMMARY_HEADING)
+        })
 }
 
 /// The first line of every compaction summary [`compaction_summary`] builds.
@@ -414,6 +615,10 @@ pub fn compaction_summary_text(summary: &str) -> String {
 /// Key a provider sets to `true` in the replay-only copy
 /// ([`REPLAY_ONLY_KEY`](crate::history::REPLAY_ONLY_KEY)) of a compaction it wrote itself.
 pub const NATIVE_COMPACTION_KEY: &str = "adk_native_compaction";
+
+/// Key of the flag that a compaction event carries in its response metadata when the turns that
+/// stay after the summary keep their thinking.
+pub const KEEPS_THINKING_KEY: &str = "adk_compaction_keeps_thinking";
 
 /// Whether `content` is a compaction a provider wrote itself: a model turn holding the
 /// summary as text ([`compaction_summary_text`]) and the provider's signed copy, flagged
@@ -523,6 +728,21 @@ impl NativeCompactionRequest {
         })
     }
 }
+
+/// The error with which a [requested](CompactionTrigger::Requested) compaction ends that is not
+/// possible.
+pub fn compaction_not_possible(reason: impl Into<String>) -> AdkError {
+    AdkError::new(
+        ErrorComponent::Agent,
+        ErrorCategory::InvalidInput,
+        "agent.compaction.not_possible",
+        reason,
+    )
+}
+
+/// Key in [`GenerateContentConfig::extensions`] of a request that asks for a summary of its
+/// conversation instead of the agent's next answer. A model may think less about it.
+pub const COMPACTION_REQUEST_KEY: &str = "adk_compaction";
 
 /// Whether `err` is a model's refusal of a request longer than its context window.
 ///
@@ -915,11 +1135,11 @@ mod tests {
     #[test]
     fn a_compaction_summary_counts_toward_the_estimate() {
         let mut event = Event::new("inv-1");
-        event.actions.compaction = Some(crate::EventCompaction {
-            start_timestamp: chrono::Utc::now(),
-            end_timestamp: chrono::Utc::now(),
-            compacted_content: Content::new("model").with_text("a".repeat(40)),
-        });
+        event.actions.compaction = Some(crate::EventCompaction::new(
+            chrono::Utc::now(),
+            chrono::Utc::now(),
+            Content::new("model").with_text("a".repeat(40)),
+        ));
         assert_eq!(estimate_tokens(&[event], 4), 10);
     }
 

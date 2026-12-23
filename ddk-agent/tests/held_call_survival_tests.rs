@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, how a compaction is recorded).
 //! A call held for confirmation survives what happens to the session while it waits, and
 //! runs exactly once when its decision arrives.
 //!
@@ -176,11 +176,11 @@ impl BaseEventsSummarizer for OneLineSummarizer {
         let mut event = Event::new("compaction");
         event.author = "system".to_string();
         event.actions = EventActions {
-            compaction: Some(EventCompaction {
-                start_timestamp: first.timestamp,
-                end_timestamp: last.timestamp,
-                compacted_content: Content::new("model").with_text("summary"),
-            }),
+            compaction: Some(EventCompaction::new(
+                first.timestamp,
+                last.timestamp,
+                Content::new("model").with_text("summary"),
+            )),
             ..Default::default()
         };
         Ok(Some(event))

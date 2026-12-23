@@ -5,24 +5,26 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use data_graph::{ExecutionConfig, GraphError};
 use ddk_core::{
-    ActingContext, AdkError, AgentPrincipal, ApprovalScope, Event, RunConfig, SteeringInbox,
-    StreamingMode, ToolConfirmationRequest, ToolContext, ToolGate,
+    ActingContext, AdkError, AgentPrincipal, ApprovalScope, Event, KEY_PREFIX_CONVERSATION,
+    RunConfig, SteeringInbox, StreamingMode, ToolConfirmationRequest, ToolContext, ToolGate,
 };
 use ddk_runner::IntraInvocationCompactor;
 use serde_json::Value;
 
 use super::approval::{CallerApproval, CallerLedger};
 
-/// Session-state keys under which a tool keeps what its held call resumes from. They belong
-/// to the session the tool ran in, never to the one a graph reports to.
-const HELD_STATE_PREFIXES: [&str; 2] = ["adk:agent_tool:held:", super::tool::HELD_STATE_PREFIX];
+/// Session-state keys under which a tool keeps what its held call resumes from, or what it knows
+/// about its agent's conversation. They belong to the session the tool ran in, never to the one
+/// a graph reports to.
+const OWN_STATE_PREFIXES: [&str; 3] =
+    ["adk:agent_tool:held:", super::tool::HELD_STATE_PREFIX, KEY_PREFIX_CONVERSATION];
 
 /// What a graph run acts for.
 ///
 /// Its agents and governed nodes take their run settings, identity and approvals from it.
 /// [`GraphTool`](super::GraphTool) makes one for the call it runs. A host that runs a graph
 /// itself makes one from a [`RunConfig`]; without one, a graph's agents run under the default
-/// config.
+/// config, in a session that has the name of the graph's thread.
 ///
 /// # Example
 ///
@@ -308,9 +310,7 @@ impl GraphCaller {
                 actions
                     .state_delta
                     .iter()
-                    .filter(|(key, _)| {
-                        !HELD_STATE_PREFIXES.iter().any(|held| key.starts_with(held))
-                    })
+                    .filter(|(key, _)| !OWN_STATE_PREFIXES.iter().any(|own| key.starts_with(own)))
                     .map(|(key, value)| (key.clone(), value.clone())),
             );
         } else if self.run_config.streaming_mode == StreamingMode::None {

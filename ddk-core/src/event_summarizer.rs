@@ -259,8 +259,7 @@ impl BaseEventsSummarizer for LlmEventSummarizer {
             .unwrap_or_default();
         let end_timestamp = events.last().map(|e| e.timestamp).unwrap_or_default();
 
-        let compaction =
-            EventCompaction { start_timestamp, end_timestamp, compacted_content: summary };
+        let compaction = EventCompaction::new(start_timestamp, end_timestamp, summary);
 
         let actions = EventActions { compaction: Some(compaction), ..Default::default() };
 

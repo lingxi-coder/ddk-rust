@@ -40,7 +40,11 @@ pub(super) struct Summary {
     /// The digest of those messages. The summary counts only while they are the same.
     digest: String,
     content: Content,
-    /// What the provider that wrote it itself needs to read it back.
+    /// What the agent was given again with it, such as the files it had read last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restored: Vec<Content>,
+    /// How the messages that stay are read after it, and what the provider that wrote it itself
+    /// needs to read it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_metadata: Option<Value>,
 }
@@ -134,6 +138,7 @@ impl Message {
                 covers,
                 digest: digest(messages.take(covers)),
                 content: compaction.compacted_content.clone(),
+                restored: compaction.restored_content.clone(),
                 provider_metadata: event.llm_response.provider_metadata.clone(),
             };
             if let Some((_, next)) = said.iter_mut().find(|(at, _)| *at > position) {
@@ -182,10 +187,10 @@ impl Message {
             event.author = summary.author.clone();
             event.timestamp = events[at - 1].timestamp + Duration::from_micros(1);
             event.llm_response.provider_metadata = summary.provider_metadata.clone();
+            let (first, last) = (events[0].timestamp, events[summary.covers - 1].timestamp);
             event.actions.compaction = Some(EventCompaction {
-                start_timestamp: events[0].timestamp,
-                end_timestamp: events[summary.covers - 1].timestamp,
-                compacted_content: summary.content.clone(),
+                restored_content: summary.restored.clone(),
+                ..EventCompaction::new(first, last, summary.content.clone())
             });
             events.insert(at, event);
         }
@@ -292,11 +297,11 @@ mod tests {
             }],
         });
         let mut summary = Event::new("turn");
-        summary.actions.compaction = Some(EventCompaction {
-            start_timestamp: Default::default(),
-            end_timestamp: result.timestamp,
-            compacted_content: Content::new("model").with_text("They divided."),
-        });
+        summary.actions.compaction = Some(EventCompaction::new(
+            Default::default(),
+            result.timestamp,
+            Content::new("model").with_text("They divided."),
+        ));
         let mut answer = Event::new("turn");
         answer.set_content(Content::new("model").with_text("Less than a tenth."));
         Message::said_after(given, &[result, summary, answer])

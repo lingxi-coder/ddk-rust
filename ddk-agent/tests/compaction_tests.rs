@@ -180,11 +180,11 @@ async fn an_earlier_summary_replaces_the_events_it_covers() {
     };
     let mut earlier = at(Event::new("compaction"), 3);
     earlier.author = "system".to_string();
-    earlier.actions.compaction = Some(EventCompaction {
-        start_timestamp: base,
-        end_timestamp: base + Duration::minutes(2),
-        compacted_content: Content::new("model").with_text("The user's vault code is FACT-A."),
-    });
+    earlier.actions.compaction = Some(EventCompaction::new(
+        base,
+        base + Duration::minutes(2),
+        Content::new("model").with_text("The user's vault code is FACT-A."),
+    ));
     let events = vec![
         at(make_event("assistant", "covered by the earlier summary"), 2),
         earlier,

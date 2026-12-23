@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the limits of a model, the tokens with which
+// the next request begins).
 use crate::schema_adapter::{GenericSchemaAdapter, SchemaAdapter};
 use crate::{Result, types::Content};
 use async_trait::async_trait;
@@ -154,6 +155,15 @@ pub trait Llm: Send + Sync {
     /// ```
     fn context_window(&self) -> Option<u64> {
         None
+    }
+
+    /// What is known of the tokens a request to this model may have, beyond its
+    /// [`context_window`](Self::context_window).
+    ///
+    /// Auto-compaction works out from it how long a conversation may get. The default knows the
+    /// window only. Wrappers forward to the model they wrap.
+    fn context_limits(&self) -> crate::ContextLimits {
+        crate::ContextLimits::of_window(self.context_window())
     }
 
     /// The provider-executed web search this model's transport serves, if any (spec 3.1
@@ -1074,6 +1084,24 @@ impl UsageMetadata {
     /// ```
     pub fn builtin_tool_use_count(&self) -> u64 {
         self.builtin_tool_uses.iter().map(|used| u64::from(used.count)).sum()
+    }
+
+    /// The tokens of the request and its answer, with which the next request begins. None when
+    /// the provider did not count the request.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ddk_core::UsageMetadata;
+    ///
+    /// let mut usage = UsageMetadata { candidates_token_count: 20, ..Default::default() };
+    /// assert_eq!(usage.context_tokens(), None);
+    /// usage.prompt_token_count = 1_000;
+    /// assert_eq!(usage.context_tokens(), Some(1_020));
+    /// ```
+    pub fn context_tokens(&self) -> Option<u64> {
+        let request = u64::try_from(self.prompt_token_count).ok().filter(|count| *count > 0)?;
+        Some(request + u64::try_from(self.candidates_token_count).unwrap_or(0))
     }
 }
 

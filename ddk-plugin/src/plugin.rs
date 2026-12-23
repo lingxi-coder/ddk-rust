@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, callbacks around a compaction).
 //! Plugin definition
 //!
 //! A Plugin bundles related callbacks together for a specific purpose.
@@ -69,6 +69,13 @@ pub struct PluginConfig {
     /// Called when tool returns an error
     pub on_tool_error: Option<OnToolErrorCallback>,
 
+    // Compaction callbacks
+    /// Called before a summary takes the place of older history (can add to its instructions or
+    /// prevent it)
+    pub before_compaction: Option<BeforeCompactionCallback>,
+    /// Called after a compaction (can tell the model something)
+    pub after_compaction: Option<AfterCompactionCallback>,
+
     /// Cleanup function called when plugin is closed
     pub close_fn: Option<CloseFn>,
 }
@@ -89,6 +96,8 @@ impl Default for PluginConfig {
             before_tool: None,
             after_tool: None,
             on_tool_error: None,
+            before_compaction: None,
+            after_compaction: None,
             close_fn: None,
         }
     }
@@ -201,6 +210,16 @@ impl Plugin {
         self.config.on_tool_error.as_ref()
     }
 
+    /// Get the before_compaction callback if set.
+    pub fn before_compaction(&self) -> Option<&BeforeCompactionCallback> {
+        self.config.before_compaction.as_ref()
+    }
+
+    /// Get the after_compaction callback if set.
+    pub fn after_compaction(&self) -> Option<&AfterCompactionCallback> {
+        self.config.after_compaction.as_ref()
+    }
+
     /// Close the plugin, running cleanup if configured.
     pub async fn close(&self) {
         if let Some(ref close_fn) = self.config.close_fn {
@@ -223,6 +242,8 @@ impl std::fmt::Debug for Plugin {
             .field("has_after_model", &self.config.after_model.is_some())
             .field("has_before_tool", &self.config.before_tool.is_some())
             .field("has_after_tool", &self.config.after_tool.is_some())
+            .field("has_before_compaction", &self.config.before_compaction.is_some())
+            .field("has_after_compaction", &self.config.after_compaction.is_some())
             .finish()
     }
 }
@@ -519,6 +540,49 @@ impl PluginBuilder {
     /// ```
     pub fn on_tool_error(mut self, callback: OnToolErrorCallback) -> Self {
         self.config.on_tool_error = Some(callback);
+        self
+    }
+
+    /// Set the callback invoked before a summary takes the place of the older part of an
+    /// agent's history.
+    ///
+    /// It can add to the instructions for the summary, or prevent it: the history then stays as
+    /// it is, and a person who asked for a summary is told the reason.
+    ///
+    /// ```rust
+    /// use ddk_core::BeforeCompactionResult;
+    /// use ddk_plugin::PluginBuilder;
+    ///
+    /// let plugin = PluginBuilder::new("orders").before_compaction(Box::new(|_ctx, _why, _asked| {
+    ///     Box::pin(async {
+    ///         let more = "Keep every order number.".to_string();
+    ///         Ok(BeforeCompactionResult::Continue(Some(more)))
+    ///     })
+    /// }));
+    /// # assert!(plugin.build().before_compaction().is_some());
+    /// ```
+    pub fn before_compaction(mut self, callback: BeforeCompactionCallback) -> Self {
+        self.config.before_compaction = Some(callback);
+        self
+    }
+
+    /// Set the callback invoked after a compaction, with the summary.
+    ///
+    /// The text it returns, if any, is given to the model at the end of the shortened history.
+    ///
+    /// ```rust
+    /// use ddk_plugin::PluginBuilder;
+    ///
+    /// let plugin = PluginBuilder::new("log").after_compaction(Box::new(|_ctx, _why, summary| {
+    ///     Box::pin(async move {
+    ///         println!("the older messages are now {} characters", summary.len());
+    ///         Ok(None)
+    ///     })
+    /// }));
+    /// # assert!(plugin.build().after_compaction().is_some());
+    /// ```
+    pub fn after_compaction(mut self, callback: AfterCompactionCallback) -> Self {
+        self.config.after_compaction = Some(callback);
         self
     }
 

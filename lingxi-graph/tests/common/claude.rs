@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 /// line, and a thought that is redacted.
 pub struct Claude {
     script: Mutex<VecDeque<Vec<Value>>>,
+    /// How many tokens it reads at most.
+    room: usize,
     calls: AtomicUsize,
     refused: AtomicUsize,
 }
@@ -33,8 +35,17 @@ pub fn calls(tool: &str, args: Value) -> Value {
 
 impl Claude {
     pub fn new(script: impl IntoIterator<Item = Vec<Value>>) -> (Arc<dyn Llm>, Arc<Self>) {
+        Self::with_room(usize::MAX, script)
+    }
+
+    /// One that turns down what is longer than `room` tokens.
+    pub fn with_room(
+        room: usize,
+        script: impl IntoIterator<Item = Vec<Value>>,
+    ) -> (Arc<dyn Llm>, Arc<Self>) {
         let claude = Arc::new(Self {
             script: Mutex::new(script.into_iter().collect()),
+            room,
             calls: AtomicUsize::new(0),
             refused: AtomicUsize::new(0),
         });
@@ -57,7 +68,17 @@ impl Claude {
         self.refused.load(Ordering::SeqCst)
     }
 
+    fn reply(&self, body: &Value) -> Result<String, String> {
+        let (before, last) = read(body)?;
+        let (size, room) = (tokens(&before), self.room);
+        if size > room {
+            return Err(format!("prompt is too long: {size} tokens > {room} maximum"));
+        }
+        Ok(self.answer(before, last))
+    }
+
     fn answer(&self, mut before: String, mut last: Option<String>) -> String {
+        let read = tokens(&before);
         let mut thinks = |before: &str| {
             let seal = seal(before, last.as_deref());
             last = Some(seal.clone());
@@ -75,6 +96,7 @@ impl Claude {
         content.push(start(blank));
         content.push((json!({ "type": "redacted_thinking", "data": thinks(&before) }), vec![]));
         let turn = self.script.lock().unwrap().pop_front().expect("nothing left to say");
+        let written = turn.iter().map(|block| tokens(&block.to_string())).sum::<usize>();
         let stop = if turn.iter().any(|block| block["type"] == "tool_use") {
             "tool_use"
         } else {
@@ -91,7 +113,7 @@ impl Claude {
         let message = json!({
             "id": "msg", "type": "message", "role": "assistant", "model": "claude", "content": [],
             "stop_reason": null, "stop_sequence": null,
-            "usage": { "input_tokens": 1, "output_tokens": 1 }
+            "usage": { "input_tokens": read, "output_tokens": 1 }
         });
         let mut events = vec![json!({ "type": "message_start", "message": message })];
         for (index, (block, deltas)) in content.into_iter().enumerate() {
@@ -105,13 +127,17 @@ impl Claude {
         }
         let stop = json!({ "stop_reason": stop, "stop_sequence": null });
         events.push(json!({
-            "type": "message_delta", "delta": stop, "usage": { "output_tokens": 1 }
+            "type": "message_delta", "delta": stop, "usage": { "output_tokens": written }
         }));
         events.push(json!({ "type": "message_stop" }));
         let event =
             |event: Value| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap());
         events.into_iter().map(event).collect()
     }
+}
+
+fn tokens(text: &str) -> usize {
+    text.len().div_ceil(4)
 }
 
 /// How a block of an answer is streamed: its start, and what is added to it.
@@ -186,8 +212,8 @@ impl Transport for Claude {
         // A session tells its events apart by the millisecond.
         tokio::time::sleep(Duration::from_millis(2)).await;
         let body = serde_json::from_slice(&request.body).unwrap();
-        let (status, kind, body) = match read(&body) {
-            Ok((before, last)) => (200, "text/event-stream", self.answer(before, last)),
+        let (status, kind, body) = match self.reply(&body) {
+            Ok(answer) => (200, "text/event-stream", answer),
             Err(message) => {
                 self.refused.fetch_add(1, Ordering::SeqCst);
                 let error = json!({ "type": "invalid_request_error", "message": message });

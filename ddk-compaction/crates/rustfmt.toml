@@ -1,0 +1,2 @@
+# The copied engine keeps the format of its source, so that a diff shows only real differences.
+edition = "2021"

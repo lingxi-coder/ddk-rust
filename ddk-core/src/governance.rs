@@ -5828,11 +5828,11 @@ mod tests {
     fn holds_before_a_compaction_or_on_another_branch_are_ignored() {
         let mut compacted = held_run();
         let mut compaction = Event::new("inv-2");
-        compaction.actions.compaction = Some(crate::EventCompaction {
-            start_timestamp: compacted[0].timestamp,
-            end_timestamp: compacted[3].timestamp,
-            compacted_content: crate::Content::new("model").with_text("summary"),
-        });
+        compaction.actions.compaction = Some(crate::EventCompaction::new(
+            compacted[0].timestamp,
+            compacted[3].timestamp,
+            crate::Content::new("model").with_text("summary"),
+        ));
         compacted.push(compaction);
         assert!(held_tool_calls(&compacted, "ops", "").is_empty());
 

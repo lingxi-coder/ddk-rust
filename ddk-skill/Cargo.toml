@@ -13,9 +13,10 @@ readme = "README.md"
 exclude = ["tests/"]
 
 [features]
-progressive-disclosure = ["dep:async-trait", "dep:tokio"]
+progressive-disclosure = ["dep:async-trait", "dep:ddk-compaction", "dep:tokio"]
 
 [dependencies]
+ddk-compaction = { path = "../ddk-compaction", optional = true }
 ddk-core = { path = "../ddk-core" }
 async-trait = { version = "0.1", optional = true }
 tokio = { version = "1.53.3", default-features = false, features = ["sync"], optional = true }

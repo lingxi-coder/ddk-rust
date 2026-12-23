@@ -12,6 +12,7 @@ mod common;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use futures::future::join_all;
@@ -39,7 +40,7 @@ fn model() -> LlmClientModel {
 }
 
 fn agent(name: &str, instruction: &str) -> LlmAgentBuilder {
-    let quick = GenerateContentConfig { effort: Some(Effort::Low), ..Default::default() };
+    let quick = GenerateContentConfig { effort: Some(Effort::Low), ..steady() };
     let agent = LlmAgentBuilder::new(name).model(Arc::new(model()));
     agent.instruction(instruction).generate_content_config(quick)
 }
@@ -47,7 +48,14 @@ fn agent(name: &str, instruction: &str) -> LlmAgentBuilder {
 /// An agent that answers without thinking, so it is soon in the middle of [`LONG_TASK`].
 fn without_thinking(name: &str) -> LlmAgentBuilder {
     let model = model().with_reasoning(ReasoningSelection::Disabled).unwrap();
-    LlmAgentBuilder::new(name).model(Arc::new(model)).instruction("Do what the person asks.")
+    let agent = LlmAgentBuilder::new(name).model(Arc::new(model));
+    agent.instruction("Do what the person asks.").generate_content_config(steady())
+}
+
+/// Has the model say what is most likely. Else a small one declines now and then what it could
+/// answer.
+fn steady() -> GenerateContentConfig {
+    GenerateContentConfig { temperature: Some(0.0), ..Default::default() }
 }
 
 fn orchestrator(agent: LlmAgentBuilder, store: Store, rules: RunConfig) -> Orchestrator {
@@ -138,7 +146,7 @@ async fn a_stopped_turn_leaves_a_conversation_that_goes_on() {
 #[tokio::test]
 #[ignore = "requires a model server at LIVE_MODEL_URL"]
 async fn a_person_speaks_while_a_turn_runs() {
-    let (price, customer) = (secret(), secret());
+    let (price, code) = (secret(), secret());
     let (asked, found) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let find_price = FunctionTool::new("find_price", "Finds the price of tea.", {
         let (asked, found, price) = (asked.clone(), found.clone(), json!(price));
@@ -147,6 +155,8 @@ async fn a_person_speaks_while_a_turn_runs() {
             async move {
                 asked.notify_one();
                 found.notified().await;
+                // The model may look it up again.
+                found.notify_one();
                 Ok(price)
             }
         }
@@ -156,14 +166,14 @@ async fn a_person_speaks_while_a_turn_runs() {
     let session = orchestrator.session("ana", "1").await.unwrap();
 
     let turn = session.send("Find the price of tea, and tell me.").unwrap();
-    asked.notified().await;
-    let hint =
-        said(&format!("My customer number is {customer}. Repeat it in your answer, please."));
+    let looks_it_up = tokio::time::timeout(Duration::from_secs(60), asked.notified());
+    looks_it_up.await.expect("the model looks the price up");
+    let hint = said(&format!("Please end your answer with the code {code}, so I find it again."));
     let hint = session.send_with(hint, Next).unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
     found.notify_one();
     let reply = turn.finish().await.unwrap().reply.unwrap();
-    assert!(names(&reply, &customer) && names(&reply, &price), "{customer} {price}: {reply}");
+    assert!(names(&reply, &code) && names(&reply, &price), "{code} {price}: {reply}");
     assert!(hint.finish().await.unwrap().joined);
 
     let mut long = session.send(LONG_TASK).unwrap();
@@ -269,13 +279,13 @@ async fn a_graphs_long_conversation_goes_on_from_one_summary() {
         .unwrap();
     let (order, customer) = (secret(), secret());
     let mut messages = vec![json!(format!("I am customer {customer}, and my order is {order}."))];
-    for shelf in 1..40 {
-        let answer = format!("There are {} boxes of nails on shelf {shelf}.", shelf * 7 % 23);
+    for day in 2..80 {
+        let answer = "Yes, we are open on that day as well, from nine to five as always.";
         messages.push(json!({ "role": "assistant", "content": answer }));
-        messages.push(json!(format!("And what is on shelf {} of your shop?", shelf + 1)));
+        messages.push(json!(format!("And is your shop open on day {day} of the year?")));
     }
 
-    let limit = IntraCompactionConfig::at_tokens(500);
+    let limit = IntraCompactionConfig::at_tokens(1_500);
     for (question, number) in
         [("What is my order number?", order), ("Which customer am I?", customer)]
     {
@@ -294,6 +304,40 @@ async fn a_graphs_long_conversation_goes_on_from_one_summary() {
         assert!(names(&answer, &number), "{number}: {answer} {summaries:?}");
         assert_eq!(summaries.len(), 1, "{summaries:?}");
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a model server at LIVE_MODEL_URL"]
+async fn a_conversation_goes_on_with_a_model_that_takes_in_much_less() {
+    let directory = tempfile::tempdir().unwrap();
+    let start = async |window| {
+        let model = model().with_reasoning(ReasoningSelection::Disabled).unwrap();
+        let agent = without_thinking("assistant").instruction("Answer briefly.");
+        let agent = agent.model(Arc::new(model.with_context_window(window)));
+        let store = Store::open(directory.path().join("conversations.db")).await.unwrap();
+        orchestrator(agent, store, RunConfig::default())
+    };
+    let doors = ["garden", "cellar", "attic", "stable"].map(|door| (door, secret()));
+
+    let first = start(70_000).await;
+    let session = first.session("ana", "1").await.unwrap();
+    // Each message has about 6,000 tokens, with the number in the middle.
+    let diary = "It rained all day, and nobody came to the shop. ".repeat(250);
+    for (door, number) in &doors {
+        let text = format!("{diary}The code of the {door} door is {number}. {diary}");
+        say(&session, &format!("{text}Just say that you have read this.")).await;
+    }
+    first.shutdown().await;
+
+    // Not even two of them fit into this one at once.
+    let second = start(9_000).await;
+    let session = second.session("ana", "1").await.unwrap();
+    let reply = say(&session, "What is the code of each door?").await.reply.unwrap();
+    for (door, number) in &doors {
+        assert!(names(&reply, number), "{door}: {number}: {reply}");
+    }
+    let events = session.events().await.unwrap();
+    assert_eq!(events.iter().filter(|event| event.actions.compaction.is_some()).count(), 1);
 }
 
 #[tokio::test]

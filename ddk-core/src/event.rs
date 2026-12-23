@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, state that belongs to one conversation,
+// what a compaction put back and did).
 use crate::context::{ToolConfirmationDecision, ToolConfirmationRequest};
 use crate::model::LlmResponse;
 use crate::types::Content;
@@ -14,6 +15,11 @@ pub const KEY_PREFIX_APP: &str = "app:";
 pub const KEY_PREFIX_TEMP: &str = "temp:";
 /// Key prefix for user-scoped state (persists across sessions).
 pub const KEY_PREFIX_USER: &str = "user:";
+/// Key prefix for what a tool keeps about the conversation its agent is in, such as the folder of
+/// the agent's shell. It is stored like other state of the session, and stays with that
+/// conversation: an agent that another one calls, or that works in a graph, neither hands it to
+/// its caller nor gets its caller's.
+pub const KEY_PREFIX_CONVERSATION: &str = "conversation:";
 
 /// Event-level `provider_metadata` key marking a tool-progress event and naming
 /// its output stream (e.g. `"stdout"`, `"stderr"`). Present only on events
@@ -69,6 +75,47 @@ pub struct EventCompaction {
     pub end_timestamp: DateTime<Utc>,
     /// The summarized content replacing the original events.
     pub compacted_content: Content,
+    /// What the model gets again after the turns that were kept, such as the files it had read
+    /// last. It is for the model only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restored_content: Vec<Content>,
+    /// What the compaction did, for an interface to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<CompactionDetails>,
+}
+
+impl EventCompaction {
+    /// A summary that stands for the events from `start` to `end`.
+    pub fn new(start: DateTime<Utc>, end: DateTime<Utc>, summary: Content) -> Self {
+        Self {
+            start_timestamp: start,
+            end_timestamp: end,
+            compacted_content: summary,
+            restored_content: Vec::new(),
+            details: None,
+        }
+    }
+}
+
+/// What a compaction did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompactionDetails {
+    /// Whether a person asked for it.
+    #[serde(default)]
+    pub requested: bool,
+    /// The tokens of the conversation before.
+    #[serde(default)]
+    pub tokens_before: u64,
+    /// The estimated tokens of what is left of it.
+    #[serde(default)]
+    pub tokens_after: u64,
+    /// The entries of the history that the summary stands for.
+    #[serde(default)]
+    pub entries_summarized: usize,
+    /// How long it took.
+    #[serde(default)]
+    pub duration_ms: u64,
 }
 
 /// Actions to apply as side effects of an event.

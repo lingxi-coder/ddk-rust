@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the limits of a model).
 //! Metering for every model call made on behalf of a run.
 //!
 //! `LlmAgent` and `CodeActAgent` turns, context compaction summaries, MCP sampling
@@ -1185,6 +1185,10 @@ impl Llm for MeteredLlm {
 
     fn context_window(&self) -> Option<u64> {
         self.inner.context_window()
+    }
+
+    fn context_limits(&self) -> crate::ContextLimits {
+        self.inner.context_limits()
     }
 
     fn data_locality(&self) -> crate::DataLocality {

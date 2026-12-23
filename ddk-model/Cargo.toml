@@ -11,7 +11,7 @@ exclude = ["tests/"]
 [features]
 default = ["llm-client"]
 # `LlmClientModel`; without it only the scripted models for tests remain.
-llm-client = ["dep:base64", "dep:lingxi-llm-client", "dep:tokio", "dep:tracing", "dep:uuid"]
+llm-client = ["dep:base64", "dep:lingxi-llm-client", "dep:tokio", "dep:tracing", "dep:url", "dep:uuid"]
 
 [dependencies]
 ddk-core = { path = "../ddk-core" }
@@ -21,13 +21,14 @@ base64 = { version = "0.22", optional = true }
 futures = "0.3"
 lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "7cc9835df1d9af4967d4a3e54f17e936dfc15bab", default-features = false, optional = true }
 serde_json = "1.0"
-tokio = { version = "1.53.3", default-features = false, features = ["time"], optional = true }
+tokio = { version = "1.53.3", default-features = false, features = ["rt", "time"], optional = true }
 tracing = { version = "0.1", optional = true }
+url = { version = "2", optional = true }
 uuid = { version = "1.23", features = ["v4"], optional = true }
 
 [dev-dependencies]
 bytes = "1"
-tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt", "test-util"] }
+tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [[test]]
 name = "live"

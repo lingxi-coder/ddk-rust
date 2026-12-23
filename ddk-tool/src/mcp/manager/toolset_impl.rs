@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, forwards whether a call may overlap
+// others).
 //! Toolset trait implementation for McpServerManager.
 //!
 //! This module contains the [`Toolset`](ddk_core::Toolset) trait implementation
@@ -64,6 +65,10 @@ impl Tool for PrefixedTool {
 
     fn is_concurrency_safe(&self) -> bool {
         self.inner.is_concurrency_safe()
+    }
+
+    fn may_overlap(&self, args: &Value) -> bool {
+        self.inner.may_overlap(args)
     }
 
     fn effect(&self) -> ddk_core::ToolEffect {

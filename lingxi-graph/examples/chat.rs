@@ -2,7 +2,8 @@
 //! current directory. It continues when it is started again: it is kept in `chat.db`.
 //!
 //! What is typed while the assistant works reaches it before its next step. `/now …` breaks off
-//! what is being done, and `/later …` waits until that is done.
+//! what is being done, and `/later …` waits until that is done. `/compact` puts a summary in the
+//! place of a long conversation; what follows it says what the summary has to pay attention to.
 //!
 //! ```sh
 //! # A provider llm-client knows, with its API key in the environment
@@ -161,15 +162,16 @@ async fn next(
 
 /// Sends what was typed, to be read when it says.
 fn send(session: &Session, line: &str) -> Option<Turn> {
-    let (text, priority) = match line.trim().split_once(' ') {
-        Some(("/now", text)) => (text, MessagePriority::Now),
-        Some(("/later", text)) => (text, MessagePriority::Later),
-        _ => (line, MessagePriority::Next),
+    let line = line.trim();
+    let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let say = |text, priority| session.send_with(Content::new("user").with_text(text), priority);
+    let sent = match command {
+        "" => return None,
+        "/now" => say(rest, MessagePriority::Now),
+        "/later" => say(rest, MessagePriority::Later),
+        "/compact" => session.compact(Some(rest.to_owned()).filter(|rest| !rest.is_empty())),
+        _ => say(line, MessagePriority::Next),
     };
-    if text.trim().is_empty() {
-        return None;
-    }
-    let sent = session.send_with(Content::new("user").with_text(text), priority);
     sent.inspect_err(|error| println!("\n[{error}]")).ok()
 }
 
@@ -193,6 +195,10 @@ async fn show(session: &Session, turn: Turn, lines: &mut UnboundedReceiver<Strin
 /// Prints an event after what `speaker` said.
 fn print(event: &Event, speaker: &mut String) {
     let (author, partial) = (&event.author, event.llm_response.partial);
+    if event.actions.compaction.is_some() {
+        speaker.clear();
+        println!("\n[{author} goes on from a summary]");
+    }
     for part in event.content().iter().flat_map(|content| &content.parts) {
         let (who, text) = match part {
             Part::Text { text } if partial => (author.clone(), text),

@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, hooks around a compaction).
 use crate::{CallbackContext, Content, LlmRequest, LlmResponse, ReadonlyContext, Result, Tool};
 use async_trait::async_trait;
 use std::future::Future;
@@ -74,6 +74,15 @@ pub type AfterAgentCallback = Box<
         + Send
         + Sync,
 >;
+
+/// Result from a hook before a compaction
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeforeCompactionResult {
+    /// Goes on. The text, if there is one, is added to the instructions for the summary.
+    Continue(Option<String>),
+    /// Leaves the history as it is, for this reason.
+    Block(String),
+}
 
 /// Result from a BeforeModel callback
 #[derive(Debug)]
@@ -334,6 +343,31 @@ pub trait InvocationHooks: std::fmt::Debug + Send + Sync {
         _args: serde_json::Value,
         _error: String,
     ) -> Result<Option<serde_json::Value>> {
+        Ok(None)
+    }
+
+    /// Runs when a summary is about to take the place of the older part of an agent's history.
+    ///
+    /// `instructions` is what the person asked the summary to pay attention to, if the
+    /// compaction is a [requested](crate::CompactionTrigger::Requested) one.
+    async fn before_compaction(
+        &self,
+        _ctx: Arc<dyn CallbackContext>,
+        _trigger: crate::CompactionTrigger,
+        _instructions: Option<&str>,
+    ) -> Result<BeforeCompactionResult> {
+        Ok(BeforeCompactionResult::Continue(None))
+    }
+
+    /// Runs after a compaction, with the summary as the model wrote it. `Some(text)` is given to
+    /// the model at the end of the shortened history, as a
+    /// [`system_notice`](crate::history::system_notice).
+    async fn after_compaction(
+        &self,
+        _ctx: Arc<dyn CallbackContext>,
+        _trigger: crate::CompactionTrigger,
+        _summary: &str,
+    ) -> Result<Option<String>> {
         Ok(None)
     }
 }

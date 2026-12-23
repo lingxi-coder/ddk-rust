@@ -320,10 +320,10 @@ impl AgentNode {
         conversation: Vec<Message>,
     ) -> impl Stream<Item = Result<Step>> + Send + 'a {
         async_stream::try_stream! {
-            let caller = ctx
-                .config
-                .caller::<GraphCaller>()
-                .unwrap_or_else(|| Arc::new(GraphCaller::new(RunConfig::default())));
+            let caller = ctx.config.caller::<GraphCaller>().unwrap_or_else(|| {
+                let caller = GraphCaller::new(RunConfig::default());
+                Arc::new(caller.with_session(&ctx.config.thread_id))
+            });
             let paused = match ctx.pause_state() {
                 Some(state) => Some(serde_json::from_value::<Paused>(state.clone())?),
                 None => None,
@@ -362,6 +362,12 @@ impl AgentNode {
                     id: id.clone(),
                     // The same when the node resumes, and different in the next pass of a loop.
                     edge: format!("{}/{}@{}", ctx.config.thread_id, self.name, ctx.step),
+                    conversation: match &self.input {
+                        Input::Conversation(channel) => {
+                            Some(format!("{}/{channel}", ctx.config.thread_id))
+                        }
+                        Input::Prompt(_) | Input::Mapper(_) => None,
+                    },
                     graph: ctx.config.clone(),
                     ended: AtomicBool::new(false),
                     broken_off: AtomicBool::new(false),

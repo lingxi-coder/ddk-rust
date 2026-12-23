@@ -1,9 +1,11 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, an ID of its own for each call, several
 // compactions for a request that stays too long, messages taken before every model call and
-// after an answer).
+// after an answer, notices of toolsets, calls that say themselves whether they may overlap, the
+// name of the conversation, what a compactor is told, summaries that a person asks for).
 use async_stream::stream;
 use async_trait::async_trait;
 use ddk_core::audit_log::{AuditActor, AuditRecordDraft, AuditRecordKind, AuditRecordOutcome};
+use ddk_core::intra_compaction::compaction_not_possible;
 use ddk_core::{
     AfterAgentCallback, AfterModelCallback, AfterToolCallback, AfterToolCallbackFull, Agent,
     BeforeAgentCallback, BeforeModelCallback, BeforeModelResult, BeforeToolCallback,
@@ -51,8 +53,8 @@ pub const DEFAULT_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_
 const PAYLOAD_OMITTED: &str = "[omitted: set RunConfig::record_payloads to record payloads]";
 
 /// How often one model call may be rejected as too long, compacted for and sent again. Each
-/// compaction leaves at most half of the history and is recorded in the session, so a request
-/// that is still too long after the last one is shorter in the next run.
+/// compaction shortens the history and is recorded in the session, so a request that is still
+/// too long after the last one is shorter in the next run.
 const MOST_REJECTIONS: u32 = 3;
 
 /// Renders a payload for a span field or debug log.
@@ -593,7 +595,7 @@ fn extend_with_own_turns_answered(contents: &mut Vec<Content>, history: Vec<Cont
         });
         contents.push(turn);
         if is_answer && goes_on {
-            contents.push(Content::new("user").with_text(NO_MESSAGE_NOTE));
+            contents.push(no_message());
         }
     }
 }
@@ -625,8 +627,11 @@ fn transfer_instruction(targets: &[(&str, &str)], parent: Option<&str>) -> Strin
 }
 
 /// The user turn between two answers of the model.
-const NO_MESSAGE_NOTE: &str = "(No new message from the user. Continue from the conversation and \
-                               the tool results above.)";
+fn no_message() -> Content {
+    Content::new("user").with_text(
+        "(No new message from the user. Continue from the conversation and the tool results above.)",
+    )
+}
 
 struct ToolSetup {
     tools: Vec<Arc<dyn Tool>>,
@@ -776,6 +781,38 @@ impl ToolSetup {
         Ok(ResolvedTools { map, declarations, transfer_targets, transfer_guidance })
     }
 
+    /// What the toolsets have to tell the model before its next call.
+    async fn notices(&self, ctx: &dyn InvocationContext) -> Vec<String> {
+        let mut notices = Vec::new();
+        for toolset in self.toolsets.iter().map(AsRef::as_ref).chain(
+            ctx.run_config().runtime_toolsets.iter().map(|runtime| runtime.toolset().as_ref()),
+        ) {
+            match toolset.notices(ctx).await {
+                Ok(given) => notices.extend(given),
+                Err(error) => tracing::warn!(
+                    agent.name = %ctx.agent_name(),
+                    toolset.name = %toolset.name(),
+                    error = %error.diagnostics(),
+                    error.message = %traced_message(ctx.run_config(), &error.message),
+                    "a toolset's notices could not be read"
+                ),
+            }
+        }
+        notices
+    }
+
+    /// Fills `request` with `conversation` as the model reads it, and with what the toolsets add.
+    async fn fill(
+        &self,
+        ctx: &Arc<dyn InvocationContext>,
+        mut request: LlmRequest,
+        conversation: &[Content],
+    ) -> Result<LlmRequest> {
+        request.contents = ddk_core::history::for_model(conversation.to_vec());
+        self.process_llm_request(ctx, &mut request).await?;
+        Ok(request)
+    }
+
     /// Lets static and invocation-scoped toolsets enrich each LLM request.
     async fn process_llm_request(
         &self,
@@ -789,6 +826,34 @@ impl ToolSetup {
         }
         Ok(())
     }
+}
+
+/// How many contents at the head of `conversation` are the agent's instructions, which are never
+/// compacted.
+fn instructions_in(conversation: &[Content]) -> usize {
+    conversation.iter().take_while(|content| content.role == "system").count()
+}
+
+/// What `request` holds ahead of `history`, the part of the agent's conversation that may be
+/// compacted: the instructions, and what the toolsets add to them.
+fn ahead_of<'a>(request: &'a LlmRequest, history: &[Content]) -> &'a [Content] {
+    let history = ddk_core::history::for_model(history.to_vec());
+    let ahead = request.contents.strip_suffix(history.as_slice());
+    // A toolset may have changed the history as well.
+    ahead.unwrap_or(&request.contents[..instructions_in(&request.contents)])
+}
+
+/// What the provider counted for the last answer in `conversation`, which an earlier run of the
+/// agent recorded.
+fn measured_before(
+    ctx: &dyn InvocationContext,
+    agent_name: &str,
+    conversation: &[Content],
+) -> Option<ddk_core::MeasuredHistory> {
+    let answer = conversation.iter().rposition(|content| content.role == "model")?;
+    let tokens = ctx.session().measured_tokens(agent_name, ctx.branch())?;
+    let entries = answer + 1 - instructions_in(conversation);
+    Some(ddk_core::MeasuredHistory { entries, tokens })
 }
 
 impl std::fmt::Debug for LlmAgent {
@@ -2296,6 +2361,10 @@ impl ToolContext for AgentToolContext {
         self.parent_ctx.orchestration_edge_id()
     }
 
+    fn conversation_id(&self) -> Option<&str> {
+        self.parent_ctx.conversation_id()
+    }
+
     async fn emit_event(&self, event: Event) {
         use std::sync::atomic::Ordering;
 
@@ -2701,15 +2770,13 @@ impl ToolExecutor<'_> {
             ToolDispatchMode::Auto => {
                 use futures::StreamExt as _;
 
-                // A call may overlap another only when its tool is read-only *and* declares
-                // concurrency safety. Only a run of adjacent such calls overlaps; any other
-                // call runs alone, in the model's order, so it starts only after every call
-                // listed before it has finished.
+                // A call may overlap another only when its tool says so for its arguments. Only
+                // a run of adjacent such calls overlaps; any other call runs alone, in the
+                // model's order, so it starts only after every call listed before it has
+                // finished.
                 let is_concurrent = |call: &PendingToolCall| {
                     self.tool_map.get(&call.name).is_some_and(|tool| {
-                        tool.is_read_only()
-                            && tool.is_concurrency_safe()
-                            && tool.batch_group().is_none()
+                        tool.may_overlap(&call.args) && tool.batch_group().is_none()
                     })
                 };
                 let mut all_results = Vec::with_capacity(fc_parts.len());
@@ -3527,8 +3594,7 @@ impl ToolExecutor<'_> {
                 {
                     let failure_text = failure_response
                         .as_ref()
-                        .and_then(|response| response.get("error"))
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(|response| response.get("error").unwrap_or(response).as_str())
                         .unwrap_or_default();
                     ledgered.complete(&name, retry_result.as_ref(), failure_text).await;
                 }
@@ -4042,7 +4108,11 @@ impl Agent for LlmAgent {
             // The run ends once its held calls and a person's call are dealt with: a resumed
             // call ended the turn, or one was held again.
             let mut ends_here = false;
-            {
+            // A person asks for a summary instead of an answer.
+            let asked = ctx.run_config().compact.clone().filter(|_| starts_run);
+            if asked.is_some() {
+                conversation_history.pop_if(|last| *last == no_message());
+            } else {
                 let gate = ToolGate::for_context(ctx.as_ref());
                 for held in ctx.session().held_tool_calls(&agent_name, ctx.branch()) {
                     let Some(function_call_id) = held.request.function_call_id.clone() else {
@@ -4330,6 +4400,16 @@ impl Agent for LlmAgent {
             // The prompt tokens the provider reported for the last request, which the
             // compactor weighs against its threshold until the history is compacted.
             let mut reported_prompt_tokens: Option<u64> = None;
+            // Whether the session keeps the agent's summaries. There, the summary of a parallel
+            // branch, or of the current turn alone, would stand for what others said as well.
+            let shares_history = ctx.branch().is_empty()
+                && matches!(prompt_config.include_contents, ddk_core::IncludeContents::Default);
+            // The tokens of that request and its answer, with the entries they cover.
+            let mut measured = if shares_history {
+                measured_before(ctx.as_ref(), &agent_name, &conversation_history)
+            } else {
+                None
+            };
             // A request the model rejected as longer than its context window, which the next
             // pass compacts for and sends again, and how often that happened for one model call.
             let mut rejected_as_too_long: Option<ddk_core::AdkError> = None;
@@ -4365,10 +4445,19 @@ impl Agent for LlmAgent {
                 // The safe point: the last tool step's results are in the history and the next
                 // request is not built yet, so a steering message lands after them. It is taken
                 // only once the checks above pass, so a run they end returns its queued
-                // messages to their senders instead of saving one no model call will carry.
-                if !std::mem::take(&mut paused_turn)
-                    && let Some(inbox) = ctx.steering_inbox()
-                {
+                // messages to their senders instead of saving one no model call will carry. The
+                // same goes for what the toolsets have to tell.
+                let safe_point = !std::mem::take(&mut paused_turn) && asked.is_none();
+                if safe_point {
+                    for notice in tool_setup.notices(ctx.as_ref()).await {
+                        let mut event =
+                            ddk_core::history::system_notice_event(&invocation_id, &notice);
+                        event.branch = ctx.branch().to_string();
+                        conversation_history.push(ddk_core::history::system_notice(&notice));
+                        yield Ok(event);
+                    }
+                }
+                if safe_point && let Some(inbox) = ctx.steering_inbox() {
                     let messages = inbox.drain();
                     // Its sender took back what the agent went on for.
                     if std::mem::take(&mut answered) && messages.is_empty() {
@@ -4409,6 +4498,7 @@ impl Agent for LlmAgent {
                     }
                 }
                 if conversation_history.len() != history_len {
+                    measured = None;
                     tracing::debug!(
                         agent.name = %agent_name,
                         history.before = history_len,
@@ -4417,78 +4507,103 @@ impl Agent for LlmAgent {
                     );
                 }
 
-                // ===== AUTO-COMPACTION =====
-                // Before every model call, and again after the model rejected a request as too
-                // long; the instructions at the head of the history are never compacted.
-                let rejected = rejected_as_too_long.take();
-                if let Some(compactor) = ctx.run_config().history_compactor.clone() {
-                    let preamble = conversation_history
-                        .iter()
-                        .take_while(|content| content.role == "system")
-                        .count();
-                    let trigger = if rejected.is_some() {
-                        ddk_core::CompactionTrigger::ContextLimitExceeded
-                    } else {
-                        ddk_core::CompactionTrigger::BeforeModelCall
-                    };
-                    let request = ddk_core::HistoryCompactionRequest::new(
-                        &conversation_history[preamble..],
-                        trigger,
-                    )
-                    .with_preamble(&conversation_history[..preamble])
-                    .with_reported_prompt_tokens(reported_prompt_tokens)
-                    .with_tools(&tool_declarations)
-                    .with_config(config.as_ref());
-                    match compactor.compact(ctx.clone(), model.clone(), request).await {
-                        Ok(Some(compacted)) => {
-                            conversation_history.truncate(preamble);
-                            conversation_history.extend(compacted.history);
-                            reported_prompt_tokens = None;
-                            if let Some(event) = compacted.event {
-                                yield Ok(event);
-                            }
-                        }
-                        Ok(None) => {
-                            // Sending the same request again would be rejected again.
-                            if let Some(error) = rejected {
-                                yield Err(error);
-                                return;
-                            }
-                        }
-                        Err(error) => {
-                            yield Err(error);
-                            return;
-                        }
-                    }
-                }
-
-                // Call IDs the agent generated for a provider that sent none stay out of
-                // what the provider receives.
-                let mut contents = crate::requested_call::for_model(conversation_history.clone());
-                contents.iter_mut().for_each(Content::strip_generated_call_ids);
-                // Only the agent's own model turns carry provider-native items; a user turn
-                // (A2A input included) or a tool result never hands a provider one.
-                contents
-                    .iter_mut()
-                    .filter(|content| !matches!(content.role.as_str(), "model" | "assistant"))
-                    .for_each(ddk_core::history::strip_native);
-                let mut request = LlmRequest {
+                let unfilled = |previous_response_id| LlmRequest {
                     model: model.name().to_string(),
-                    contents,
+                    contents: Vec::new(),
                     tools: tool_declarations.clone(),
-                    config,
+                    config: config.clone(),
                     // Provider-neutral continuity: carry the most recent
                     // response's `interaction_id` forward so transports that
                     // support response chaining (e.g. the Gemini Interactions
                     // transport, which maps this to `previous_interaction_id`)
                     // can continue server-side. `None` for the first turn and
                     // for providers that never populate `interaction_id`.
-                    previous_response_id: last_interaction_id.clone(),
+                    previous_response_id,
+                };
+                let next = unfilled(last_interaction_id.clone());
+                let mut request = match tool_setup.fill(&ctx, next, &conversation_history).await {
+                    Ok(request) => request,
+                    Err(error) => {
+                        yield Err(error);
+                        return;
+                    }
                 };
 
-                if let Err(error) = tool_setup.process_llm_request(&ctx, &mut request).await {
-                    yield Err(error);
-                    return;
+                // ===== AUTO-COMPACTION =====
+                // Before every model call, again after the model rejected a request as too long,
+                // and when a person asks for it; the instructions at the head of the history are
+                // never compacted. The compactor is told what the model would be sent, and asks
+                // for the summary with the same.
+                let rejected = rejected_as_too_long.take();
+                let compacted = match ctx.run_config().history_compactor.clone() {
+                    Some(compactor) => {
+                        let trigger = match (&asked, &rejected) {
+                            (Some(_), _) => ddk_core::CompactionTrigger::Requested,
+                            (None, Some(_)) => ddk_core::CompactionTrigger::ContextLimitExceeded,
+                            (None, None) => ddk_core::CompactionTrigger::BeforeModelCall,
+                        };
+                        let history =
+                            &conversation_history[instructions_in(&conversation_history)..];
+                        let instructions =
+                            asked.as_ref().and_then(|asked| asked.instructions.as_deref());
+                        let wanted = ddk_core::HistoryCompactionRequest::new(history, trigger)
+                            .with_preamble(ahead_of(&request, history))
+                            .with_reported_prompt_tokens(reported_prompt_tokens)
+                            .with_measured(measured)
+                            .with_rejection(rejected.as_ref())
+                            .with_instructions(instructions)
+                            .with_tools(&request.tools)
+                            .with_toolsets(&tool_setup.toolsets)
+                            .with_config(request.config.as_ref());
+                        compactor.compact(ctx.clone(), model.clone(), wanted).await
+                    }
+                    None => Ok(None),
+                };
+                match compacted {
+                    Ok(Some(compacted)) => {
+                        conversation_history.truncate(instructions_in(&conversation_history));
+                        conversation_history.extend(compacted.history);
+                        reported_prompt_tokens = None;
+                        measured = None;
+                        // The provider would go on from the whole conversation.
+                        last_interaction_id = None;
+                        let event = compacted.event.filter(|_| shares_history);
+                        let is_recorded = event.is_some();
+                        if let Some(event) = event {
+                            yield Ok(event);
+                        }
+                        if asked.is_some() {
+                            if !is_recorded {
+                                yield Err(compaction_not_possible(
+                                    "The session cannot keep a summary of this conversation",
+                                ));
+                            }
+                            return;
+                        }
+                        let next = unfilled(None);
+                        request = match tool_setup.fill(&ctx, next, &conversation_history).await {
+                            Ok(request) => request,
+                            Err(error) => {
+                                yield Err(error);
+                                return;
+                            }
+                        };
+                    }
+                    Ok(None) if asked.is_some() => {
+                        yield Err(compaction_not_possible("Nothing in this run writes summaries"));
+                        return;
+                    }
+                    Ok(None) => {
+                        // Sending the same request again would be rejected again.
+                        if let Some(error) = rejected {
+                            yield Err(error);
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        yield Err(error);
+                        return;
+                    }
                 }
 
                 // ===== ENHANCED PLUGIN: BEFORE MODEL CALL =====
@@ -4574,6 +4689,7 @@ impl Agent for LlmAgent {
 
                 // Determine streaming source: cached response or real model
                 let mut accumulated_content: Option<Content> = None;
+                let mut counted_tokens = None;
                 let mut final_provider_metadata: Option<serde_json::Value> = None;
 
                 let produced_by_model = model_response_override.is_none();
@@ -4928,9 +5044,10 @@ impl Agent for LlmAgent {
                         }
 
                         if let Some(usage) = &chunk.usage_metadata
-                            && usage.prompt_token_count > 0
+                            && let Some(tokens) = usage.context_tokens()
                         {
                             reported_prompt_tokens = Some(usage.prompt_token_count as u64);
+                            counted_tokens = Some(tokens);
                         }
                         if chunk.finish_reason.is_some() {
                             last_turn_finish_reason = chunk.finish_reason;
@@ -5229,6 +5346,11 @@ impl Agent for LlmAgent {
                         content,
                         final_provider_metadata.as_ref(),
                     ));
+                }
+                if let Some(tokens) = counted_tokens {
+                    let entries =
+                        conversation_history.len() - instructions_in(&conversation_history);
+                    measured = Some(ddk_core::MeasuredHistory { entries, tokens });
                 }
 
                 // Native server tools can pause a turn without calling a client

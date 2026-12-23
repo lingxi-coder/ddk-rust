@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the name of the agent's conversation).
 //! Context wrapper that makes an agent run under a parent's context act as itself.
 
 use async_trait::async_trait;
@@ -164,6 +164,10 @@ impl InvocationContext for ActingAgentContext {
 
     fn orchestration_edge_id(&self) -> Option<&str> {
         self.inner.orchestration_edge_id()
+    }
+
+    fn conversation_id(&self) -> Option<&str> {
+        self.inner.conversation_id()
     }
 
     fn requires_tool_confirmation(&self, tool_name: &str) -> bool {

@@ -10,7 +10,7 @@ use lingxi_graph::agent::{LlmAgentBuilder, LoopAgent};
 use lingxi_graph::core::{IntraCompactionConfig, Llm, RunConfig};
 use lingxi_graph::tool::FunctionTool;
 use lingxi_graph::{Orchestrator, Session, Store};
-use serde_json::json;
+use serde_json::{Value, json};
 
 async fn conversation(
     model: &Arc<dyn Llm>,
@@ -48,25 +48,43 @@ async fn new_instructions_cost_the_earlier_thoughts_and_not_the_conversation() {
     assert_eq!(claude.refused(), 1, "only the first time");
 }
 
-#[tokio::test]
-async fn turns_kept_beside_a_summary_go_on_without_their_thoughts() {
-    let (model, claude) = Claude::new([
-        vec![says(&"word ".repeat(700))],
+/// Four turns, of which the third begins with a summary of what was said.
+fn turns() -> [Vec<Value>; 6] {
+    [
+        vec![says(&"word ".repeat(1_200))],
         vec![calls("clock", json!({}))],
         vec![says("It is noon.")],
-        vec![says("They talked.")],
+        vec![says("<summary>They talked.</summary>")],
         vec![says("three")],
         vec![says("four")],
-    ]);
-    let limit = IntraCompactionConfig::at_tokens(1_000).with_overlap_event_count(4);
+    ]
+}
+
+#[tokio::test]
+async fn a_summary_takes_the_place_of_the_earlier_thoughts() {
+    let (model, claude) = Claude::new(turns());
+    let limit = IntraCompactionConfig::at_tokens(2_000);
     let rules = RunConfig::builder().intra_compaction(limit).build();
     let session = conversation(&model, "Be brief.", &Store::in_memory(), rules).await;
     reply(&session, "1").await;
     assert_eq!(reply(&session, "2").await, "It is noon.");
-    // This message is one too many, so the model first sums up what was said.
-    assert_eq!(reply(&session, &"3".repeat(600)).await, "three");
+    assert_eq!(reply(&session, &"3".repeat(2_000)).await, "three");
     assert_eq!(reply(&session, "4").await, "four");
     assert_eq!(claude.refused(), 0);
+}
+
+#[tokio::test]
+async fn an_answer_kept_beside_a_summary_costs_its_thoughts_and_not_the_conversation() {
+    let (model, claude) = Claude::with_room(4_000, turns());
+    let session =
+        conversation(&model, "Be brief.", &Store::in_memory(), RunConfig::default()).await;
+    reply(&session, "1").await;
+    assert_eq!(reply(&session, "2").await, "It is noon.");
+    // This message is one too many, so the model sums up what was said before its last answer.
+    assert_eq!(reply(&session, &"3".repeat(10_000)).await, "three");
+    assert_eq!(claude.refused(), 2, "the long conversation and the thoughts of the last answer");
+    assert_eq!(reply(&session, "4").await, "four");
+    assert_eq!(claude.refused(), 2, "only the first time");
 }
 
 #[tokio::test]

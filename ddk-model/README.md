@@ -18,7 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - 区域必须指定。国内供应商使用 `Region::ChinaMainland`，例如 `add_builtin_profile("qwen")`。
 - 本机的 OpenAI 兼容服务用 `LlmClientModel::openai_compatible("http://127.0.0.1:11434/v1", "qwen3:4b")` 接入，不需要密钥。
-- 目录里没有的模型，例如本机模型，用 `with_context_window` 说明上下文长度，agent 会在超出之前压缩历史。不说明时按 10 万 token 处理，被服务拒绝后再压缩。Ollama 不会拒绝，而是丢掉较早的消息，所以必须说明。
+- agent 在对话超出模型的上下文长度之前压缩历史。目录里的模型由 llm-client 给出长度；输入另有上限、与输出共用长度，或者超过某个长度后涨价时，按其中较小的算。
+- 目录里没有的模型，例如本机模型，用 `with_context_window` 说明上下文长度。不说明时按 10 万 token 处理，被服务拒绝后再压缩。Ollama 不会拒绝，而是丢掉较早的消息，所以必须说明。
 - 其他自建服务用自定义 `ProviderProfile`。走 Anthropic 协议时，模型要在 `metadata.applicationOutputTokens` 写明输出上限。
 - 限流、过载、超时和断线会重试，默认 3 次，用 `with_retry` 调整。一旦已经收到部分回答就不再重发。
 - 服务没有给出工具调用 ID 时自动补上。
@@ -43,7 +44,29 @@ fn main() -> ddk_core::Result<()> {
 - 单次请求可以用 `GenerateContentConfig::effort` 指定档位，优先于上面的设定。模型没有这个档位时忽略它，不会换成相近的档位。
 - 本机模型这类没有任何说明的，按所用协议的标准写法发送，是否生效取决于服务。
 - 思考内容和签名原样送回给写下它们的模型。较新的 Claude 模型会把思考绑定到它之前的全部内容，所以同一会话里应保持指令和工具不变。改动后的第一次调用会被拒绝，此时 `LlmClientModel` 去掉以前的思考再发一次，并记录一条警告日志。
+- 对话压缩时如果保留了最后一次回答，其中的思考也会遇到同样的拒绝，处理方式相同。
+- 平时按档位思考的模型，写对话摘要时改用它支持的最低档位，与 LingXi 相同。
 - OpenAI 和 xAI 的推理模型以 `store: false` 调用，加密的推理内容保存在自己的会话里，不依赖供应商的留存期限。
+
+## 联网搜索
+
+`search_web` 用供应商自己的搜索服务查一次网页，返回供应商给出的文字和找到的网址。请求的写法与 LingXi 的 `WebSearch` 工具相同，[ddk-builtin-tools](../ddk-builtin-tools) 的同名工具用的就是它。
+
+```rust,no_run
+use ddk_model::LlmClientModel;
+use ddk_model::client::protocol::WebSearchConfig;
+
+async fn search(model: LlmClientModel) -> ddk_core::Result<()> {
+    let limits = WebSearchConfig::default();
+    if model.searches_web(&limits) {
+        let found = model.search_web("Rust 1.95 release notes", &limits).await?;
+        println!("{} searches", found.searches);
+    }
+    Ok(())
+}
+```
+
+能不能搜索由 llm-client 目录里这个连接的说明决定，本机模型不能。费用计入调用它的运行。
 
 ## 测试用模型
 

@@ -455,6 +455,103 @@ async fn a_turn_does_not_wait_for_its_reader() {
     assert_eq!(text, "文".repeat(500));
 }
 
+// --- Summaries ---
+
+/// The summary among `events`, as the model reads it later.
+fn summary(events: &[Event]) -> Option<String> {
+    let summary = events.iter().find_map(|event| event.actions.compaction.as_ref())?;
+    summary.compacted_content.parts[0].text().map(str::to_string)
+}
+
+#[tokio::test]
+async fn the_conversation_goes_on_from_a_summary_that_was_asked_for() {
+    let assistant = model([
+        says("hello Ana"),
+        says("Two."),
+        says("<summary>\nAna asked for a sum.\n</summary>"),
+        says("You are Ana."),
+    ]);
+    let orchestrator = orchestrator(agent("assistant", assistant.clone()), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    for text in ["I am Ana", "What is one and one?"] {
+        session.send(text).unwrap().finish().await.unwrap();
+        // A session tells its events apart by the millisecond.
+        on_their_way().await;
+    }
+
+    let mut turn = session.compact(Some("Keep the names.".to_string())).unwrap();
+    let events: Vec<_> = turn.by_ref().map(Result::unwrap).collect().await;
+    let outcome = turn.finish().await.unwrap();
+    assert_eq!((outcome.reply, outcome.stopped, outcome.joined), (None, false, false));
+    let summary = summary(&events).unwrap();
+    assert!(summary.contains("Ana asked for a sum."), "{summary}");
+    let asked = sent(&assistant, 2);
+    assert_eq!(asked[..3], ["I am Ana", "hello Ana", "What is one and one?"]);
+    assert!(asked[3].contains("Additional Instructions:\nKeep the names."), "{}", asked[3]);
+
+    let outcome = session.send("Who am I?").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("You are Ana."));
+    // The last answer stays as it is, and its question when both came in one millisecond.
+    let mut read = sent(&assistant, 3);
+    read.retain(|text| text != "What is one and one?");
+    assert_eq!(read, [&summary, "Two.", "Who am I?"]);
+    let events = session.events().await.unwrap();
+    let said = events.iter().filter_map(|event| event.content()?.parts[0].text());
+    assert_eq!(said.filter(|text| text.contains("Ana")).count(), 3, "nothing is lost");
+}
+
+#[tokio::test]
+async fn whoever_asks_for_a_summary_is_told_why_there_is_none() {
+    let assistant = model([says("hello Ana")]);
+    let orchestrator = orchestrator(agent("assistant", assistant), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    let error = session.compact(None).unwrap().finish().await.unwrap_err();
+    assert_eq!(error.message, "No messages to compact");
+    let outcome = session.send("I am Ana").unwrap().finish().await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("hello Ana"));
+}
+
+#[tokio::test]
+async fn messages_wait_for_a_summary_and_an_urgent_one_breaks_it_off() {
+    let (model, _orchestrator, session) = gated().await;
+    model.go.add_permits(2);
+    for text in ["one", "two"] {
+        soon(session.send(text).unwrap().finish()).await.unwrap();
+        model.asked().await;
+        on_their_way().await;
+    }
+    // It has a turn of its own, in the order in which it was asked for.
+    let before = session.send("three").unwrap();
+    let summary = session.compact(None).unwrap();
+    let after = session.send_with(said("four"), Later).unwrap();
+    model.asked().await;
+    model.go.add_permits(1);
+    assert_eq!(soon(before.finish()).await.unwrap().reply.as_deref(), Some("re: three"));
+    model.asked().await;
+    let next = session.send_with(said("five"), Next).unwrap();
+    on_their_way().await;
+    model.go.add_permits(3);
+    let outcome = soon(summary.finish()).await.unwrap();
+    assert_eq!((outcome.reply, outcome.stopped, outcome.joined), (None, false, false));
+    let outcome = soon(next.finish()).await.unwrap();
+    assert_eq!((outcome.reply.as_deref(), outcome.joined), (Some("re: five"), false));
+    assert_eq!(soon(after.finish()).await.unwrap().reply.as_deref(), Some("re: four"));
+
+    model.asked().await;
+    model.asked().await;
+    let summary = session.compact(None).unwrap();
+    model.asked().await;
+    let urgent = session.send_with(said("six"), Now).unwrap();
+    assert!(soon(summary.finish()).await.unwrap().stopped);
+    model.asked().await;
+    assert_eq!(model.dropped.load(Ordering::SeqCst), 1, "the model call was given up");
+    model.go.add_permits(1);
+    assert_eq!(soon(urgent.finish()).await.unwrap().reply.as_deref(), Some("re: six"));
+    let events = session.events().await.unwrap();
+    let summaries = events.iter().filter(|event| event.actions.compaction.is_some());
+    assert_eq!(summaries.count(), 1);
+}
+
 // --- Messages while a turn runs ---
 
 fn said(text: &str) -> Content {

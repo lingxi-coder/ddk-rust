@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, callbacks around a compaction).
 //! # ddk-plugin
 //!
 //! Plugin system for ADK-Rust agents.
@@ -6,8 +6,8 @@
 //! This crate provides a plugin architecture similar to adk-go's plugin package,
 //! allowing you to extend agent behavior through callbacks at various lifecycle points.
 //! Install a [`PluginManager`] with `Runner::builder().plugin_manager(...)`: the runner calls
-//! the run, user-message, and event callbacks, and agents run the agent, model, and tool
-//! callbacks ahead of their own through `RunConfig::invocation_hooks`.
+//! the run, user-message, and event callbacks, and agents run the agent, model, tool, and
+//! compaction callbacks ahead of their own through `RunConfig::invocation_hooks`.
 //!
 //! ## Overview
 //!
@@ -18,6 +18,7 @@
 //! - **Agent callbacks**: Before/after agent execution
 //! - **Model callbacks**: Before/after LLM calls
 //! - **Tool callbacks**: Before/after tool execution
+//! - **Compaction callbacks**: Before/after a summary takes the place of older history
 //!
 //! ## Quick Start
 //!

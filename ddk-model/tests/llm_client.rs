@@ -8,16 +8,21 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use ddk_core::history::{ProviderOrigin, mark_origin};
+use ddk_core::intra_compaction::COMPACTION_REQUEST_KEY;
 use ddk_core::{
-    Content, DataLocality, Effort, ErrorCategory, FinishReason, FunctionResponseData,
-    GenerateContentConfig, InlineDataPart, Llm, LlmRequest, LlmResponse, Part, ToolResultStatus,
+    BudgetTracker, Content, ContextLimits, DataLocality, Effort, ErrorCategory, FinishReason,
+    FunctionResponseData, GenerateContentConfig, InlineDataPart, Llm, LlmRequest, LlmResponse,
+    ModelCallScope, Part, RunBudget, ToolResultStatus,
 };
-use ddk_model::client::protocol::{AuthStrategy, LlmError, ProviderProfile, Region};
+use ddk_model::client::hosted_search::SearchResultEntry;
+use ddk_model::client::protocol::{
+    AuthStrategy, JsonPayload, LlmError, ProviderProfile, Region, Secret, WebSearchConfig,
+};
 use ddk_model::client::reasoning::ReasoningSelection;
 use ddk_model::client::{
-    HttpRequest, LlmClientBuilder, StreamResponse, Transport, builtin_providers,
+    HttpRequest, LlmClientBuilder, RequestOptions, StreamResponse, Transport, builtin_providers,
 };
-use ddk_model::{LlmClientModel, RetryPolicy};
+use ddk_model::{LlmClientModel, RetryPolicy, WebSearchResults};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -29,6 +34,8 @@ enum Reply {
     Broken(String),
     /// The start of an answer, then nothing; sets the flag when the body is dropped.
     Silent(String, Arc<AtomicBool>),
+    /// No answer at all; sets the flag when nobody waits for it any more.
+    Nothing(Arc<AtomicBool>),
     /// An error status with these headers and this body.
     Status(u16, Vec<(&'static str, &'static str)>, Value),
 }
@@ -79,6 +86,10 @@ impl Transport for Scripted {
                         }))
                         .boxed(),
                 }
+            }
+            Reply::Nothing(dropped) => {
+                let _held = SetOnDrop(dropped);
+                std::future::pending().await
             }
             Reply::Status(status, headers, body) => StreamResponse {
                 status,
@@ -657,6 +668,30 @@ async fn dropping_the_answer_ends_the_request() {
     assert!(dropped.load(Ordering::SeqCst));
 }
 
+#[tokio::test(start_paused = true)]
+async fn giving_up_on_an_answer_ends_the_request() {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (model, http) = model([Reply::Nothing(dropped.clone())]);
+    let mut answer = model.generate_content(hello(), true).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), answer.next()).await.unwrap_err();
+    assert_eq!(http.bodies.lock().unwrap().len(), 1);
+    assert!(!dropped.load(Ordering::SeqCst));
+    drop(answer);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_call_takes_little_of_its_callers_stack() {
+    let (model, _) = model([Reply::Answer(says(&["Good ", "day."]))]);
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    // An agent has used most of its thread's stack when it calls a model.
+    let caller = std::thread::Builder::new().stack_size(300 * 1024);
+    let call = move || runtime.block_on(all(&model, hello(), false));
+    let answer = caller.spawn(call).unwrap().join().unwrap();
+    assert_eq!(texts(&answer), ["Good day."]);
+}
+
 #[tokio::test]
 async fn files_reach_the_model_beside_the_text() {
     let (model, http) = model([Reply::Answer(says(&["ok"]))]);
@@ -718,6 +753,39 @@ async fn files_reach_the_model_beside_the_text() {
 }
 
 #[tokio::test]
+async fn a_tool_that_only_returns_a_file_sends_no_blank_text() {
+    let (model, http) = model([Reply::Answer(says(&["ok"]))]);
+    let mut call = Content::new("model");
+    call.parts.push(Part::FunctionCall {
+        name: "Read".into(),
+        args: json!({}),
+        id: Some("toolu_9".into()),
+        thought_signature: None,
+    });
+    let picture = InlineDataPart {
+        mime_type: "image/png".into(),
+        data: vec![4],
+        uri: None,
+        annotations: None,
+    };
+    let mut result = Content::new("function");
+    result.parts.push(Part::FunctionResponse {
+        function_response: FunctionResponseData::with_multimodal(
+            "Read",
+            json!(""),
+            vec![picture],
+            vec![],
+        ),
+        id: Some("toolu_9".into()),
+        annotations: None,
+    });
+    all(&model, ask(vec![Content::new("user").with_text("Look."), call, result]), true).await;
+    let sent = &http.bodies.lock().unwrap()[0]["messages"][2]["content"][0]["content"];
+    assert_eq!(sent.as_array().unwrap().len(), 1);
+    assert_eq!(sent[0]["type"], "image");
+}
+
+#[tokio::test]
 async fn a_response_schema_is_sent_closed_and_effort_as_the_provider_spells_it() {
     let (model, http) = model([Reply::Answer(says(&["{\"items\":[]}"]))]);
     let mut request = hello();
@@ -759,6 +827,108 @@ async fn an_effort_reaches_only_a_model_that_has_it() {
         let bodies = http.bodies.lock().unwrap();
         assert_eq!(bodies[0]["reasoning_effort"], sent, "{effort} of {features}");
     }
+}
+
+#[tokio::test]
+async fn a_summary_is_written_with_less_thought() {
+    use ReasoningSelection::{Automatic, Level};
+    let levels = |levels: Value| json!({"effort": {"support": "supported", "levels": levels}});
+    let some = levels(json!(["none", "minimal", "medium", "high", "max"]));
+    let all_levels = levels(json!(["none", "low", "medium", "high", "xhigh", "max"]));
+    let level = |level: &str| Level(level.to_owned());
+    for (features, own, effort, sent) in [
+        (&all_levels, Automatic, Some(Effort::High), json!("low")),
+        (&all_levels, level("xhigh"), None, json!("low")),
+        (&all_levels, level("low"), None, json!("low")),
+        (&some, level("max"), None, json!("medium")),
+        // There is none below it but those that LingXi does not lower to.
+        (&some, level("medium"), None, json!("medium")),
+        (&some, level("minimal"), None, json!("minimal")),
+        (&all_levels, Automatic, None, Value::Null),
+    ] {
+        let mut profile = profile("local", "open_ai_chat", "http://localhost:8080/v1");
+        profile.models[0].info.features = serde_json::from_value(features.clone()).unwrap();
+        let (model, http) = served(profile, [chat_says(json!({"content": "hi"}))]);
+        let model = model.with_reasoning(own.clone()).unwrap();
+        let mut request = hello();
+        let mut config = GenerateContentConfig { effort, ..Default::default() };
+        config.extensions.insert(COMPACTION_REQUEST_KEY.to_owned(), json!(true));
+        request.config = Some(config);
+        all(&model, request, true).await;
+        let sent_level = &http.bodies.lock().unwrap()[0]["reasoning_effort"];
+        assert_eq!(sent_level, &sent, "{own:?} and {effort:?}");
+    }
+}
+
+#[test]
+fn how_much_a_model_takes_in_is_what_its_connection_says() {
+    let of = |metadata: Value| {
+        let mut one = profile("local", "open_ai_chat", "http://localhost:8080/v1");
+        one.models[0].metadata = serde_json::from_value(metadata).unwrap();
+        served(one, []).0
+    };
+    let limits = |window: u64, hard: u64, budget: u64| {
+        let mut limits = ContextLimits::of_window(Some(window));
+        limits.window_is_set = true;
+        limits.hard_input = Some(hard);
+        limits.input_budget = Some(budget);
+        limits
+    };
+    assert_eq!(of(json!({})).context_limits(), ContextLimits::default());
+    let window = json!({"contextWindowTokens": 200_000});
+    assert_eq!(of(window.clone()).context_limits(), limits(200_000, 200_000, 200_000));
+    // A server that was started with less.
+    let less = of(window).with_context_window(50_000);
+    assert_eq!(less.context_limits(), limits(50_000, 50_000, 50_000));
+
+    // The answer has to fit in as well.
+    let shared = json!({"contextWindowTokens": 200_000, "applicationOutputTokens": 8_000,
+        "context": {"sharedWindow": true}});
+    let mut expected = limits(200_000, 192_000, 192_000);
+    expected.output_reserve = 8_000;
+    assert_eq!(of(shared).context_limits(), expected);
+
+    // Less than the window, and less still while the model thinks.
+    let thinking = json!({"contextWindowTokens": 200_000, "maxInputTokens": 150_000,
+        "context": {"thinkingMaxInputTokens": 100_000}});
+    let mut expected = limits(200_000, 100_000, 100_000);
+    expected.max_input = Some(100_000);
+    let thinks = of(thinking);
+    assert_eq!(thinks.context_limits(), expected);
+    let thoughtless = thinks.with_reasoning(ReasoningSelection::Disabled).unwrap();
+    assert_eq!(thoughtless.context_limits().input_budget, Some(150_000));
+
+    // More is possible, but not recommended.
+    let recommended = json!({"contextWindowTokens": 200_000, "context": {"recommendation":
+        {"inputTokens": 120_000, "source": "its documentation", "verifiedAt": "2026-12-01"}}});
+    assert_eq!(of(recommended).context_limits(), limits(200_000, 200_000, 120_000));
+}
+
+#[test]
+fn a_listed_model_stays_below_a_higher_price() {
+    let mut builder = LlmClientBuilder::new(&[]).unwrap().with_region(Region::International);
+    builder.add_builtin_profile("gemini").unwrap();
+    let model = LlmClientModel::new(builder.build().unwrap(), "gemini-2.5-pro").unwrap();
+    let limits = model.context_limits();
+    assert_eq!((limits.window, limits.window_is_set), (Some(1_048_576), false));
+    assert_eq!((limits.hard_input, limits.input_budget), (Some(1_048_576), Some(200_000)));
+    assert_eq!(limits.claude, None);
+}
+
+#[test]
+fn claude_models_of_anthropic_itself_are_named() {
+    let claude = |provider: &str, asked: &str, sent: &str| {
+        let mut one = profile(provider, "anthropic_messages", "https://api.anthropic.com");
+        one.models[0].display_model = asked.to_owned();
+        one.models[0].request_model = sent.to_owned();
+        served(one, []).0.context_limits().claude
+    };
+    let named = |name: &str| Some(name.to_owned());
+    assert_eq!(claude("anthropic", "sonnet", "claude-sonnet-4-5"), named("claude-sonnet-4-5"));
+    let long = named("claude-sonnet-4-5[1m]");
+    assert_eq!(claude("anthropic", "sonnet[1M]", "claude-sonnet-4-5"), long);
+    assert_eq!(claude("anthropic", "sonnet[1m]", "claude-sonnet-4-5[1m]"), long);
+    assert_eq!(claude("another", "sonnet", "claude-sonnet-4-5"), None);
 }
 
 #[tokio::test]
@@ -942,4 +1112,112 @@ fn an_unknown_model_is_refused_at_once() {
     .unwrap();
     let error = LlmClientModel::new(client, "nope").unwrap_err();
     assert_eq!(error.category, ErrorCategory::NotFound);
+}
+
+/// Anthropic with a connection that says how it searches the web.
+fn searching(replies: impl IntoIterator<Item = Reply>) -> (LlmClientModel, Arc<Scripted>) {
+    let mut profile = profile("anthropic", "anthropic_messages", "https://api.anthropic.com");
+    profile.extra["web_search"] = json!("anthropic");
+    served(profile, replies)
+}
+
+fn within(allowed: &[&str], blocked: &[&str]) -> WebSearchConfig {
+    let domains = |names: &[&str]| names.iter().map(|name| JsonPayload::string(name)).collect();
+    WebSearchConfig {
+        allowed_domains: domains(allowed),
+        blocked_domains: domains(blocked),
+        ..Default::default()
+    }
+}
+
+/// The texts and the addresses in what a search found, in their order.
+fn found(results: &WebSearchResults) -> Vec<String> {
+    let texts = results.entries.iter().flat_map(|entry| match entry {
+        SearchResultEntry::Text(text) => vec![text.string_at("").unwrap()],
+        SearchResultEntry::Hit(hit) => {
+            let pages = 0..hit.array_len("/content").unwrap();
+            pages.map(|at| hit.string_at(&format!("/content/{at}/url")).unwrap()).collect()
+        }
+    });
+    texts.collect()
+}
+
+#[tokio::test]
+async fn the_provider_searches_the_web() {
+    let answer = json!({"id":"msg_1","type":"message","role":"assistant","model":"m-1",
+        "content":[
+            {"type":"text","text":"I will look."},
+            {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search",
+                "input":{"query":"rust"}},
+            {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[
+                {"type":"web_search_result","title":"Rust","url":"https://rust-lang.org/",
+                    "encrypted_content":"x"}]},
+            {"type":"text","text":"Found it."}],
+        "stop_reason":"end_turn","stop_sequence":null,
+        "usage":{"input_tokens":20,"output_tokens":7,
+            "server_tool_use":{"web_search_requests":1}}});
+    let (model, http) = searching([Reply::Status(200, vec![], answer)]);
+    let limits = within(&["rust-lang.org"], &[]);
+    assert!(model.searches_web(&limits));
+
+    let budget = Arc::new(BudgetTracker::new(RunBudget::default()));
+    let scope = ModelCallScope::new().with_budget(budget.clone());
+    let results = scope.within(model.search_web("rust", &limits)).await.unwrap();
+    assert_eq!(found(&results), ["I will look.", "https://rust-lang.org/", "Found it."]);
+    assert_eq!((results.searches, results.input_tokens, results.output_tokens), (1, 20, 7));
+    assert_eq!(budget.usage().total_tokens, 27);
+
+    let body = &http.bodies.lock().unwrap()[0];
+    assert_eq!(
+        body["messages"][0]["content"][0]["text"],
+        "Perform a web search for the query: rust"
+    );
+    let search = &body["tools"][0];
+    assert_eq!((&search["name"], &search["max_uses"]), (&json!("web_search"), &json!(8)));
+    assert_eq!(search["allowed_domains"], json!(["rust-lang.org"]));
+}
+
+#[tokio::test]
+async fn deepseek_searches_without_a_model() {
+    let hit = |url: &str| {
+        json!({"rerank_score":1.0,"title":"t","url":url,"snippet":"","summary":"","content":"",
+            "site_name":null,"site_icon":null,"date":null,"authority":0})
+    };
+    let hits = json!({"results":[hit("https://docs.rs/serde"), hit("https://docs.rs.evil.com/"),
+        hit("https://www.docs.rs/a"), hit("ftp://docs.rs/b")]});
+    let mut deepseek = profile("deepseek", "open_ai_chat", "https://api.deepseek.com");
+    deepseek.auth = AuthStrategy::Bearer;
+    let (model, http) = served(deepseek, [Reply::Status(200, vec![], hits)]);
+    let key = RequestOptions { credential: Some(Secret::new("key".into())), ..Default::default() };
+    let model = model.with_options(key);
+    let limits = within(&["docs.rs"], &[]);
+    assert!(model.searches_web(&limits));
+    let results = model.search_web("serde", &limits).await.unwrap();
+    // The service takes the domain as a hint only.
+    assert_eq!(found(&results), ["https://docs.rs/serde", "https://www.docs.rs/a"]);
+    assert_eq!(results.searches, 1);
+    assert_eq!(http.bodies.lock().unwrap()[0]["query"], "serde site:docs.rs");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_search_is_tried_again_and_then_told() {
+    let failures = || {
+        Reply::Status(
+            529,
+            vec![],
+            json!({"type":"error","error":{
+        "type":"overloaded_error","message":"Overloaded"}}),
+        )
+    };
+    let (model, http) = searching((0..4).map(|_| failures()));
+    let error = model.search_web("rust", &WebSearchConfig::default()).await.unwrap_err();
+    assert_eq!(error.category, ErrorCategory::Unavailable);
+    assert_eq!(http.bodies.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn a_model_without_a_search_says_so() {
+    let local = profile("local", "open_ai_chat", "http://localhost:8080/v1");
+    let (model, _) = served(local, []);
+    assert!(!model.searches_web(&WebSearchConfig::default()));
 }

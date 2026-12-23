@@ -164,7 +164,9 @@ fn result_blocks(result: &FunctionResponseData) -> Option<JsonPayload> {
         return None;
     }
     let note = |text: String| json!({"type": "text", "text": text});
-    let mut blocks = vec![note(result_text(&result.response))];
+    // Providers reject blank text.
+    let text = result_text(&result.response);
+    let mut blocks: Vec<_> = (!text.trim().is_empty()).then(|| note(text)).into_iter().collect();
     for data in &result.inline_data {
         let kind = match data.mime_type.as_str() {
             mime if mime.starts_with("image/") => "image",

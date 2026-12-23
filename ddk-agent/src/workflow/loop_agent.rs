@@ -1,5 +1,5 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID, where it
-// records a compaction).
+// records a compaction, the name of the conversation).
 #[cfg(feature = "skills")]
 use crate::skill_shim::load_skill_index;
 use crate::skill_shim::{SelectionPolicy, SkillIndex};
@@ -395,6 +395,13 @@ impl Session for HistoryTrackingSession {
         None
     }
 
+    fn measured_tokens(&self, agent_name: &str, branch: &str) -> Option<u64> {
+        if self.delegates() {
+            return self.parent_ctx.session().measured_tokens(agent_name, branch);
+        }
+        None
+    }
+
     fn held_tool_calls(&self, agent_name: &str, branch: &str) -> Vec<ddk_core::HeldToolCall> {
         self.parent_ctx.session().held_tool_calls(agent_name, branch)
     }
@@ -544,6 +551,10 @@ impl InvocationContext for HistoryTrackingContext {
 
     fn orchestration_edge_id(&self) -> Option<&str> {
         self.parent_ctx.orchestration_edge_id()
+    }
+
+    fn conversation_id(&self) -> Option<&str> {
+        self.parent_ctx.conversation_id()
     }
 
     fn requires_tool_confirmation(&self, tool_name: &str) -> bool {

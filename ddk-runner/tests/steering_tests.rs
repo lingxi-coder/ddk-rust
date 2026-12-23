@@ -496,11 +496,11 @@ impl ddk_core::BaseEventsSummarizer for CountingSummarizer {
         let mut summary = Event::new("compaction");
         summary.author = "system".to_string();
         summary.actions = EventActions {
-            compaction: Some(EventCompaction {
-                start_timestamp: events.first().map(|event| event.timestamp).unwrap_or_default(),
-                end_timestamp: events.last().map(|event| event.timestamp).unwrap_or_default(),
-                compacted_content: Content::new("model").with_text("summary"),
-            }),
+            compaction: Some(EventCompaction::new(
+                events.first().map(|event| event.timestamp).unwrap_or_default(),
+                events.last().map(|event| event.timestamp).unwrap_or_default(),
+                Content::new("model").with_text("summary"),
+            )),
             ..Default::default()
         };
         Ok(Some(summary))

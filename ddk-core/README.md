@@ -626,26 +626,33 @@ Each alias boxes an async closure: `Box<dyn Fn(..) -> Pin<Box<dyn Future<Output 
 
 `EventsCompactionConfig` configures compaction: `compaction_interval` (compaction runs when the session's user-message count is a multiple of it), `overlap_size` (the most recent invocations left out of the summary), and a `summarizer` implementing `BaseEventsSummarizer`. Compaction never covers a call still held for confirmation (`held_call_compaction_limit`).
 
-`IntraCompactionConfig` sets auto-compaction, which is on by default: before each model call an agent passes its history to `RunConfig::history_compactor` (a `HistoryCompactor`, which the runner installs), and the compactor summarizes it once the request passes the threshold.
+`IntraCompactionConfig` sets auto-compaction, which is on by default: before each model call an agent passes its history to `RunConfig::history_compactor` (a `HistoryCompactor`, which the runner installs), and the compactor summarizes it once the request has become too long. The runner's own is LingXi's compaction, in [ddk-compaction](../ddk-compaction).
 
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `enabled` | `true` | `IntraCompactionConfig::disabled()` turns auto-compaction off |
-| `token_threshold` | `None` | A fixed threshold in estimated tokens (`IntraCompactionConfig::at_tokens(n)`); `None` derives it from the model's window |
-| `context_window_fraction` | `0.8` | The share of `Llm::context_window` a request may reach (`IntraCompactionConfig::at_window_fraction(f)`); a model that reports no window compacts at 100,000 estimated tokens (`intra_compaction::DEFAULT_TOKEN_THRESHOLD`) |
+| `token_threshold` | `None` | A fixed threshold in tokens (`IntraCompactionConfig::at_tokens(n)`); `None` derives it from the limits of the model (`Llm::context_limits`): 13,000 tokens less than it takes in, or a tenth less where that is fewer, and 100,000 when nothing is known (`intra_compaction::DEFAULT_TOKEN_THRESHOLD`) |
+| `background`, `background_fraction` | `false`, `0.7` | Whether the summary is written while the agent goes on, and at which share of the threshold it begins (`in_background(f)`) |
+
+The other fields are for a summarizer or a strategy that the application gives the runner, and for a model whose provider compacts conversations itself:
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `context_window_fraction` | `0.8` | The share of `Llm::context_window` a request may reach (`IntraCompactionConfig::at_window_fraction(f)`). LingXi's compaction follows any other value than the default |
 | `overlap_event_count` | `10` | The most recent history entries kept as they are, within half the threshold (`with_overlap_event_count`) |
 | `chars_per_token` | `4` | Characters per token for the estimate |
+| `native` | `true` | Whether such a provider writes the summary (`Llm::native_compaction`, `with_native(false)`) |
 
 ```rust
 use ddk_core::{IntraCompactionConfig, RunConfig};
 
 let config = RunConfig {
-    intra_compaction: Some(IntraCompactionConfig::at_tokens(50_000).with_overlap_event_count(6)),
+    intra_compaction: Some(IntraCompactionConfig::at_tokens(50_000)),
     ..Default::default()
 };
 ```
 
-`RunConfig::intra_compaction` overrides the runner's setting for one run. `is_context_limit_error` tells a model's rejection of a too-long request from other errors, and `LlmEventSummarizer` writes summaries for both.
+`RunConfig::intra_compaction` overrides the runner's setting for one run. `RunConfig::compact` asks for a summary now, in place of an answer (`Runner::compact`). `InvocationHooks::before_compaction` can add to the instructions for a summary or prevent it, `InvocationHooks::after_compaction` can say something after it, and `Toolset::after_compaction` gives back what the agent needs again. `is_context_limit_error` tells a model's rejection of a too-long request from other errors.
 
 ## Streaming Modes
 

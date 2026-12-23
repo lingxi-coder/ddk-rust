@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, state that belongs to one conversation).
 //! AgentTool - Use agents as callable tools
 //!
 //! This module provides `AgentTool` which wraps an `Agent` instance to make it
@@ -34,8 +34,9 @@
 
 use async_trait::async_trait;
 use ddk_core::{
-    Agent, Artifacts, CallbackContext, Content, Event, InvocationContext, Memory, Part,
-    ReadonlyContext, Result, RunConfig, Session, State, Tool, ToolConfirmationRequest, ToolContext,
+    Agent, Artifacts, CallbackContext, Content, Event, InvocationContext, KEY_PREFIX_CONVERSATION,
+    Memory, Part, ReadonlyContext, Result, RunConfig, Session, State, Tool,
+    ToolConfirmationRequest, ToolContext,
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -140,6 +141,12 @@ const CALLER_TIMEOUT_GRACE: Duration = Duration::from_millis(5);
 
 /// Session-state key prefix of the record a held delegation resumes from.
 const HELD_DELEGATION_STATE_PREFIX: &str = "adk:agent_tool:held:";
+
+/// Whether the state under `key` belongs to one conversation, so that a delegate and its caller
+/// each keep their own.
+fn stays_with_its_conversation(key: &str) -> bool {
+    key.starts_with(HELD_DELEGATION_STATE_PREFIX) || key.starts_with(KEY_PREFIX_CONVERSATION)
+}
 
 /// A delegation that held one of its delegate's calls for confirmation.
 ///
@@ -257,6 +264,7 @@ fn delegated_run_config(parent: RunConfig) -> RunConfig {
         requested_call: _,
         intra_compaction,
         history_compactor,
+        compact: _,
     } = parent;
     RunConfig {
         // The delegate's output is read whole.
@@ -305,6 +313,7 @@ fn delegated_run_config(parent: RunConfig) -> RunConfig {
         deny_on_confirmation_timeout,
         // The person asked the caller's agent; a delegate never takes the call.
         requested_call: None,
+        compact: None,
         // The delegate compacts as its caller does. Its session records no compaction, so the
         // summary stays in the history it works with.
         intra_compaction,
@@ -1054,7 +1063,7 @@ impl Tool for AgentTool {
                     _ => (HashMap::new(), Vec::new()),
                 };
                 state.retain(|key, _| {
-                    !key.starts_with(HELD_DELEGATION_STATE_PREFIX)
+                    !stays_with_its_conversation(key)
                         && self.runtime.state_keys.as_ref().is_none_or(|keys| keys.contains(key))
                 });
                 let session = AgentToolSession::new(
@@ -1134,9 +1143,7 @@ impl Tool for AgentTool {
                                     .actions
                                     .state_delta
                                     .iter()
-                                    .filter(|(key, _)| {
-                                        !key.starts_with(HELD_DELEGATION_STATE_PREFIX)
-                                    })
+                                    .filter(|(key, _)| !stays_with_its_conversation(key))
                                     .map(|(key, value)| (key.clone(), value.clone())),
                             );
                             artifact_delta.extend(event.actions.artifact_delta.clone());
@@ -1150,6 +1157,8 @@ impl Tool for AgentTool {
                                 }
                                 // The caller surfaces the delegate's hold as its own call's.
                                 forwarded.actions.tool_confirmation = None;
+                                let state = &mut forwarded.actions.state_delta;
+                                state.retain(|key, _| !stays_with_its_conversation(key));
                                 // On the tool's own branch the caller's history leaves the
                                 // delegate's turns out; its model gets the tool's response.
                                 let tool_branch = ddk_core::history::tool_branch(
@@ -2285,6 +2294,59 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("unauthorized artifact write to 'report.txt'"));
+    }
+
+    /// Notes the state it starts with, and leaves some for its caller and some for itself.
+    struct KeepingAgent {
+        seen: Arc<Mutex<HashMap<String, Value>>>,
+    }
+
+    #[async_trait]
+    impl Agent for KeepingAgent {
+        fn name(&self) -> &str {
+            "keeping"
+        }
+
+        fn description(&self) -> &str {
+            "keeps something about its conversation"
+        }
+
+        fn sub_agents(&self) -> &[Arc<dyn Agent>] {
+            &[]
+        }
+
+        async fn run(&self, ctx: Arc<dyn InvocationContext>) -> Result<ddk_core::EventStream> {
+            *self.seen.lock().unwrap() = ctx.session().state().all();
+            let mut event = Event::new(ctx.invocation_id());
+            event.actions.state_delta = HashMap::from([
+                ("report".to_string(), json!("done")),
+                (format!("{KEY_PREFIX_CONVERSATION}folder"), json!("/delegate")),
+            ]);
+            event.llm_response.content = Some(Content::new("model").with_text("done"));
+            Ok(Box::pin(futures::stream::once(async { Ok(event) })))
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_kept_about_a_conversation_stays_in_it() {
+        let seen = Arc::new(Mutex::default());
+        let tool = AgentTool::new(Arc::new(KeepingAgent { seen: seen.clone() }))
+            .session_snapshot(AgentToolSessionSnapshot::Parent)
+            .output_state_keys(["report"])
+            .propagate_failures(true)
+            .forward_events(true);
+        let caller = Arc::new(TestToolContext::new());
+        let callers = (format!("{KEY_PREFIX_CONVERSATION}folder"), json!("/caller"));
+        caller.session.state.write().unwrap().extend([callers]);
+        tool.execute(caller.clone(), json!({"request": "go"})).await.unwrap();
+
+        let parents = HashMap::from([("parent-key".to_string(), json!("parent-value"))]);
+        assert_eq!(*seen.lock().unwrap(), parents);
+        let report = HashMap::from([("report".to_string(), json!("done"))]);
+        assert_eq!(caller.actions().state_delta, report);
+        let forwarded = caller.emitted_events.lock().unwrap();
+        assert!(!forwarded.is_empty());
+        assert!(forwarded.iter().all(|event| event.actions.state_delta == report));
     }
 
     struct ConflictingStateAgent {

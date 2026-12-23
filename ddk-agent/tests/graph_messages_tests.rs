@@ -14,13 +14,16 @@ use data_graph::{
     DataGraph, DataGraphBuilder, END, ExecutionConfig, GraphError, MemoryCheckpointer, START, State,
 };
 use ddk_agent::{AgentNode, GraphCaller, GraphTool, LlmAgentBuilder, SequentialAgent, UserNode};
-use ddk_core::history::{ProviderOrigin, REPLAY_ONLY_KEY};
-use ddk_core::intra_compaction::{NATIVE_COMPACTION_KEY, compaction_summary_text};
+use ddk_core::history::{ProviderOrigin, REPLAY_ONLY_KEY, system_notice};
+use ddk_core::intra_compaction::{
+    COMPACTION_REQUEST_KEY, NATIVE_COMPACTION_KEY, compaction_summary_text,
+};
 use ddk_core::{
     AdkIdentity, Agent, AppName, ApprovalScope, ApprovalStore, Content, Event,
-    InMemoryApprovalStore, IntraCompactionConfig, Llm, LlmRequest, LlmResponse, LlmResponseStream,
-    MessagePriority, NativeCompaction, Part, Result, RunConfig, SessionId, SteerOutcome,
-    SteerReceipt, SteeringInbox, Tool, ToolApproval, ToolContext, ToolExecutionStrategy, UserId,
+    InMemoryApprovalStore, IntraCompactionConfig, InvocationContext, Llm, LlmRequest, LlmResponse,
+    LlmResponseStream, MessagePriority, NativeCompaction, Part, ReadonlyContext, Result, RunConfig,
+    SessionId, SteerOutcome, SteerReceipt, SteeringInbox, Tool, ToolApproval, ToolContext,
+    ToolExecutionStrategy, Toolset, UserId,
 };
 use ddk_runner::Runner;
 use ddk_session::{CreateRequest, GetRequest, InMemorySessionService, SessionService};
@@ -76,6 +79,7 @@ async fn soon<T>(future: impl Future<Output = T>) -> T {
 /// One answer of a model.
 #[derive(Clone)]
 enum Turn {
+    /// Says it, as a summary when it is asked for one.
     Says(&'static str),
     /// Thinks, and then says its answer.
     Thinks(&'static str, &'static str),
@@ -153,11 +157,16 @@ impl Llm for Model {
     }
 
     async fn generate_content(&self, req: LlmRequest, _stream: bool) -> Result<LlmResponseStream> {
+        let config = req.config.unwrap_or_default();
+        let is_summary = config.extensions.contains_key(COMPACTION_REQUEST_KEY);
         self.requests.lock().unwrap().push(req.contents);
         let turn = self.script.lock().unwrap().pop_front().expect("the script has an answer");
         let text = |text: &str| Content::new("model").with_text(text);
         Ok(Box::pin(async_stream::stream! {
             match turn {
+                Turn::Says(said) if is_summary => {
+                    yield Ok(response(text(&format!("<summary>\n{said}\n</summary>")), false));
+                }
                 Turn::Says(said) => yield Ok(response(text(said), false)),
                 Turn::Thinks(thought, said) => {
                     let mut answer = text(said);
@@ -812,12 +821,24 @@ async fn an_answer_that_is_no_message_is_not_passed_on() {
 
 // --- Conversations longer than a model takes in ---
 
-/// The window of a model whose agents summarize what is longer than 500 tokens.
-const SMALL: Option<u64> = Some(625);
+/// The window of a model whose agents summarize what is longer than [`LONG`]. The instructions
+/// for a summary have about 1,700 tokens, and fit in besides.
+const SMALL: Option<u64> = Some(40_000);
 
-/// Twenty messages of about 50 tokens.
+const LONG: u64 = 36_000;
+
+/// About 1,830 tokens.
+fn page(first: &str) -> String {
+    format!("{first} {}", "word ".repeat(1_460))
+}
+
+/// Twenty long messages, of the user and of the agent in turn.
 fn long_talk() -> Vec<Value> {
-    (0..20).map(|n| json!(format!("message {n} {}", "word ".repeat(40)))).collect()
+    let message = |n: usize| {
+        let role = if n.is_multiple_of(2) { "user" } else { "model" };
+        json!({ "role": role, "parts": [{ "text": page(&format!("message {n}")) }] })
+    };
+    (0..20).map(message).collect()
 }
 
 fn messages(said: Vec<Value>) -> State {
@@ -868,7 +889,7 @@ async fn a_long_conversation_is_summarized_once() {
 
 #[tokio::test]
 async fn a_summary_is_followed_by_another_when_the_rest_grows_too_long() {
-    let story: &str = Box::leak(format!("Once {}", "upon a time ".repeat(120)).into_boxed_str());
+    let story: &str = Box::leak(format!("Once {}", "upon a time ".repeat(12_100)).into_boxed_str());
     let clerk = model_with(
         SMALL,
         [
@@ -888,15 +909,15 @@ async fn a_summary_is_followed_by_another_when_the_rest_grows_too_long() {
 
     // The second summary is of the first and of what came after it.
     let asked = clerk.read(2).concat();
-    assert!(asked.contains("They counted.") && asked.contains("message 17"), "{asked}");
-    assert!(!asked.contains("message 3 "), "{asked}");
+    assert!(asked.contains("They counted.") && asked.contains("Once upon a time"));
+    assert!(!asked.contains("message 3 "));
     // The next turn starts from the second.
     push(&host.inbox, Next, "Really?");
     question(host.start(State::new(), [])).await;
     assert_eq!(clerk.count(), 5);
     let read = clerk.read(4);
     assert!(summary_in(&read, "told a story."), "{read:?}");
-    assert_eq!(read[1..], ["user: And then?", "model: The end.", "user: Really?"]);
+    assert_eq!(read[1..], ["model: The end.", "user: Really?"]);
 }
 
 #[tokio::test]
@@ -946,7 +967,7 @@ async fn a_summary_counts_only_for_the_messages_it_is_of() {
     );
     let (host, mut messages) = (answering(build(agent("clerk", &clerk))), long_talk());
     host.turn(&mut messages, "And now?").await;
-    messages[3] = json!("I said nothing");
+    messages[3] = json!(page("I said nothing"));
     host.turn(&mut messages, "And then?").await;
     assert!(clerk.read(2).concat().contains("I said nothing"));
     assert!(summary_in(&clerk.read(3), "One said nothing."));
@@ -1019,7 +1040,7 @@ async fn a_broken_off_agent_goes_on_from_its_summary() {
 /// Twenty long messages of `authors` in turn, after what the user asked them for.
 fn work_of(authors: &[&str]) -> Vec<Value> {
     let line = |n: usize| {
-        let text = format!("draft {n} {}", "word ".repeat(40));
+        let text = page(&format!("draft {n}"));
         json!({ "role": "model", "author": authors[n % authors.len()], "parts": [{ "text": text }] })
     };
     std::iter::once(json!("Write a poem")).chain((0..20).map(line)).collect()
@@ -1104,27 +1125,28 @@ async fn the_steps_of_a_workflow_in_a_node_go_on_from_one_summary() {
 }
 
 #[tokio::test]
-async fn thoughts_from_before_a_summary_are_not_sent_after_it() {
+async fn what_a_summary_leaves_of_a_conversation_keeps_its_thoughts() {
     let own = |n: usize| {
-        let answer = format!("answer {n} {}", "word ".repeat(40));
         json!({ "role": "model", "author": "clerk", "parts": [
-            { "thinking": format!("thought {n}") }, { "text": answer },
+            { "thinking": format!("thought {n}") }, { "text": page(&format!("answer {n}")) },
         ] })
     };
     let said: Vec<_> = (0..20).flat_map(|n| [json!(format!("question {n}")), own(n)]).collect();
-    let clerk = model_with(
-        SMALL,
-        [Turn::Says("They counted."), Turn::Thinks("hm", "Fine."), Turn::Says("Yes.")],
-    );
-    let host = Host::new(conversation(build(agent("clerk", &clerk))));
+    // Nobody knows how much this model takes in, so the last answer stays.
+    let clerk =
+        model([Turn::Says("They counted."), Turn::Thinks("hm", "Fine."), Turn::Says("Yes.")]);
+    let mut host = Host::new(conversation(build(agent("clerk", &clerk))));
+    host.config.intra_compaction = Some(IntraCompactionConfig::at_tokens(LONG));
     push(&host.inbox, Next, "And now?");
     question(host.start(messages(said), [])).await;
     push(&host.inbox, Next, "Is it?");
     question(host.start(State::new(), [])).await;
 
     let read = [clerk.read(1), clerk.read(2)];
-    assert!(read[0].iter().any(|line| line.starts_with("model: answer 19")), "{read:?}");
-    assert!(!read[0].concat().contains("thought"), "{read:?}");
+    assert!(summary_in(&read[0], "They counted."), "{read:?}");
+    let [thought, answer, asked] = &read[0][1..] else { panic!("{read:?}") };
+    assert!(thought.contains("thought 19") && answer.starts_with("model: answer 19"), "{read:?}");
+    assert_eq!(asked, "user: And now?");
     assert_eq!(read[1][..read[0].len()], read[0]);
     let rest = &read[1][read[0].len()..];
     assert!(rest[0].contains("Thinking") && rest[0].contains("hm"), "{rest:?}");
@@ -1144,6 +1166,43 @@ async fn a_summary_its_provider_signed_goes_back_as_it_was() {
     assert!(read[0][..3].concat().contains("signature"), "{read:?}");
     assert_eq!(read[1][..read[0].len()], read[0]);
     assert_eq!(read[1][read[0].len()..], ["model: Fine.", "user: And then?"]);
+}
+
+/// Gives back a note after a summary.
+struct Note;
+
+#[async_trait]
+impl Toolset for Note {
+    fn name(&self) -> &str {
+        "note"
+    }
+    async fn tools(&self, _ctx: Arc<dyn ReadonlyContext>) -> Result<Vec<Arc<dyn Tool>>> {
+        Ok(Vec::new())
+    }
+    async fn after_compaction(
+        &self,
+        _ctx: &dyn InvocationContext,
+        _kept: &[Content],
+    ) -> Result<Vec<Content>> {
+        Ok(vec![system_notice("The list is in the drawer.")])
+    }
+}
+
+#[tokio::test]
+async fn what_a_toolset_gives_back_is_kept_with_the_summary() {
+    let clerk = model_with(
+        SMALL,
+        [Turn::Says("They counted."), Turn::Says("Fine."), Turn::Says("Still fine.")],
+    );
+    let agent = build(agent("clerk", &clerk).toolset(Arc::new(Note)));
+    let (host, mut messages) = (answering(agent), long_talk());
+    host.turn(&mut messages, "And now?").await;
+    host.turn(&mut messages, "And then?").await;
+    let read = [clerk.read(1), clerk.read(2)];
+    assert!(summary_in(&read[0], "They counted."), "{read:?}");
+    assert_eq!(read[0][1..], ["user: [System notice] The list is in the drawer."]);
+    assert_eq!(read[1][..2], read[0]);
+    assert_eq!(read[1][2..], ["model: Fine.", "user: And then?"]);
 }
 
 #[tokio::test]
@@ -1173,36 +1232,30 @@ async fn agents_side_by_side_go_on_from_a_summary_each() {
 }
 
 #[tokio::test]
-async fn a_summary_that_did_not_help_is_not_written_at_each_request() {
-    let useless: &str = Box::leak("They counted. ".repeat(400).into_boxed_str());
-    let clerk = model_with(
-        SMALL,
-        [
-            Turn::Says(useless),
-            Turn::Calls(vec![("search", "c1")]),
-            Turn::Calls(vec![("search", "c2")]),
-            Turn::Says("Fine."),
-        ],
-    );
+async fn summaries_that_do_not_help_are_not_written_for_ever() {
+    let useless: &str = Box::leak("They counted. ".repeat(10_500).into_boxed_str());
+    let search = |id: &'static str| Turn::Calls(vec![("search", id)]);
+    let script = ["c1", "c2", "c3"].into_iter().flat_map(|id| [Turn::Says(useless), search(id)]);
+    let clerk = model_with(SMALL, script.chain([search("c4"), Turn::Says("Fine.")]));
     let gate = Gate::new();
     let searching = agent("clerk", &clerk).tool(Arc::new(Work("search", gate.clone())));
     let host = Host::new(conversation(build(searching)));
     push(&host.inbox, Next, "And now?");
     let run = host.start(messages(long_talk()), []);
-    for _ in 0..2 {
+    for _ in 0..4 {
         gate.reached().await;
         gate.open();
     }
     question(run).await;
-    assert_eq!(clerk.count(), 4);
-    assert_eq!(clerk.read(3).last().unwrap(), "result: \"done\"");
+    assert_eq!(clerk.count(), 8);
+    assert_eq!(clerk.read(7).last().unwrap(), "result: \"done\"");
 }
 
 #[tokio::test]
 async fn a_long_conversation_is_summarized_for_the_agent_and_stays_in_the_channel() {
     let said: Vec<Value> = long_talk().into_iter().chain([json!("And now?")]).collect();
     for (limit, requests) in
-        [(IntraCompactionConfig::at_tokens(500), 2), (IntraCompactionConfig::disabled(), 1)]
+        [(IntraCompactionConfig::at_tokens(LONG), 2), (IntraCompactionConfig::disabled(), 1)]
     {
         let model = model([Turn::Says("They counted."), Turn::Says("Fine.")]);
         let node = AgentNode::chat("step", build(agent("clerk", &model)), "messages");
@@ -1216,7 +1269,7 @@ async fn a_long_conversation_is_summarized_for_the_agent_and_stays_in_the_channe
         assert_eq!((model.count(), kept.len()), (requests, 22));
         let read = model.read(requests - 1);
         assert_eq!(read.last().unwrap(), "user: And now?");
-        let summarized = read[0].contains("Summary:") && read[0].contains("They counted.");
+        let summarized = summary_in(&read, "They counted.");
         assert_eq!((summarized, read.len() < 10), (requests == 2, requests == 2), "{read:?}");
     }
 }
@@ -1344,12 +1397,15 @@ async fn a_message_to_the_session_reaches_the_agent_at_work_in_a_graph() {
 #[tokio::test]
 async fn a_long_conversation_is_summarized_in_a_graph_that_an_agent_calls() {
     let writer = model([Turn::Says("They counted."), Turn::Says("The end.")]);
-    let line = |n: usize| said(&format!("message {n} {}", "word ".repeat(40)));
+    let line = |n: usize| {
+        let role = if n.is_multiple_of(2) { "user" } else { "model" };
+        Content::new(role).with_text(page(&format!("message {n}")))
+    };
     let step = asked("step", build(agent("writer", &writer)))
-        .with_input(move |_| Ok((0..20).map(line).collect()));
+        .with_input(move |_| Ok((0..21).map(line).collect()));
     let work = graph("work").node(step).edge(START, "step").edge("step", END).build().unwrap();
     let session = Session::new(tool(work, "reply")).await;
-    let limit = IntraCompactionConfig::at_tokens(500);
+    let limit = IntraCompactionConfig::at_tokens(LONG);
     let config = RunConfig::builder().intra_compaction(limit).build();
     soon(session.say(said("Write"), config)).await.unwrap();
 

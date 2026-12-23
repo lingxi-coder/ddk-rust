@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, a skill after a summary).
 //! Runner-level regression coverage for progressive skill disclosure.
 //!
 //! This exercises the production state path: `load_skill` emits an event
@@ -80,6 +80,8 @@ impl Llm for ScriptedModel {
         _stream: bool,
     ) -> Result<LlmResponseStream> {
         self.requests.lock().expect("requests lock").push(request);
+        // A session has to tell the answer from what was before it.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         let response = self
             .responses
             .lock()
@@ -225,6 +227,72 @@ async fn runner_persists_skill_activation_before_the_next_model_turn() {
     let key = SkillToolset::activation_state_key("weather-agent");
     let activations = session.state().get(&key).expect("activation state persists");
     assert_eq!(activations[0]["name"], "weather");
+}
+
+#[tokio::test]
+async fn a_loaded_skill_is_there_again_after_a_summary() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let skill_file = temp.path().join(".skills/weather/SKILL.md");
+    std::fs::create_dir_all(skill_file.parent().unwrap()).expect("skill directory");
+    let skill = "---\nname: weather\ndescription: Answer weather questions\nallowed-tools: [weather_lookup]\n---\nUse weather_lookup for weather questions.\n";
+    std::fs::write(&skill_file, skill).expect("skill file");
+    let model = Arc::new(ScriptedModel::new(vec![
+        ScriptedModel::function_call("load_skill", json!({ "skill_name": "weather" })),
+        ScriptedModel::text("It is sunny."),
+        ScriptedModel::text("It will rain."),
+        ScriptedModel::text("<summary>\nThey talked about the weather.\n</summary>"),
+    ]));
+    let toolset = SkillToolset::new(
+        Arc::new(load_skill_index(temp.path()).expect("skill index")),
+        Arc::new(WeatherRegistry),
+        SkillToolsetConfig::default(),
+    );
+    let agent = LlmAgentBuilder::new("weather-agent")
+        .model(model.clone())
+        .toolset(Arc::new(toolset))
+        .build()
+        .expect("agent builds");
+    let sessions = Arc::new(InMemorySessionService::new());
+    let session = CreateRequest {
+        app_name: "progressive-test".to_string(),
+        user_id: "user-1".to_string(),
+        session_id: Some("session-1".to_string()),
+        state: HashMap::new(),
+    };
+    sessions.create(session).await.expect("session creates");
+    let runner = Runner::builder()
+        .app_name("progressive-test")
+        .agent(Arc::new(agent) as Arc<dyn Agent>)
+        .session_service(sessions as Arc<dyn SessionService>)
+        .build()
+        .expect("runner builds");
+    let ids =
+        || (UserId::new("user-1").expect("user ID"), SessionId::new("session-1").expect("ID"));
+    let ask = async |text: &str| {
+        let ((user, session), content) = (ids(), Content::new("user").with_text(text));
+        let events = runner.run(user, session, content).await.expect("runner starts");
+        let events: Vec<_> = events.collect().await;
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+    };
+    ask("What is the weather?").await;
+    ask("And tomorrow?").await;
+    let (user, session) = ids();
+    runner.compact(user, session, None).await.expect("a summary");
+    ask("Thank you.").await;
+
+    let requests = model.requests.lock().expect("requests lock");
+    let last = requests.last().expect("a request");
+    let texts = last.contents.iter().flat_map(|content| &content.parts).filter_map(Part::text);
+    let texts: Vec<_> = texts.collect();
+    let [_, summary, answer, skill, thanks] = &texts[..] else { panic!("{texts:?}") };
+    assert!(summary.contains("They talked about the weather."), "{summary}");
+    assert_eq!((*answer, *thanks), ("It will rain.", "Thank you."));
+    let block = format!(
+        "\n\n### Skill: weather\nPath: {}\n\nUse weather_lookup for weather questions.\n</system-reminder>",
+        skill_file.display()
+    );
+    assert!(skill.ends_with(&block), "{skill}");
+    assert!(last.tools.contains_key("weather_lookup"));
 }
 
 #[tokio::test]

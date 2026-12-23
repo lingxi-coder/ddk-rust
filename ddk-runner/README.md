@@ -32,11 +32,13 @@ async fn run(agent: Arc<dyn Agent>, sessions: Arc<dyn SessionService>) -> ddk_co
 
 运行期间，`Runner::steer_with` 把用户的新消息交给它，优先级决定什么时候读：`Now` 立刻打断，`Next` 在下一次请求模型之前，`Later` 留到回答之后。运行结束时还没有被读到的消息原样退回，由宿主作为下一轮发送。`Runner::interrupt` 打断运行，已经说出的部分和每个未完成调用的结果都留在会话里。
 
+对话快要超出模型的上下文长度时，agent 用 [ddk-compaction](../ddk-compaction) 把历史换成摘要，摘要作为一个事件存进会话。`Runner::compact` 立刻写摘要，可以说明要保留什么。`RunnerConfig::intra_compaction_config` 和 `RunConfig::intra_compaction` 调整或关闭自动压缩。
+
 | Feature | 作用 |
 | --- | --- |
 | `plugins`（默认） | [ddk-plugin](../ddk-plugin) 插件 |
 | `skills` | 按消息选择 [ddk-skill](../ddk-skill) 技能并写进提示词 |
-| `context-compaction` | 历史过长时压缩 |
+| `context-compaction` | 用自己的策略（`compaction::CompactionStrategy`）压缩历史，代替摘要 |
 
 没有搬过来的部分：产物服务和自带沙箱的 `SandboxRunner`。沙箱见 [ddk-sandbox](../ddk-sandbox)。
 

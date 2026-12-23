@@ -1,5 +1,6 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in idempotency keys, the
-// run's messages for tools that run agents).
+// run's messages for tools that run agents, whether a single call may overlap others, notices of
+// toolsets and what they put back after a compaction, the name of an agent's conversation).
 use crate::{
     CallbackContext, Event, EventActions, LlmRequest, Memory, MemoryEntry, ReadonlyContext, Result,
     RunConfig, Session,
@@ -202,7 +203,8 @@ pub trait Tool: Send + Sync {
     ///
     /// [`ToolExecutionStrategy::Auto`] overlaps a call with its adjacent
     /// neighbours only when the selected tool is both read-only and
-    /// concurrency-safe.
+    /// concurrency-safe, unless the tool answers per call
+    /// ([`may_overlap`](Self::may_overlap)).
     fn is_read_only(&self) -> bool {
         false
     }
@@ -297,6 +299,46 @@ pub trait Tool: Send + Sync {
     /// explicit caller override and does not inspect either signal.
     fn is_concurrency_safe(&self) -> bool {
         false
+    }
+
+    /// Whether a call with `args` may run at the same time as the calls next to it.
+    ///
+    /// [`ToolExecutionStrategy::Auto`] asks this for each call. The default is the same for
+    /// every call: [`is_read_only`](Self::is_read_only) and
+    /// [`is_concurrency_safe`](Self::is_concurrency_safe). A tool whose calls differ, such as
+    /// a shell that can both list a folder and delete it, answers for the call at hand. A
+    /// wrapper forwards its inner tool's answer.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use ddk_core::{Result, Tool, ToolContext};
+    /// use serde_json::{Value, json};
+    /// use std::sync::Arc;
+    ///
+    /// struct Shell;
+    ///
+    /// #[async_trait::async_trait]
+    /// impl Tool for Shell {
+    ///     fn name(&self) -> &str {
+    ///         "shell"
+    ///     }
+    ///     fn description(&self) -> &str {
+    ///         "Runs a command"
+    ///     }
+    ///     fn may_overlap(&self, args: &Value) -> bool {
+    ///         args["command"] == "ls"
+    ///     }
+    ///     async fn execute(&self, _ctx: Arc<dyn ToolContext>, _args: Value) -> Result<Value> {
+    ///         Ok(Value::Null)
+    ///     }
+    /// }
+    ///
+    /// assert!(Shell.may_overlap(&json!({ "command": "ls" })));
+    /// assert!(!Shell.may_overlap(&json!({ "command": "rm notes.txt" })));
+    /// ```
+    fn may_overlap(&self, _args: &Value) -> bool {
+        self.is_read_only() && self.is_concurrency_safe()
     }
 
     /// The ordered batch this tool's calls belong to, if any.
@@ -579,6 +621,13 @@ pub trait ToolContext: CallbackContext {
         None
     }
 
+    /// Names the conversation of the agent that makes this call
+    /// ([`InvocationContext::conversation_id`](crate::InvocationContext::conversation_id)):
+    /// `None` when it is the session's own.
+    fn conversation_id(&self) -> Option<&str> {
+        self.orchestration_edge_id()
+    }
+
     /// Emits a nested agent event through the parent agent's event stream.
     ///
     /// The default is a no-op. AgentTool uses this only when event forwarding is
@@ -801,6 +850,58 @@ pub trait Toolset: Send + Sync {
         Ok(())
     }
 
+    /// What happened outside the model's calls that it has not been told, such as the end of a
+    /// command that runs in the background.
+    ///
+    /// The agent asks before each model call. It adds every text to its history and to the
+    /// session as a [`system_notice`](crate::history::system_notice), so a notice is given
+    /// once, and here is the place to forget it. A toolset that several agents share gives a
+    /// notice to the one it is for: `ctx` names the agent, and its session knows the calls the
+    /// agent has seen ([`Session::has_tool_call`]). The default has none.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use ddk_core::{InvocationContext, ReadonlyContext, Result, Tool, Toolset};
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// #[derive(Default)]
+    /// struct Builds {
+    ///     finished: Mutex<Vec<String>>,
+    /// }
+    ///
+    /// #[async_trait::async_trait]
+    /// impl Toolset for Builds {
+    ///     fn name(&self) -> &str {
+    ///         "builds"
+    ///     }
+    ///     async fn tools(&self, _ctx: Arc<dyn ReadonlyContext>) -> Result<Vec<Arc<dyn Tool>>> {
+    ///         Ok(Vec::new())
+    ///     }
+    ///     async fn notices(&self, _ctx: &dyn InvocationContext) -> Result<Vec<String>> {
+    ///         Ok(std::mem::take(&mut self.finished.lock().unwrap()))
+    ///     }
+    /// }
+    /// ```
+    async fn notices(&self, _ctx: &dyn crate::InvocationContext) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// What the agent needs again once a summary has taken the place of the older part of its
+    /// conversation, such as the files it had read last.
+    ///
+    /// `kept` is the end of the conversation, which stays as it was: what is still there need
+    /// not be given again. The contents go after it. They are for the model only, so each
+    /// begins the way a [`system_notice`](crate::history::system_notice) does. The default has
+    /// none.
+    async fn after_compaction(
+        &self,
+        _ctx: &dyn crate::InvocationContext,
+        _kept: &[crate::Content],
+    ) -> Result<Vec<crate::Content>> {
+        Ok(Vec::new())
+    }
+
     /// Releases what the toolset holds open, such as a server connection or a subprocess.
     ///
     /// The agent that owns the toolset calls this from [`Agent::close`](crate::Agent::close),
@@ -829,9 +930,10 @@ pub enum ToolExecutionStrategy {
     /// ensuring every selected tool is safe to execute concurrently.
     Parallel,
     /// Execute calls in LLM-returned order, overlapping only a run of adjacent
-    /// calls whose tools report both read-only and concurrency-safe. Any other
-    /// call runs alone, in its place: it starts after the calls listed before it
-    /// finish, and the calls listed after it wait for it.
+    /// calls whose tools say they [may overlap](Tool::may_overlap): by default,
+    /// tools that report both read-only and concurrency-safe. Any other call runs
+    /// alone, in its place: it starts after the calls listed before it finish, and
+    /// the calls listed after it wait for it.
     Auto,
 }
 

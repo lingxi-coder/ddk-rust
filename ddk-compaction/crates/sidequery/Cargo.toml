@@ -1,0 +1,22 @@
+# Reduced from LingXi `harness-runtime/crates/sidequery/Cargo.toml`.
+[package]
+name = "sidequery"
+version = "0.12.0+compaction"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+async-trait.workspace = true
+core = { path = "../core" }
+cost = { path = "../cost" }
+llm-runtime = { path = "../llm-runtime" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+tool-api = { path = "../tool-api" }
+
+[lints]
+workspace = true

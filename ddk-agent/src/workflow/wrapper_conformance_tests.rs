@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the name of the agent's conversation).
 //! Capability conformance for the workflow context wrappers.
 //!
 //! Every wrapper here re-implements [`InvocationContext`] and delegates to an
@@ -31,6 +31,8 @@ const SENTINEL_SCOPE: &str = "sentinel:scope";
 const SENTINEL_AGENT_ID: &str = "spiffe://sentinel.test/agent/sentinel";
 const SENTINEL_METADATA_KEY: &str = "sentinel-metadata";
 const SENTINEL_STATE_KEY: &str = "sentinel-shared-key";
+const SENTINEL_EDGE: &str = "sentinel-edge";
+const SENTINEL_CONVERSATION: &str = "sentinel-conversation";
 
 const SENTINEL_ARTIFACT: &str = "sentinel-artifact";
 const SENTINEL_MEMORY_AUTHOR: &str = "sentinel-memory-author";
@@ -244,6 +246,12 @@ impl InvocationContext for SentinelContext {
     fn steering_inbox(&self) -> Option<ddk_core::SteeringInbox> {
         Some(self.inbox.clone())
     }
+    fn orchestration_edge_id(&self) -> Option<&str> {
+        Some(SENTINEL_EDGE)
+    }
+    fn conversation_id(&self) -> Option<&str> {
+        Some(SENTINEL_CONVERSATION)
+    }
     async fn get_secret(&self, name: &str) -> Result<Option<String>> {
         Ok(if name == SENTINEL_SECRET_NAME {
             Some(SENTINEL_SECRET_VALUE.to_string())
@@ -303,6 +311,12 @@ async fn assert_capabilities_preserved(label: &str, wrapped: Arc<dyn InvocationC
     );
 
     // Identity must survive untouched too.
+    assert_eq!(wrapped.orchestration_edge_id(), Some(SENTINEL_EDGE), "{label}: edge was lost");
+    assert_eq!(
+        wrapped.conversation_id(),
+        Some(SENTINEL_CONVERSATION),
+        "{label}: the conversation was lost"
+    );
     assert_eq!(wrapped.app_name(), "sentinel-app", "{label}: app name was lost");
     assert_eq!(wrapped.user_id(), "sentinel-user", "{label}: user id was lost");
     assert_eq!(wrapped.session_id(), "sentinel-session", "{label}: session id was lost");
@@ -343,6 +357,8 @@ async fn shared_state_context_preserves_capabilities() {
     );
     assert!(wrapped.artifacts().is_some(), "SharedStateContext: artifacts were dropped");
     assert!(wrapped.memory().is_some(), "SharedStateContext: memory was dropped");
+    assert_eq!(wrapped.orchestration_edge_id(), Some(SENTINEL_EDGE));
+    assert_eq!(wrapped.conversation_id(), Some(SENTINEL_CONVERSATION));
     assert_steering_forwarded("SharedStateContext", &wrapped);
 }
 

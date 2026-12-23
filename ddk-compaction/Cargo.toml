@@ -1,0 +1,75 @@
+[workspace]
+members = [
+    "crates/branding",
+    "crates/compaction",
+    "crates/core",
+    "crates/cost",
+    "crates/json-projection",
+    "crates/llm-runtime",
+    "crates/mcp-wire",
+    "crates/sidequery",
+    "crates/tool-api",
+    "crates/tools/cron",
+]
+resolver = "3"
+
+# The versions of these crates end in `+compaction`: ddk-builtin-tools has larger copies of some of
+# them, and cargo tells packages apart by their name and version.
+
+# What the manifests copied from LingXi inherit.
+[workspace.package]
+edition = "2021"
+rust-version = "1.95"
+license = "MIT"
+
+[workspace.dependencies]
+async-trait = "0.1"
+branding = { path = "crates/branding" }
+json-projection = { path = "crates/json-projection" }
+mcp-wire = { path = "crates/mcp-wire" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# The copied files stay as they are. LingXi allows these as well, except for the last one, which
+# its version of clippy does not have.
+[workspace.lints.clippy]
+items_after_test_module = "allow"
+needless_borrow = "allow"
+ptr_arg = "allow"
+redundant_guards = "allow"
+too_many_arguments = "allow"
+unnecessary_sort_by = "allow"
+
+[package]
+name = "ddk-compaction"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "LingXi's compaction of long conversations, for DDK agents"
+readme = "README.md"
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+compaction = { path = "crates/compaction" }
+core = { path = "crates/core" }
+cost = { path = "crates/cost" }
+ddk-core = { path = "../ddk-core" }
+futures = "0.3"
+llm-runtime = { path = "crates/llm-runtime" }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sidequery = { path = "crates/sidequery" }
+tokio = { version = "1", features = ["rt", "time"] }
+tool-api = { path = "crates/tool-api" }
+tracing = "0.1"
+
+[dev-dependencies]
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }

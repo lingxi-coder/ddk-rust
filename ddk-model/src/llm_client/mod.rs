@@ -1,28 +1,39 @@
 //! [`LlmClientModel`]: a model that llm-client serves, behind [`Llm`].
 mod error;
+mod limits;
 mod reasoning;
 mod replay;
 mod request;
 mod response;
 mod retry;
+mod search;
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use ddk_core::history::{ProviderOrigin, retain_replayable};
+use ddk_core::intra_compaction::COMPACTION_REQUEST_KEY;
 use ddk_core::{
-    AdkError, Content, DataDestination, DataLocality, ErrorCategory, ErrorComponent, Llm,
-    LlmRequest, LlmResponse, LlmResponseStream, Part, Result,
+    AdkError, Content, ContextLimits, DataDestination, DataLocality, ErrorCategory, ErrorComponent,
+    Llm, LlmRequest, LlmResponse, LlmResponseStream, Part, Result,
 };
 use lingxi_llm_client::client::ClientSnapshot;
 use lingxi_llm_client::protocol::{
-    CacheTtl, ChatRequest, LlmError, ModelProfile, ProtocolFamily, Region, Submission,
+    CacheTtl, ChatRequest, LlmError, ModelProfile, ProtocolFamily, ProviderProfile, Region,
+    Submission,
 };
 use lingxi_llm_client::reasoning::ReasoningSelection;
 use lingxi_llm_client::{
     LlmClient, LlmClientBuilder, ModelStream, RequestOptions, ResolvedRoute, StreamAccumulator,
 };
 use serde_json::json;
+use tokio::task::JoinHandle;
+use tracing::Instrument;
 
 pub use retry::RetryPolicy;
+pub use search::WebSearchResults;
 
 /// A model from an llm-client configuration, for an agent.
 ///
@@ -133,10 +144,7 @@ impl LlmClientModel {
         let client = built.client.snapshot();
         let route = built.route(&client)?;
         // Anthropic caches only what a request marks; the other providers cache on their own.
-        let anthropic = client.profile(&route.profile_name).is_some_and(|profile| {
-            profile.provider_id.as_str() == "anthropic"
-                && profile.protocol == ProtocolFamily::AnthropicMessages
-        });
+        let anthropic = client.profile(&route.profile_name).is_some_and(is_anthropics_own);
         built.prompt_cache = anthropic.then_some(CacheTtl::FiveMinutes);
         Ok(built)
     }
@@ -155,7 +163,9 @@ impl LlmClientModel {
     ///
     /// An agent summarizes a long conversation before it reaches the limit. Without knowing it,
     /// that happens at 100,000 tokens, or once the server turns a request down. Ollama turns
-    /// none down, and leaves out the oldest messages instead.
+    /// none down, and leaves out the oldest messages instead. Where the configuration also says
+    /// how long the input may be, or that a longer one costs more, the conversation stays within
+    /// that too ([`context_limits`](Llm::context_limits)).
     ///
     /// # Example
     ///
@@ -231,15 +241,41 @@ impl LlmClientModel {
         })
     }
 
-    async fn open(
-        &self,
-        client: &ClientSnapshot,
-        chat: &ChatRequest,
-    ) -> std::result::Result<ModelStream, LlmError> {
-        match &self.profile {
-            Some(profile) => client.chat().stream_in(profile, chat, &self.options).await,
-            None => client.chat().stream(chat, &self.options).await,
-        }
+    /// Sends `chat`, on a task of its own: in a debug build llm-client takes about 1 MiB of stack
+    /// for it, and the agent that waits leaves not much more of the 2 MiB of a tokio thread.
+    fn open(&self, client: &ClientSnapshot, chat: &Arc<ChatRequest>) -> Opening {
+        let (model, client, chat) = (self.clone(), client.clone(), Arc::clone(chat));
+        let call = async move {
+            match &model.profile {
+                Some(profile) => client.chat().stream_in(profile, &chat, &model.options).await,
+                None => client.chat().stream(&chat, &model.options).await,
+            }
+        };
+        Opening(tokio::spawn(call.in_current_span()))
+    }
+}
+
+type Opened = std::result::Result<ModelStream, LlmError>;
+
+/// A call that has not been answered yet. Dropping it breaks the call off.
+struct Opening(JoinHandle<Opened>);
+
+impl Future for Opening {
+    type Output = Opened;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Opened> {
+        Pin::new(&mut self.0).poll(cx).map(|opened| {
+            opened.unwrap_or_else(|stopped| match stopped.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(stopped) => Err(LlmError::Transport { message: stopped.to_string() }),
+            })
+        })
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -263,6 +299,12 @@ fn ways<'a>(
     std::iter::once((&route.profile_name, &route.request_model))
         .chain(others)
         .filter_map(|(name, model)| Some((client.profile(name)?, model.as_str())))
+}
+
+/// Whether the connection leads to Anthropic's own service.
+fn is_anthropics_own(connection: &ProviderProfile) -> bool {
+    connection.provider_id.as_str() == "anthropic"
+        && connection.protocol == ProtocolFamily::AnthropicMessages
 }
 
 /// What the client's configuration says about the model `route` leads to.
@@ -295,11 +337,16 @@ impl Llm for LlmClientModel {
         retain_replayable(&mut request.contents, &origin);
         let mut chat = request::chat_request(&self.model, &request)?;
         let ways = || ways(&client, &route);
-        let effort = request.config.as_ref().and_then(|config| config.effort);
-        chat.thinking = effort
-            .map(|effort| ReasoningSelection::Level(effort.to_string()))
-            .and_then(|effort| reasoning::shared(ways(), &effort))
-            .or_else(|| reasoning::shared(ways(), &self.reasoning));
+        let config = request.config.unwrap_or_default();
+        let is_summary = config.extensions.contains_key(COMPACTION_REQUEST_KEY);
+        let thinks = |asked: &ReasoningSelection| match is_summary {
+            true => reasoning::shared(ways(), &reasoning::for_summary(ways, asked)),
+            false => reasoning::shared(ways(), asked),
+        };
+        chat.thinking = config
+            .effort
+            .and_then(|effort| thinks(&ReasoningSelection::Level(effort.to_string())))
+            .or_else(|| thinks(&self.reasoning));
         if ways().all(reasoning::is_kept_away) {
             reasoning::ask_for_all(&mut chat);
         }
@@ -308,6 +355,7 @@ impl Llm for LlmClientModel {
         }
         self.refused.leave_out(&mut chat);
         chat.prompt_cache.automatic = self.prompt_cache;
+        let mut chat = Arc::new(chat);
         let model = self.clone();
         Ok(Box::pin(async_stream::try_stream! {
             let mut retries = 0;
@@ -341,7 +389,7 @@ impl Llm for LlmClientModel {
                         }
                     }
                 };
-                if !shown && model.refused.learn(&error, &mut chat) {
+                if !shown && model.refused.learn(&error, Arc::make_mut(&mut chat)) {
                     tracing::warn!(
                         model.name = %model.model, %error,
                         "the provider does not take the model's earlier thinking back, because the \
@@ -403,6 +451,12 @@ impl Llm for LlmClientModel {
         listed(&client, &self.route(&client).ok()?)?.metadata.context_window_tokens
     }
 
+    fn context_limits(&self) -> ContextLimits {
+        let client = self.client.snapshot();
+        let limits = self.route(&client).ok().and_then(|route| limits::of(self, &client, &route));
+        limits.unwrap_or_else(|| ContextLimits::of_window(self.context_window()))
+    }
+
     fn data_locality(&self) -> DataLocality {
         let client = self.client.snapshot();
         let Ok(route) = self.route(&client) else { return DataLocality::Remote };
@@ -421,5 +475,17 @@ impl Llm for LlmClientModel {
         ways(&client, &route)
             .map(|(one, _)| DataDestination::of_url(one.provider_id.as_str(), &one.base_url))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[should_panic(expected = "a bug of the client")]
+    async fn a_call_that_breaks_down_does_so_for_its_caller() {
+        let opening = Opening(tokio::spawn(async { panic!("a bug of the client") }));
+        drop(opening.await);
     }
 }

@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, failures whose message is the result).
 //! Function responses for tool calls that do not return their result.
 //!
 //! An agent answers every function call with exactly one function response. When the tool
@@ -310,6 +310,14 @@ pub const TOOL_INVALID_ARGUMENTS_CODE: &str = "tool.invalid_arguments";
 /// (the missing scopes or roles) reaches the model (spec 3.1 §7.14).
 pub const TOOL_PERMISSION_DENIED_CODE: &str = "tool.permission_denied";
 
+/// The error code for a call that failed with a result of its own.
+///
+/// The error's message is the result: [`tool_error_response`] gives it to the model word for
+/// word and in full, and the answer is marked as failed. A tool uses the code when the failure
+/// is what the model asked to see, such as the output of a command that exits with 1, and only
+/// for text it would also return from a call that succeeds.
+pub const TOOL_ERROR_RESULT_CODE: &str = "tool.error_result";
+
 /// The `status` value of the function response for a call that ran but whose result is withheld.
 pub const RESULT_WITHHELD_STATUS: &str = "result_withheld";
 
@@ -333,6 +341,8 @@ pub const TOOL_ERROR_MESSAGE_LIMIT: usize = 500;
 /// `expose_message` is set or the code is [`TOOL_INVALID_ARGUMENTS_CODE`]: it can quote
 /// credentials, internal hosts, or upstream bodies, and the function response is sent to
 /// the model provider and stored in the session.
+///
+/// With the code [`TOOL_ERROR_RESULT_CODE`] the response is the message itself, a string.
 ///
 /// # Example
 ///
@@ -367,6 +377,9 @@ pub const TOOL_ERROR_MESSAGE_LIMIT: usize = 500;
 /// );
 /// ```
 pub fn tool_error_response(tool_name: &str, error: &AdkError, expose_message: bool) -> Value {
+    if error.code == TOOL_ERROR_RESULT_CODE {
+        return Value::String(error.message.clone());
+    }
     let text = if expose_message || error.code == TOOL_INVALID_ARGUMENTS_CODE {
         error.to_string()
     } else if error.category.is_rejection() {

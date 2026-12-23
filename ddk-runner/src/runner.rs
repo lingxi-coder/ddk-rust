@@ -1,8 +1,10 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in action ledger keys,
-// priorities of the messages sent to a run, what an interrupted run keeps).
+// priorities of the messages sent to a run, what an interrupted run keeps, summaries that a
+// person asks for).
 use crate::InvocationContext;
 use crate::cache::CacheManager;
 use async_stream::stream;
+use ddk_core::intra_compaction::compaction_not_possible;
 use ddk_core::{
     Agent, AppName, CacheCapable, Content, ContextCacheConfig, Event, EventStream,
     FunctionResponseData, InvocationId, Memory, Part, ReadonlyContext, Result, RunConfig,
@@ -635,14 +637,13 @@ pub struct RunnerConfig {
     pub cancellation_token: Option<CancellationToken>,
     /// When the run's agents compact their history before a model call (auto-compaction).
     ///
-    /// `None` is the default, which is on: a request is compacted once it passes 80% of the
-    /// model's context window, or 100,000 estimated tokens when the model reports none
-    /// ([`IntraCompactionConfig::default`](ddk_core::IntraCompactionConfig)).
-    /// `Some(IntraCompactionConfig::disabled())` turns it off. A run's
-    /// [`RunConfig::intra_compaction`] takes precedence.
+    /// `None` is the default, which is on: a conversation is compacted once it comes near to
+    /// what the model takes in, or passes 100,000 tokens when nothing is known of the model
+    /// ([`Compactor`](ddk_compaction::Compactor)). `Some(IntraCompactionConfig::disabled())`
+    /// turns it off. A run's [`RunConfig::intra_compaction`] takes precedence.
     pub intra_compaction_config: Option<ddk_core::IntraCompactionConfig>,
-    /// The summarizer auto-compaction uses. `None` summarizes with the model the agent is
-    /// calling ([`LlmEventSummarizer`](ddk_core::LlmEventSummarizer)).
+    /// The summarizer auto-compaction uses. `None` summarizes as LingXi does, with the model the
+    /// agent is calling ([`Compactor`](ddk_compaction::Compactor)).
     pub intra_compaction_summarizer: Option<Arc<dyn ddk_core::BaseEventsSummarizer>>,
     /// A compaction strategy auto-compaction applies in place of a summary.
     ///
@@ -725,9 +726,11 @@ pub struct Runner {
     intra_compaction: ddk_core::IntraCompactionConfig,
     /// The summarizer auto-compaction uses; `None` uses the agent's model.
     intra_summarizer: Option<Arc<dyn ddk_core::BaseEventsSummarizer>>,
-    /// Summaries written off the critical path, kept across runs so a session's next turn
-    /// swaps in what the last one started.
+    /// Summaries of `intra_summarizer` written off the critical path, kept across runs so a
+    /// session's next turn swaps in what the last one started.
     background_compactions: Arc<crate::intra_compaction::BackgroundCompactions>,
+    /// How the last compactions of each conversation went, kept across runs.
+    compaction_memory: Arc<ddk_compaction::CompactionMemory>,
     /// A compaction strategy auto-compaction applies in place of a summary.
     #[cfg(feature = "context-compaction")]
     context_compaction: Option<Arc<crate::compaction::CompactionConfig>>,
@@ -829,6 +832,7 @@ impl Runner {
             intra_compaction,
             intra_summarizer,
             background_compactions: Arc::default(),
+            compaction_memory: Arc::default(),
             #[cfg(feature = "context-compaction")]
             context_compaction: config.context_compaction.map(Arc::new),
             llm_spend_estimate: crate::spend::LlmSpendEstimate::default(),
@@ -1128,6 +1132,49 @@ impl Runner {
             .into_events())
     }
 
+    /// Summarizes the conversation of a session now, however short it is, and returns the event
+    /// that records the summary. LingXi's `/compact`.
+    ///
+    /// The agent that would answer the next message goes on from the summary. Its model writes it
+    /// and pays attention to what `instructions` say. The last round stays as it is, and so does
+    /// a call that waits for a decision with all that follows.
+    ///
+    /// For a run of its own, set [`RunConfig::compact`] and call
+    /// [`run_with_config`](Self::run_with_config) with an empty message.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let only = Some("Keep the names of the files.".to_string());
+    /// let event = runner.compact(user_id, session_id, only).await?;
+    /// let summary = event.actions.compaction.expect("a summary").compacted_content;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns why there is no summary: the conversation is too short, a hook does not want it,
+    /// the agent does not call a model itself, or the error of the model.
+    pub async fn compact(
+        &self,
+        user_id: UserId,
+        session_id: SessionId,
+        instructions: Option<String>,
+    ) -> Result<ddk_core::Event> {
+        use futures::StreamExt;
+        let mut config = self.run_config.clone();
+        config.compact = Some(ddk_core::CompactRequest { instructions });
+        let mut events =
+            self.run_with_config(user_id, session_id, Content::new("user"), Some(config)).await?;
+        let mut summary = None;
+        while let Some(event) = events.next().await {
+            let event = event?;
+            if event.actions.compaction.is_some() {
+                summary.get_or_insert(event);
+            }
+        }
+        summary.ok_or_else(|| compaction_not_possible("The run ended without a summary"))
+    }
+
     /// Registers one invocation and returns its identity with the event stream.
     ///
     /// Prefer this method when a host must durably associate its own turn or
@@ -1241,11 +1288,12 @@ impl Runner {
             None => Some(user_id.as_str().to_owned()),
         };
         // The compactor the run's agents call before each model call, unless the run brings
-        // its own or turns compaction off.
+        // its own or turns compaction off. A summary that a person asks for needs it all the same.
+        let is_asked_to_compact = run_config.compact.is_some();
         let mut intra_compactor = if run_config.history_compactor.is_some() {
             None
         } else {
-            self.intra_compactor(run_config.intra_compaction.as_ref())
+            self.intra_compactor(run_config.intra_compaction.as_ref(), is_asked_to_compact)
         };
         let background_compactions = self.background_compactions.clone();
 
@@ -1373,6 +1421,13 @@ impl Runner {
 
             // Find which agent should handle this request
             let agent_to_run = Self::find_agent_to_run(&root_agent, session.as_ref());
+            if is_asked_to_compact && agent_to_run.profile().kind != ddk_core::AgentKind::Llm {
+                yield Err(compaction_not_possible(format!(
+                    "agent '{}' does not call a model itself, so it has no conversation to compact",
+                    agent_to_run.name()
+                )));
+                return;
+            }
 
             // A resumed sub-agent gets the same parent and peer targets as on the
             // transfer path, so it can still hand the conversation on.
@@ -1534,13 +1589,17 @@ impl Runner {
                     }
                 }
 
-                match manager
-                    .run_on_user_message(
-                        ctx.clone() as Arc<dyn ddk_core::InvocationContext>,
-                        effective_user_content.clone(),
-                    )
-                    .await
-                {
+                let modified = if is_asked_to_compact {
+                    Ok(None)
+                } else {
+                    manager
+                        .run_on_user_message(
+                            ctx.clone() as Arc<dyn ddk_core::InvocationContext>,
+                            effective_user_content.clone(),
+                        )
+                        .await
+                };
+                match modified {
                     Ok(Some(modified)) => {
                         effective_user_content = modified;
 
@@ -1617,23 +1676,27 @@ impl Runner {
             };
 
             // Append user message to session service (persistent storage)
-            let mut user_event = ddk_core::Event::new(ctx.invocation_id());
-            user_event.author = "user".to_string();
-            user_event.llm_response.content = Some(effective_user_content.clone());
-            user_event.actions.input_screened = input_screened;
+            if !is_asked_to_compact {
+                let mut user_event = ddk_core::Event::new(ctx.invocation_id());
+                user_event.author = "user".to_string();
+                user_event.llm_response.content = Some(effective_user_content.clone());
+                user_event.actions.input_screened = input_screened;
 
-            // Also add to mutable session for immediate visibility
-            // Note: ddk_session::Event is a re-export of ddk_core::Event, so we can use it directly
-            ctx.mutable_session().append_event(user_event.clone());
+                // Also add to mutable session for immediate visibility
+                // Note: ddk_session::Event is a re-export of ddk_core::Event, so we can use it
+                // directly
+                ctx.mutable_session().append_event(user_event.clone());
 
-            if let Err(e) = session_service
-                .append_event_for_identity(ddk_session::AppendEventRequest {
-                    identity: identity.clone(),
-                    event: user_event,
-                })
-                .await {
-                yield Err(e);
-                return;
+                if let Err(e) = session_service
+                    .append_event_for_identity(ddk_session::AppendEventRequest {
+                        identity: identity.clone(),
+                        event: user_event,
+                    })
+                    .await
+                {
+                    yield Err(e);
+                    return;
+                }
             }
 
             // ===== CONTEXT CACHE LIFECYCLE =====
@@ -2874,14 +2937,16 @@ impl Runner {
     }
 
     /// The compactor a run's agents use: from `run`, the run's own setting, or the runner's,
-    /// with the runner's summarizer or strategy; `None` when compaction is off.
+    /// with the runner's summarizer or strategy; `None` when compaction is off and nobody asks
+    /// for a summary.
     fn intra_compactor(
         &self,
         run: Option<&ddk_core::IntraCompactionConfig>,
+        is_asked: bool,
     ) -> Option<Arc<crate::intra_compaction::IntraInvocationCompactor>> {
         use crate::intra_compaction::IntraInvocationCompactor;
         let config = run.unwrap_or(&self.intra_compaction).clone();
-        if !config.enabled {
+        if !config.enabled && !is_asked {
             return None;
         }
         #[cfg(feature = "context-compaction")]
@@ -2893,7 +2958,8 @@ impl Runner {
         }
         Some(Arc::new(match &self.intra_summarizer {
             Some(summarizer) => IntraInvocationCompactor::new(config, summarizer.clone()),
-            None => IntraInvocationCompactor::with_model_summary(config),
+            None => IntraInvocationCompactor::with_model_summary(config)
+                .with_memory(self.compaction_memory.clone()),
         }))
     }
 

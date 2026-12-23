@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, how a compaction is recorded).
 //! Property-based tests for intra-invocation context compaction.
 //!
 //! Tests the token estimator, compaction trigger logic, overlap preservation,
@@ -33,11 +33,8 @@ impl BaseEventsSummarizer for MockSummarizer {
         let start_timestamp = events.first().map(|e| e.timestamp).unwrap_or_default();
         let end_timestamp = events.last().map(|e| e.timestamp).unwrap_or_default();
 
-        let compaction = EventCompaction {
-            start_timestamp,
-            end_timestamp,
-            compacted_content: summary_content.clone(),
-        };
+        let compaction =
+            EventCompaction::new(start_timestamp, end_timestamp, summary_content.clone());
 
         let mut event = Event::new("compaction");
         event.author = "system".to_string();

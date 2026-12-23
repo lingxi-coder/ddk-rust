@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the name of the agent's conversation).
 use crate::skill_shim::{SelectionPolicy, SkillIndex, apply_skill_injection};
 use async_trait::async_trait;
 use ddk_core::{
@@ -160,6 +160,10 @@ impl InvocationContext for UserContentOverrideContext {
 
     fn orchestration_edge_id(&self) -> Option<&str> {
         self.parent.orchestration_edge_id()
+    }
+
+    fn conversation_id(&self) -> Option<&str> {
+        self.parent.conversation_id()
     }
 
     fn requires_tool_confirmation(&self, tool_name: &str) -> bool {

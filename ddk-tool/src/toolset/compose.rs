@@ -1,6 +1,10 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, wrappers forward all that a toolset does
+// and whether a call may overlap others).
 use async_trait::async_trait;
-use ddk_core::{ReadonlyContext, Result, Tool, ToolContext, ToolPredicate, Toolset};
+use ddk_core::{
+    Content, InvocationContext, LlmRequest, ReadonlyContext, Result, Tool, ToolContext,
+    ToolPredicate, Toolset,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -53,6 +57,26 @@ impl Toolset for FilteredToolset {
     async fn tools(&self, ctx: Arc<dyn ReadonlyContext>) -> Result<Vec<Arc<dyn Tool>>> {
         let all = self.inner.tools(ctx).await?;
         Ok(all.into_iter().filter(|t| (self.predicate)(t.as_ref())).collect())
+    }
+
+    async fn process_llm_request(
+        &self,
+        ctx: Arc<dyn ReadonlyContext>,
+        request: &mut LlmRequest,
+    ) -> Result<()> {
+        self.inner.process_llm_request(ctx, request).await
+    }
+
+    async fn notices(&self, ctx: &dyn InvocationContext) -> Result<Vec<String>> {
+        self.inner.notices(ctx).await
+    }
+
+    async fn after_compaction(
+        &self,
+        ctx: &dyn InvocationContext,
+        kept: &[Content],
+    ) -> Result<Vec<Content>> {
+        self.inner.after_compaction(ctx, kept).await
     }
 
     /// Closes the inner toolset.
@@ -126,6 +150,46 @@ impl Toolset for MergedToolset {
         Ok(merged)
     }
 
+    async fn process_llm_request(
+        &self,
+        ctx: Arc<dyn ReadonlyContext>,
+        request: &mut LlmRequest,
+    ) -> Result<()> {
+        for toolset in &self.inner {
+            toolset.process_llm_request(ctx.clone(), request).await?;
+        }
+        Ok(())
+    }
+
+    async fn notices(&self, ctx: &dyn InvocationContext) -> Result<Vec<String>> {
+        let mut notices = Vec::new();
+        for toolset in &self.inner {
+            // What the others gave is given once, so one that fails must not lose it.
+            match toolset.notices(ctx).await {
+                Ok(given) => notices.extend(given),
+                Err(error) => tracing::warn!(
+                    toolset.name = %toolset.name(),
+                    merged_toolset.name = %self.name,
+                    %error,
+                    "a merged toolset's notices could not be read"
+                ),
+            }
+        }
+        Ok(notices)
+    }
+
+    async fn after_compaction(
+        &self,
+        ctx: &dyn InvocationContext,
+        kept: &[Content],
+    ) -> Result<Vec<Content>> {
+        let mut restored = Vec::new();
+        for toolset in &self.inner {
+            restored.extend(toolset.after_compaction(ctx, kept).await?);
+        }
+        Ok(restored)
+    }
+
     /// Closes every inner toolset, concurrently, so each one's close timeout runs at once.
     async fn close(&self) {
         futures::future::join_all(self.inner.iter().map(|toolset| toolset.close())).await;
@@ -173,6 +237,26 @@ impl Toolset for PrefixedToolset {
             .into_iter()
             .map(|t| -> Arc<dyn Tool> { Arc::new(PrefixedTool::new(t, &self.prefix)) })
             .collect())
+    }
+
+    async fn process_llm_request(
+        &self,
+        ctx: Arc<dyn ReadonlyContext>,
+        request: &mut LlmRequest,
+    ) -> Result<()> {
+        self.inner.process_llm_request(ctx, request).await
+    }
+
+    async fn notices(&self, ctx: &dyn InvocationContext) -> Result<Vec<String>> {
+        self.inner.notices(ctx).await
+    }
+
+    async fn after_compaction(
+        &self,
+        ctx: &dyn InvocationContext,
+        kept: &[Content],
+    ) -> Result<Vec<Content>> {
+        self.inner.after_compaction(ctx, kept).await
     }
 
     /// Closes the inner toolset.
@@ -232,6 +316,10 @@ impl Tool for PrefixedTool {
 
     fn is_concurrency_safe(&self) -> bool {
         self.inner.is_concurrency_safe()
+    }
+
+    fn may_overlap(&self, args: &Value) -> bool {
+        self.inner.may_overlap(args)
     }
 
     fn effect(&self) -> ddk_core::ToolEffect {

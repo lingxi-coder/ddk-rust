@@ -1,12 +1,12 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, callbacks around a compaction).
 //! Plugin Manager
 //!
 //! Coordinates execution of callbacks across all registered plugins.
 
 use crate::Plugin;
 use ddk_core::{
-    BeforeModelResult, CallbackContext, Content, Event, InvocationContext, InvocationHooks,
-    LlmRequest, LlmResponse, Result, Tool, async_trait,
+    BeforeCompactionResult, BeforeModelResult, CallbackContext, CompactionTrigger, Content, Event,
+    InvocationContext, InvocationHooks, LlmRequest, LlmResponse, Result, Tool, async_trait,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -418,6 +418,57 @@ impl PluginManager {
         Ok(None)
     }
 
+    /// Run before_compaction callbacks from all plugins.
+    ///
+    /// What they add to the instructions for the summary is put together. The first that wants
+    /// no compaction decides; the rest are not run. A callback that fails has no say.
+    pub async fn run_before_compaction(
+        &self,
+        ctx: Arc<dyn CallbackContext>,
+        trigger: CompactionTrigger,
+        instructions: Option<&str>,
+    ) -> BeforeCompactionResult {
+        let mut added = Vec::new();
+        for plugin in &self.plugins {
+            let Some(callback) = plugin.before_compaction() else { continue };
+            debug!(plugin = plugin.name(), "Running before_compaction callback");
+            match callback(ctx.clone(), trigger, instructions.map(str::to_owned)).await {
+                Ok(BeforeCompactionResult::Continue(more)) => added.extend(more),
+                Ok(BeforeCompactionResult::Block(reason)) => {
+                    debug!(plugin = plugin.name(), "before_compaction prevented the compaction");
+                    return BeforeCompactionResult::Block(reason);
+                }
+                Err(e) => {
+                    warn!(plugin = plugin.name(), error = %e, "before_compaction callback failed");
+                }
+            }
+        }
+        BeforeCompactionResult::Continue(paragraphs(&added))
+    }
+
+    /// Run after_compaction callbacks from all plugins.
+    ///
+    /// Returns what they have to tell the model, put together. A callback that fails has no say.
+    pub async fn run_after_compaction(
+        &self,
+        ctx: Arc<dyn CallbackContext>,
+        trigger: CompactionTrigger,
+        summary: &str,
+    ) -> Option<String> {
+        let mut said = Vec::new();
+        for plugin in &self.plugins {
+            let Some(callback) = plugin.after_compaction() else { continue };
+            debug!(plugin = plugin.name(), "Running after_compaction callback");
+            match callback(ctx.clone(), trigger, summary.to_owned()).await {
+                Ok(text) => said.extend(text),
+                Err(e) => {
+                    warn!(plugin = plugin.name(), error = %e, "after_compaction callback failed");
+                }
+            }
+        }
+        paragraphs(&said)
+    }
+
     /// Close all plugins with timeout.
     pub async fn close(&self) {
         debug!("Closing {} plugins", self.plugins.len());
@@ -492,6 +543,28 @@ impl InvocationHooks for PluginManager {
     ) -> Result<Option<serde_json::Value>> {
         self.run_on_tool_error(ctx, tool, args, error).await
     }
+
+    async fn before_compaction(
+        &self,
+        ctx: Arc<dyn CallbackContext>,
+        trigger: CompactionTrigger,
+        instructions: Option<&str>,
+    ) -> Result<BeforeCompactionResult> {
+        Ok(self.run_before_compaction(ctx, trigger, instructions).await)
+    }
+
+    async fn after_compaction(
+        &self,
+        ctx: Arc<dyn CallbackContext>,
+        trigger: CompactionTrigger,
+        summary: &str,
+    ) -> Result<Option<String>> {
+        Ok(self.run_after_compaction(ctx, trigger, summary).await)
+    }
+}
+
+fn paragraphs(texts: &[String]) -> Option<String> {
+    (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
 
 impl std::fmt::Debug for PluginManager {

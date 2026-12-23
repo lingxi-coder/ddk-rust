@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use ddk_core::{
-    Content, Event, MessagePriority, Part, Result, STEER_NO_ACTIVE_RUN_CODE, SteerOutcome,
+    CompactRequest, Content, Event, MessagePriority, Part, Result, RunConfig,
+    STEER_NO_ACTIVE_RUN_CODE, SteerOutcome,
 };
 use futures::StreamExt;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
@@ -16,6 +17,8 @@ use crate::session::{Conversation, Outcome};
 pub(crate) enum Asked {
     /// An answer, in a turn of its own.
     Answer(Content),
+    /// A summary of the conversation, in a turn of its own.
+    Summary(CompactRequest),
     /// That whoever is at work reads a message.
     Read(Content, MessagePriority),
     /// That the calls go on which decisions were made for, by their fingerprints.
@@ -29,7 +32,7 @@ impl Asked {
     /// What is more urgent gets its turn first.
     pub(crate) fn urgency(&self) -> usize {
         match self {
-            Self::Answer(_) | Self::Read(_, MessagePriority::Later) => 0,
+            Self::Answer(_) | Self::Summary(_) | Self::Read(_, MessagePriority::Later) => 0,
             Self::Read(_, MessagePriority::Next) => 1,
             Self::GoOn(_) => 2,
             Self::Read(_, MessagePriority::Now) => 3,
@@ -41,8 +44,13 @@ impl Asked {
         match self {
             Self::Answer(message) | Self::Read(message, _) => message.clone(),
             // The orchestrator looks for decided calls by itself.
-            Self::GoOn(_) => Content::new("user"),
+            Self::GoOn(_) | Self::Summary(_) => Content::new("user"),
         }
+    }
+
+    /// Whether its turn begins with nothing else.
+    fn is_alone(&self) -> bool {
+        matches!(self, Self::Answer(_) | Self::Summary(_))
     }
 }
 
@@ -141,11 +149,12 @@ impl Waiting {
         let unwanted = |(_, job): &mut (u64, Job)| job.stop.is_cancelled();
         self.jobs.extract_if(.., unwanted).for_each(|(_, job)| job.refuse());
         let most_urgent = self.jobs.iter().map(|(_, job)| job.asked.urgency()).max();
-        let alone = |job: &Job| matches!(job.asked, Asked::Answer(_));
         let mut turn = Vec::<Job>::new();
         while let Some(next) =
             self.jobs.iter().position(|(_, job)| Some(job.asked.urgency()) == most_urgent)
-            && turn.first().is_none_or(|first| !alone(first) && !alone(&self.jobs[next].1))
+            && turn
+                .first()
+                .is_none_or(|first| !first.asked.is_alone() && !self.jobs[next].1.asked.is_alone())
         {
             turn.push(self.jobs.remove(next).1);
         }
@@ -253,8 +262,15 @@ async fn run_turn(mut jobs: Vec<Job>, waiting: &mut Waiting, asked: &mut mpsc::R
     let mut message = Content::new("user");
     message.parts = jobs.iter().flat_map(|job| job.asked.message().parts).collect();
     jobs.drain(1..).for_each(Job::join);
-    let Some(Job { conversation, reader, stop, place, .. }) = jobs.pop() else { return };
+    let Some(Job { conversation, asked: first, reader, stop, place }) = jobs.pop() else { return };
     drop(place);
+    let rules = match first {
+        Asked::Summary(asked) => {
+            let rules = conversation.app.runner.run_config().clone();
+            Some(RunConfig { compact: Some(asked), ..rules })
+        }
+        _ => None,
+    };
 
     let begun = CancellationToken::new();
     conversation.set_running(Some(stop.clone()));
@@ -262,6 +278,7 @@ async fn run_turn(mut jobs: Vec<Job>, waiting: &mut Waiting, asked: &mut mpsc::R
     let mut run = tokio::spawn(follow(
         Arc::clone(&conversation),
         message,
+        rules,
         reader.clone(),
         stop,
         begun.clone(),
@@ -304,18 +321,19 @@ async fn run_turn(mut jobs: Vec<Job>, waiting: &mut Waiting, asked: &mut mpsc::R
     let _ = reader.send(outcome.map(Step::Done));
 }
 
-/// Runs a turn to its end, and passes its events on. Tells once it has `begun` that it can be
-/// offered messages.
+/// Runs a turn to its end, by `rules` when it has its own, and passes its events on. Tells once
+/// it has `begun` that it can be offered messages.
 async fn follow(
     conversation: Arc<Conversation>,
     message: Content,
+    rules: Option<RunConfig>,
     reader: mpsc::UnboundedSender<Result<Step>>,
     stop: CancellationToken,
     begun: CancellationToken,
 ) -> Result<Outcome> {
     let Conversation { app, identity, .. } = conversation.as_ref();
     let (user, session) = (identity.user_id.clone(), identity.session_id.clone());
-    let run = app.runner.start_with_config(user, session, message, None).await?;
+    let run = app.runner.start_with_config(user, session, message, rules).await?;
     let interrupt = run.cancellation_token();
     let mut events = run.into_events();
     begun.cancel();

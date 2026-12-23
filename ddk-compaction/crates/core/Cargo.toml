@@ -1,0 +1,24 @@
+# Reduced from LingXi `harness-runtime/crates/core/Cargo.toml`.
+[package]
+name = "core"
+version = "0.12.0+compaction"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "lingxi_core"
+
+[dependencies]
+branding.workspace = true
+fancy-regex = "0.18.0"
+json-projection.workspace = true
+mcp-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+uuid = { version = "1.10", features = ["v4", "serde"] }
+
+[lints]
+workspace = true

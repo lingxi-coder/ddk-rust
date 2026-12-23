@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, how a compaction is recorded).
 //! Compaction summaries are model calls made on behalf of the run, so they count
 //! against the run's budget and spend ledger like the agent's own calls, whether the runner's
 //! summarizer or the model's provider writes them.
@@ -138,11 +138,11 @@ impl BaseEventsSummarizer for ModelSummarizer {
         let mut event = Event::new("compaction");
         event.author = "system".to_string();
         event.actions = EventActions {
-            compaction: Some(EventCompaction {
-                start_timestamp: events.first().map(|e| e.timestamp).unwrap_or_default(),
-                end_timestamp: events.last().map(|e| e.timestamp).unwrap_or_default(),
+            compaction: Some(EventCompaction::new(
+                events.first().map(|e| e.timestamp).unwrap_or_default(),
+                events.last().map(|e| e.timestamp).unwrap_or_default(),
                 compacted_content,
-            }),
+            )),
             ..Default::default()
         };
         Ok(Some(event))

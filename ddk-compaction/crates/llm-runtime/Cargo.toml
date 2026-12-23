@@ -1,0 +1,17 @@
+# Reduced from LingXi `harness-runtime/crates/llm-runtime/Cargo.toml`.
+[package]
+name = "llm-runtime"
+version = "0.1.0+compaction"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+branding.workspace = true
+core = { path = "../core" }
+regex = "1"
+thiserror.workspace = true
+
+[lints]
+workspace = true

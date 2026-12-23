@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the name of the agent's conversation).
 //! Context wrapper that places a sub-agent on its own conversation branch.
 
 use async_trait::async_trait;
@@ -161,6 +161,10 @@ impl InvocationContext for BranchContext {
 
     fn orchestration_edge_id(&self) -> Option<&str> {
         self.inner.orchestration_edge_id()
+    }
+
+    fn conversation_id(&self) -> Option<&str> {
+        self.inner.conversation_id()
     }
 
     fn requires_tool_confirmation(&self, tool_name: &str) -> bool {

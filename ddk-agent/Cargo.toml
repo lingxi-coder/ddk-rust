@@ -41,6 +41,7 @@ schemars = "1.0"
 jsonschema = { version = "0.47", default-features = false }
 
 [dev-dependencies]
+ddk-compaction = { path = "../ddk-compaction" }
 ddk-plugin = { path = "../ddk-plugin" }
 ddk-runner = { path = "../ddk-runner", features = ["context-compaction"] }
 ddk-session = { path = "../ddk-session", features = ["sqlite"] }

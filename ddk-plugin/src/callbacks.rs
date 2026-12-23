@@ -1,11 +1,12 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, callbacks around a compaction).
 //! Plugin callback types
 //!
 //! Defines the callback function signatures used by plugins.
 
 pub use ddk_core::OnToolErrorCallback;
 use ddk_core::{
-    CallbackContext, Content, Event, InvocationContext, LlmRequest, LlmResponse, Result,
+    BeforeCompactionResult, CallbackContext, CompactionTrigger, Content, Event, InvocationContext,
+    LlmRequest, LlmResponse, Result,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -69,6 +70,35 @@ pub type OnModelErrorCallback = Box<
             LlmRequest,
             String, // error message
         ) -> Pin<Box<dyn Future<Output = Result<Option<LlmResponse>>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Callback invoked when a summary is about to take the place of the older part of an agent's
+/// history.
+///
+/// It is told why, and what the person who asked for a summary wants it to pay attention to.
+/// Return `Ok(BeforeCompactionResult::Continue(Some(text)))` to add to the instructions for the
+/// summary, or `Ok(BeforeCompactionResult::Block(reason))` to leave the history as it is.
+pub type BeforeCompactionCallback = Box<
+    dyn Fn(
+            Arc<dyn CallbackContext>,
+            CompactionTrigger,
+            Option<String>,
+        ) -> Pin<Box<dyn Future<Output = Result<BeforeCompactionResult>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Callback invoked after a compaction, with the summary as the model wrote it.
+///
+/// Return `Ok(Some(text))` to tell the model something at the end of the shortened history.
+pub type AfterCompactionCallback = Box<
+    dyn Fn(
+            Arc<dyn CallbackContext>,
+            CompactionTrigger,
+            String, // the summary
+        ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send>>
         + Send
         + Sync,
 >;

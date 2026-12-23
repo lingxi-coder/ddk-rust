@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 
 use ddk_core::{
-    AdkError, AdkIdentity, ApprovalScope, Content, ErrorCategory, ErrorComponent, Event,
-    MessagePriority, PendingApproval, Result, ToolApproval, ToolConfirmationRequest,
+    AdkError, AdkIdentity, ApprovalScope, CompactRequest, Content, ErrorCategory, ErrorComponent,
+    Event, MessagePriority, PendingApproval, Result, ToolApproval, ToolConfirmationRequest,
 };
 use ddk_session::GetRequest;
 use futures::{Stream, StreamExt};
@@ -165,6 +165,34 @@ impl Session {
         not_empty(&message)?;
         ddk_core::validate_steering_message(&message)?;
         self.ask(Asked::Read(message, priority))
+    }
+
+    /// Has the orchestrator's model write a summary of the conversation, from which the
+    /// orchestrator goes on. This is LingXi's `/compact`.
+    ///
+    /// It happens by itself when the conversation becomes too long. Asked for, it happens in a
+    /// turn of its own, which waits as after [`send`](Self::send). `instructions` say what the
+    /// summary has to pay attention to. The last answer stays as it is, and so does a call that
+    /// waits. [`events`](Self::events) still has everything.
+    ///
+    /// The turn has no reply. The summary is in the event that has a
+    /// [compaction](ddk_core::EventActions::compaction).
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # async fn run(session: lingxi_graph::Session) -> lingxi_graph::core::Result<()> {
+    /// session.compact(Some("Keep the names of the files.".into()))?.finish().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`send_content`](Self::send_content). The turn ends with an error when there is no
+    /// summary, for example because the conversation is too short.
+    pub fn compact(&self, instructions: Option<String>) -> Result<Turn> {
+        self.ask(Asked::Summary(CompactRequest { instructions }))
     }
 
     /// The tool calls and questions of the conversation that wait for a person, oldest first.

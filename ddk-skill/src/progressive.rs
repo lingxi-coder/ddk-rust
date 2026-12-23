@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, errors that the model sees, loaded skills
+// after a compaction).
 //! Google ADK-style progressive disclosure for skills.
 //!
 //! [`SkillToolset`] exposes a small, always-available tool surface:
@@ -15,9 +16,10 @@
 
 use crate::{SkillDocument, SkillIndex, SkillSummary, ToolRegistry, ValidationMode};
 use async_trait::async_trait;
+use ddk_compaction::restore;
 use ddk_core::{
-    AdkError, Content, ErrorCategory, ErrorComponent, LlmRequest, ReadonlyContext, Result,
-    TOOL_INVALID_ARGUMENTS_CODE, Tool, ToolContext, Toolset,
+    AdkError, Content, ErrorCategory, ErrorComponent, InvocationContext, LlmRequest,
+    ReadonlyContext, Result, TOOL_INVALID_ARGUMENTS_CODE, Tool, ToolContext, Toolset,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -276,7 +278,9 @@ impl Default for SkillToolsetConfig {
 /// `LlmAgentBuilder::toolset` integration. It always contributes the three
 /// discovery/loading tools. After `load_skill` succeeds, a subsequent call to
 /// [`Toolset::tools`] additionally returns that skill's validated
-/// `allowed-tools` from the supplied [`ToolRegistry`].
+/// `allowed-tools` from the supplied [`ToolRegistry`]. When a summary takes the
+/// place of the messages with the instructions of loaded skills, the agent
+/// gets these instructions again.
 ///
 /// This is opt-in; it does not alter the behavior of [`crate::SkillInjector`]
 /// or [`crate::ContextCoordinator`].
@@ -399,6 +403,11 @@ impl SkillToolset {
             }
         }
         valid
+    }
+
+    /// What `load_skill` tells the model to do.
+    fn instructions(&self, document: &SkillDocument) -> String {
+        Self::truncate(document.body.clone(), self.config.max_instruction_chars)
     }
 
     async fn activate(&self, ctx: &dyn ToolContext, skill: &LoadedSkill) -> Result<()> {
@@ -569,6 +578,24 @@ impl Toolset for SkillToolset {
         );
         Ok(())
     }
+
+    async fn after_compaction(
+        &self,
+        ctx: &dyn InvocationContext,
+        kept: &[Content],
+    ) -> Result<Vec<Content>> {
+        let active = self.valid_activated_skills(ctx).await;
+        let loaded = active.iter().zip(0..).map(|(skill, order)| {
+            let document = skill.document();
+            restore::LoadedSkill {
+                name: document.name.clone(),
+                path: document.path.clone(),
+                text: self.instructions(document),
+                order,
+            }
+        });
+        Ok(restore::loaded_skills(loaded.collect(), kept).into_iter().collect())
+    }
 }
 
 struct ListSkillsTool {
@@ -625,7 +652,7 @@ impl Tool for LoadSkillTool {
             "skillName": document.name,
             "skillId": document.id,
             "hash": document.hash,
-            "instructions": SkillToolset::truncate(document.body.clone(), self.toolset.config.max_instruction_chars),
+            "instructions": self.toolset.instructions(document),
             "frontmatter": SkillSummary::from(document),
         }))
     }

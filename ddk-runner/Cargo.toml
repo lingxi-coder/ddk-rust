@@ -19,6 +19,7 @@ skills = ["dep:ddk-skill"]
 context-compaction = []
 
 [dependencies]
+ddk-compaction = { path = "../ddk-compaction" }
 ddk-core = { path = "../ddk-core" }
 ddk-session = { path = "../ddk-session" }
 ddk-plugin = { path = "../ddk-plugin", optional = true }

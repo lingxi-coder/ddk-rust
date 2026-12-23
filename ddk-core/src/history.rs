@@ -1,4 +1,6 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name, call IDs that hold a dot).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, call IDs that hold a dot, notices in a
+// reminder envelope, summaries that LingXi's compaction wrote, `for_model` from adk-agent and
+// `begins_with` from adk-runner).
 //! Building model history from session events.
 //!
 //! An agent's model request carries the conversation as the agent sees it. Its own turns go
@@ -14,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{Content, Event, Part};
+use crate::{Content, Event, Part, RequestedCall};
 
 mod replay;
 
@@ -153,13 +155,19 @@ pub fn is_other_agent_context(content: &Content) -> bool {
 /// The author of every event [`system_notice_event`] builds.
 pub const SYSTEM_NOTICE_AUTHOR: &str = "system";
 
-/// The start of every notice [`system_notice`] builds.
+/// The start of a notice [`system_notice`] builds from plain text.
 pub const SYSTEM_NOTICE_PREFIX: &str = "[System notice] ";
+
+/// The start of a text that models read as said by the runtime, with
+/// `\n</system-reminder>` as its end. A notice in this envelope needs no
+/// [`SYSTEM_NOTICE_PREFIX`].
+pub const REMINDER_OPEN: &str = "<system-reminder>\n";
 
 /// Builds a system notice: a user-role turn in which the runtime, not the person, tells the
 /// model what happened to its run.
 ///
-/// The text starts with [`SYSTEM_NOTICE_PREFIX`]. Recorded as a [`system_notice_event`], the
+/// The text starts with [`SYSTEM_NOTICE_PREFIX`], unless `text` is already in an envelope that
+/// says so ([`REMINDER_OPEN`]). Recorded as a [`system_notice_event`], the
 /// notice reaches every agent that reads the session as a user-role turn, never as another
 /// agent's quoted context. A notice states what happened; it authorizes nothing.
 ///
@@ -174,15 +182,23 @@ pub const SYSTEM_NOTICE_PREFIX: &str = "[System notice] ";
 /// assert_eq!(notice.parts[0].text(), Some("[System notice] Execution resumed."));
 /// assert!(is_system_notice(&notice));
 /// assert!(!is_system_notice(&Content::new("user").with_text("Execution resumed.")));
+///
+/// let reminder = "<system-reminder>\nThe build is done.\n</system-reminder>";
+/// assert_eq!(system_notice(reminder).parts[0].text(), Some(reminder));
+/// assert!(is_system_notice(&system_notice(reminder)));
 /// ```
 pub fn system_notice(text: &str) -> Content {
-    Content::new("user").with_text(format!("{SYSTEM_NOTICE_PREFIX}{text}"))
+    let prefix = if text.starts_with(REMINDER_OPEN) { "" } else { SYSTEM_NOTICE_PREFIX };
+    Content::new("user").with_text(format!("{prefix}{text}"))
 }
 
 /// Whether `content` is a notice [`system_notice`] built.
 pub fn is_system_notice(content: &Content) -> bool {
     content.role == "user"
-        && matches!(content.parts.first(), Some(Part::Text { text }) if text.starts_with(SYSTEM_NOTICE_PREFIX))
+        && matches!(content.parts.first(), Some(Part::Text { text })
+            if text.starts_with(SYSTEM_NOTICE_PREFIX)
+                || text.starts_with(REMINDER_OPEN)
+                || text.starts_with(crate::intra_compaction::CONTINUED_CONVERSATION_OPENING))
 }
 
 /// The session event that records the system notice `text` for `invocation_id`, authored by
@@ -210,6 +226,102 @@ pub fn system_notice_event(invocation_id: impl Into<String>, text: &str) -> Even
 pub fn is_system_notice_event(event: &Event) -> bool {
     event.author == SYSTEM_NOTICE_AUTHOR
         && event.llm_response.content.as_ref().is_some_and(is_system_notice)
+}
+
+/// `contents` as the agent's model reads them.
+///
+/// - A [call a person asked for](crate::RequestedCall) leaves the model's turns, and its answer
+///   is a runtime notice after the notice of what the person did, with the tool's output
+///   delimited as data. A model that reads a call it did not make as its own disowns it, a
+///   provider that pairs a call with its result by ID never receives one it did not issue, and
+///   a tool's output never reads as the person's instruction.
+/// - IDs that the agent generated for the calls of a provider that sent none stay out.
+/// - Only the agent's own turns carry provider-native items; a user turn (A2A input included)
+///   or a tool result never hands a provider one.
+///
+/// # Example
+///
+/// ```rust
+/// use ddk_core::history::for_model;
+/// use ddk_core::{Content, Part, REQUESTED_CALL_ID_PREFIX};
+/// use serde_json::json;
+///
+/// let call = Part::FunctionCall {
+///     name: "archive".into(),
+///     args: json!({}),
+///     id: Some(format!("{REQUESTED_CALL_ID_PREFIX}1")),
+///     thought_signature: None,
+/// };
+/// let asked = Content { role: "model".into(), parts: vec![call] };
+/// let said = Content::new("user").with_text("What is new?");
+/// assert_eq!(for_model(vec![asked, said.clone()]), [said]);
+/// ```
+pub fn for_model(contents: Vec<Content>) -> Vec<Content> {
+    let mut out: Vec<Content> = Vec::with_capacity(contents.len());
+    for mut content in contents {
+        let mut said = Vec::new();
+        content.parts.retain(|part| match part {
+            Part::FunctionCall { id: Some(id), .. } => !RequestedCall::is_requested_id(id),
+            Part::FunctionResponse { function_response, id: Some(id), .. }
+                if RequestedCall::is_requested_id(id) =>
+            {
+                said.push(Part::Text {
+                    text: format!(
+                        "{SYSTEM_NOTICE_PREFIX}The {} call the person asked for answered:\n{}",
+                        function_response.name,
+                        crate::untrusted_block(
+                            "tool",
+                            Some(&function_response.name),
+                            &function_response.response.to_string()
+                        )
+                    ),
+                });
+                false
+            }
+            _ => true,
+        });
+        if !content.parts.is_empty() {
+            content.strip_generated_call_ids();
+            if !matches!(content.role.as_str(), "model" | "assistant") {
+                strip_native(&mut content);
+            }
+            out.push(content);
+        }
+        if !said.is_empty() {
+            match out.last_mut() {
+                Some(last) if last.role == "user" => last.parts.extend(said),
+                _ => out.push(Content { role: "user".to_string(), parts: said }),
+            }
+        }
+    }
+    out
+}
+
+/// Whether `history` begins with all of `earlier`.
+///
+/// Provider-native items do not count: a later run of a session reads the same turns without
+/// them.
+///
+/// # Example
+///
+/// ```rust
+/// use ddk_core::Content;
+/// use ddk_core::history::begins_with;
+///
+/// let history = ["Book a table.", "For how many?"].map(|text| Content::new("user").with_text(text));
+/// assert!(begins_with(&history, &history[..1]));
+/// assert!(begins_with(&history, &history));
+/// assert!(!begins_with(&history, &history[1..]));
+/// assert!(!begins_with(&history[..1], &history));
+/// ```
+pub fn begins_with(history: &[Content], earlier: &[Content]) -> bool {
+    let visible = |content: &Content| {
+        let mut content = content.clone();
+        strip_native(&mut content);
+        content
+    };
+    history.len() >= earlier.len()
+        && history.iter().zip(earlier).all(|(now, then)| visible(now) == visible(then))
 }
 
 /// The branch a tool publishes its own events on: `{tool_name}@{function_call_id}` below

@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the default compaction).
 //! Typestate builder for [`RunnerConfig`] / [`Runner`].
 //!
 //! The builder enforces at compile time that the three required fields
@@ -333,17 +333,17 @@ impl<A, G, S> RunnerConfigBuilder<A, G, S> {
 
     /// Sets when agents compact their history before a model call (auto-compaction).
     ///
-    /// Auto-compaction is on without this call: a request is compacted once it passes 80%
-    /// of the model's context window, or 100,000 estimated tokens when the model reports none.
+    /// Auto-compaction is on without this call: a conversation is compacted once it comes near
+    /// to what the model takes in, or passes 100,000 tokens when nothing is known of the model.
     ///
     /// # Example
     ///
     /// ```rust,ignore
     /// use ddk_core::IntraCompactionConfig;
     ///
-    /// // Compact past 60% of the window, keeping the 6 most recent entries.
-    /// let builder = Runner::builder()
-    ///     .intra_compaction_config(IntraCompactionConfig::at_window_fraction(0.6).with_overlap_event_count(6));
+    /// // Compact past 60% of the window, and write the summary while the agent goes on.
+    /// let config = IntraCompactionConfig::at_window_fraction(0.6).in_background(0.7);
+    /// let builder = Runner::builder().intra_compaction_config(config);
     /// ```
     pub fn intra_compaction_config(mut self, config: ddk_core::IntraCompactionConfig) -> Self {
         self.intra_compaction_config = Some(config);
@@ -357,8 +357,8 @@ impl<A, G, S> RunnerConfigBuilder<A, G, S> {
         self
     }
 
-    /// Sets the summarizer auto-compaction uses, in place of a summary by the model the agent
-    /// is calling.
+    /// Sets the summarizer auto-compaction uses, in place of LingXi's summary by the model the
+    /// agent is calling.
     pub fn intra_compaction_summarizer(
         mut self,
         summarizer: Arc<dyn ddk_core::BaseEventsSummarizer>,

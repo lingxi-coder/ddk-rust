@@ -1,6 +1,6 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID,
-// where it records a compaction, answers in the order of their calls, the wording of messages
-// that arrived mid-turn).
+// where it records a compaction, what a provider counted for its last turn, answers in the order
+// of their calls, the wording of messages that arrived mid-turn).
 use async_trait::async_trait;
 use ddk_core::{
     AdkIdentity, Agent, AppName, Artifacts, CallbackContext, Content, Event, ExecutionIdentity,
@@ -150,9 +150,9 @@ impl MutableSession {
         // end_timestamp has been summarized and should be replaced by the
         // compacted content.
         let mut compaction_boundary = None;
-        // Turns the compaction kept were answered with the history before it; a provider binds
-        // thinking to that history, so their thinking is not replayed after the summary, unless
-        // the provider wrote the summary itself and accepts it.
+        // Turns the compaction kept were answered with the history before it, and a provider can
+        // bind thinking to that history. So their thinking is replayed after the summary only
+        // when the compaction says so.
         let mut compacted_at = None;
         for event in events.iter().rev() {
             if let Some(ref compaction) = event.actions.compaction {
@@ -170,16 +170,15 @@ impl MutableSession {
                     Some(origin) => ddk_core::history::mark_origin(&mut content, Some(origin)),
                     None => ddk_core::history::strip_native(&mut content),
                 }
-                let keeps_thinking = origin.is_some()
-                    && event
-                        .llm_response
-                        .provider_metadata
-                        .as_ref()
-                        .and_then(|metadata| {
-                            metadata.get(crate::intra_compaction::KEEPS_THINKING_KEY)
-                        })
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true);
+                let keeps_thinking = event
+                    .llm_response
+                    .provider_metadata
+                    .as_ref()
+                    .and_then(|metadata| {
+                        metadata.get(ddk_core::intra_compaction::KEEPS_THINKING_KEY)
+                    })
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true);
                 if !keeps_thinking {
                     compacted_at = Some(event.timestamp);
                 }
@@ -190,8 +189,16 @@ impl MutableSession {
         }
 
         for event in events.iter() {
-            // Skip the compaction event itself
-            if event.actions.compaction.is_some() {
+            // The summary comes first. What the agent was given again with it follows the turns
+            // that were kept, until a later summary stands for it.
+            if let Some(compaction) = &event.actions.compaction {
+                if compaction_boundary.is_none_or(|boundary| event.timestamp > boundary) {
+                    history.extend(compaction.restored_content.iter().map(|content| {
+                        let mut content = content.clone();
+                        ddk_core::history::strip_native(&mut content);
+                        HistoryContent { content, invocation_id: None }
+                    }));
+                }
                 continue;
             }
 
@@ -716,6 +723,33 @@ impl ddk_core::Session for MutableSession {
         cut: usize,
     ) -> Option<(usize, ddk_core::EventCompaction)> {
         self.read_events(|events| crate::intra_compaction::session_cut(events, history, cut))
+    }
+
+    fn measured_tokens(&self, agent_name: &str, branch: &str) -> Option<u64> {
+        self.read_events(|events| {
+            let mut usage = None;
+            for event in events.iter().rev() {
+                if event.actions.compaction.is_some() {
+                    break;
+                }
+                if event.author != agent_name
+                    || event.branch != branch
+                    || event.llm_response.partial
+                    || event.actions.tool_confirmation.is_some()
+                {
+                    continue;
+                }
+                // Some providers count an answer after its content.
+                usage = usage.or(event.llm_response.usage_metadata.as_ref());
+                if event
+                    .content()
+                    .is_some_and(|said| !matches!(said.role.as_str(), "function" | "tool"))
+                {
+                    return usage?.context_tokens();
+                }
+            }
+            None
+        })
     }
 
     fn held_tool_calls(&self, agent_name: &str, branch: &str) -> Vec<ddk_core::HeldToolCall> {
@@ -1344,11 +1378,11 @@ mod snapshot_tests {
         };
         session.append_event(called("one", "compacted", false));
         let mut compaction = Event::new("inv-1");
-        compaction.actions.compaction = Some(ddk_core::EventCompaction {
-            start_timestamp: compaction.timestamp,
-            end_timestamp: compaction.timestamp,
-            compacted_content: Content::new("model").with_text("summary"),
-        });
+        compaction.actions.compaction = Some(ddk_core::EventCompaction::new(
+            compaction.timestamp,
+            compaction.timestamp,
+            Content::new("model").with_text("summary"),
+        ));
         session.append_event(compaction);
         session.append_event(called("another", "other-agent", false));
         session.append_event(called("one", "streaming", true));

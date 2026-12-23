@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, how a compaction is recorded).
 //! End-to-end compaction test using InMemorySessionService.
 //!
 //! Verifies the full flow: multiple invocations → compaction triggers →
@@ -82,11 +82,7 @@ impl BaseEventsSummarizer for DeterministicSummarizer {
         let mut event = Event::new("compaction");
         event.author = "system".to_string();
         event.actions = EventActions {
-            compaction: Some(EventCompaction {
-                start_timestamp,
-                end_timestamp,
-                compacted_content: summary_content,
-            }),
+            compaction: Some(EventCompaction::new(start_timestamp, end_timestamp, summary_content)),
             ..Default::default()
         };
 
@@ -193,11 +189,11 @@ async fn test_e2e_compaction_with_inmemory_session() {
 /// Test that EventCompaction serializes and deserializes correctly.
 #[test]
 fn test_event_compaction_serde_roundtrip() {
-    let compaction = EventCompaction {
-        start_timestamp: chrono::Utc::now() - chrono::Duration::minutes(5),
-        end_timestamp: chrono::Utc::now(),
-        compacted_content: Content::new("model").with_text("Summary of conversation"),
-    };
+    let compaction = EventCompaction::new(
+        chrono::Utc::now() - chrono::Duration::minutes(5),
+        chrono::Utc::now(),
+        Content::new("model").with_text("Summary of conversation"),
+    );
 
     let actions = EventActions { compaction: Some(compaction.clone()), ..Default::default() };
 

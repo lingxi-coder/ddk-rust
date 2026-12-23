@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the items that DDK adds).
 //! # ddk-core
 //!
 //! Core traits and types for ADK agents, tools, sessions, and events.
@@ -268,9 +268,10 @@ pub use budget::{
 };
 pub use callbacks::{
     AfterAgentCallback, AfterModelCallback, AfterToolCallback, AfterToolCallbackFull,
-    BaseEventsSummarizer, BeforeAgentCallback, BeforeModelCallback, BeforeModelResult,
-    BeforeToolCallback, CALLBACK_PANICKED_CODE, EventsCompactionConfig, GlobalInstructionProvider,
-    HistoryProcessor, InstructionProvider, InvocationHooks, OnToolErrorCallback, guard_callback,
+    BaseEventsSummarizer, BeforeAgentCallback, BeforeCompactionResult, BeforeModelCallback,
+    BeforeModelResult, BeforeToolCallback, CALLBACK_PANICKED_CODE, EventsCompactionConfig,
+    GlobalInstructionProvider, HistoryProcessor, InstructionProvider, InvocationHooks,
+    OnToolErrorCallback, guard_callback,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use computer::{
@@ -278,7 +279,7 @@ pub use computer::{
     ScreenPoint, Screenshot, ScrollDirection,
 };
 pub use context::{
-    Artifacts, BUILTIN_TOOL_ORIGIN, BackpressurePolicy, BatchCall, CallbackContext,
+    Artifacts, BUILTIN_TOOL_ORIGIN, BackpressurePolicy, BatchCall, CallbackContext, CompactRequest,
     IncludeContents, InvocationContext, MAX_STATE_KEY_LEN, Memory, MemoryEntry, ReadonlyContext,
     ReadonlyState, RunConfig, RunConfigBuilder, RuntimeToolset, STATIC_TOOL_ORIGIN, SecretRequest,
     SecretService, Session, State, StreamingMode, ToolCallbackContext, ToolConcurrencyConfig,
@@ -295,9 +296,10 @@ pub use error::{
     UPSTREAM_EXCERPT_BYTES, json_error_summary, upstream_excerpt,
 };
 pub use event::{
-    Event, EventActions, EventCompaction, KEY_PREFIX_APP, KEY_PREFIX_TEMP, KEY_PREFIX_USER,
-    TOOL_PROGRESS_CALL_ID_KEY, TOOL_PROGRESS_STREAM_KEY, ToolCallView, ToolResultView,
-    WorkflowPosition, event_belongs_to_branch,
+    CompactionDetails, Event, EventActions, EventCompaction, KEY_PREFIX_APP,
+    KEY_PREFIX_CONVERSATION, KEY_PREFIX_TEMP, KEY_PREFIX_USER, TOOL_PROGRESS_CALL_ID_KEY,
+    TOOL_PROGRESS_STREAM_KEY, ToolCallView, ToolResultView, WorkflowPosition,
+    event_belongs_to_branch,
 };
 pub use event_stream::EventTextDeltas;
 pub use event_summarizer::LlmEventSummarizer;
@@ -323,8 +325,8 @@ pub use identity::{
 };
 pub use instruction_template::inject_session_state;
 pub use intra_compaction::{
-    CompactedHistory, CompactionTrigger, HistoryCompactionRequest, HistoryCompactor,
-    IntraCompactionConfig, NativeCompactionRequest,
+    CompactedHistory, CompactionTrigger, ContextLimits, HistoryCompactionRequest, HistoryCompactor,
+    IntraCompactionConfig, MeasuredHistory, NativeCompactionRequest,
 };
 pub use lease::{InMemoryLeaseStore, Lease, LeaseStore};
 pub use metering::{
@@ -389,10 +391,10 @@ pub use tool::{
 pub use tool_concurrency::{ConcurrencyPermit, ToolConcurrencyManager};
 pub use tool_response::{
     INVALID_TOOL_ARGUMENTS_KEY, RESULT_WITHHELD_STATUS, TOOL_ERROR_MESSAGE_LIMIT,
-    TOOL_INVALID_ARGUMENTS_CODE, TOOL_PERMISSION_DENIED_CODE, TOOL_RESULT_ERROR_CATEGORY_KEY,
-    TOOL_RESULT_ERROR_CODE_KEY, TOOL_RESULT_STATUS_KEY, ToolResultScreen, ToolResultStatus,
-    invalid_tool_arguments, invalid_tool_arguments_reason, result_blocked_response,
-    result_withheld_response, screen_tool_result, tool_error_response,
+    TOOL_ERROR_RESULT_CODE, TOOL_INVALID_ARGUMENTS_CODE, TOOL_PERMISSION_DENIED_CODE,
+    TOOL_RESULT_ERROR_CATEGORY_KEY, TOOL_RESULT_ERROR_CODE_KEY, TOOL_RESULT_STATUS_KEY,
+    ToolResultScreen, ToolResultStatus, invalid_tool_arguments, invalid_tool_arguments_reason,
+    result_blocked_response, result_withheld_response, screen_tool_result, tool_error_response,
 };
 pub use types::{
     BlobResourceContents, Content, EmbeddedResource, FileDataPart, FunctionResponseData,

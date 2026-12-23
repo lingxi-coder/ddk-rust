@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use data_graph::ExecutionConfig;
 use ddk_core::{
     ActingContext, Agent, Artifacts, CallbackContext, Content, Event, HeldToolCall,
-    InvocationContext, Memory, ReadonlyContext, RunConfig, SecretRequest, Session, SharedState,
-    SteeringInbox, SteeringMessage, ToolConfirmationRequest, ToolGate,
+    InvocationContext, KEY_PREFIX_CONVERSATION, Memory, ReadonlyContext, RunConfig, SecretRequest,
+    Session, SharedState, SteeringInbox, SteeringMessage, ToolConfirmationRequest, ToolGate,
 };
 use ddk_runner::{InFlight, MutableSession};
 use ddk_session::{CreateRequest, InMemorySessionService, SessionService};
@@ -55,6 +55,7 @@ impl Activation {
             .and_then(|tool| tool.ctx.session())
             .map(|session| session.state().all())
             .unwrap_or_default();
+        state.retain(|key, _| !key.starts_with(KEY_PREFIX_CONVERSATION));
         state.extend(graph_state.iter().map(|(key, value)| (key.clone(), value.clone())));
         let session = InMemorySessionService::new()
             .create(CreateRequest {
@@ -231,6 +232,8 @@ pub(super) struct NodeInvocation {
     pub(super) id: String,
     /// This activation of the node, which its agents' held calls are recorded under.
     pub(super) edge: String,
+    /// The conversation in a channel of the graph, for a node that goes on with one.
+    pub(super) conversation: Option<String>,
     pub(super) graph: ExecutionConfig,
     pub(super) ended: AtomicBool,
     /// The user's message has broken the turn off, and what still runs of it is to stop.
@@ -355,6 +358,10 @@ impl InvocationContext for NodeInvocation {
 
     fn orchestration_edge_id(&self) -> Option<&str> {
         Some(&self.edge)
+    }
+
+    fn conversation_id(&self) -> Option<&str> {
+        Some(self.conversation.as_deref().unwrap_or(&self.edge))
     }
 
     async fn get_secret(&self, name: &str) -> ddk_core::Result<Option<String>> {

@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, forwards whether a call may overlap
+// others).
 //! # ddk-auth
 //!
 //! Access control and authentication for ADK-Rust.
@@ -153,6 +154,11 @@ macro_rules! forward_tool_metadata {
         fn is_concurrency_safe(&self) -> bool {
             let $self_ident = self;
             ($inner).is_concurrency_safe()
+        }
+
+        fn may_overlap(&self, args: &Value) -> bool {
+            let $self_ident = self;
+            ($inner).may_overlap(args)
         }
 
         fn is_agent_delegation(&self) -> bool {

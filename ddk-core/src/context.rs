@@ -1,5 +1,6 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID, where
-// a session records a compaction).
+// a session records a compaction and what a provider counted for its last turn, the name of an
+// agent's conversation, a compaction that a person asks for).
 use crate::identity::{AdkIdentity, AppName, ExecutionIdentity, InvocationId, SessionId, UserId};
 use crate::{AdkError, Agent, Result, ToolApproval, Toolset, types::Content};
 use async_trait::async_trait;
@@ -383,6 +384,14 @@ pub trait Session: Send + Sync {
     ) -> Option<(usize, crate::EventCompaction)> {
         None
     }
+    /// Returns the tokens that the provider counted for the last answer of `agent_name` on
+    /// `branch` and the request before it, unless the history was compacted since.
+    ///
+    /// An agent that goes on with the session knows from it how long the history is. The
+    /// default returns none, and the agent estimates.
+    fn measured_tokens(&self, _agent_name: &str, _branch: &str) -> Option<u64> {
+        None
+    }
     /// Returns the tool calls `agent_name` holds for confirmation on `branch`.
     ///
     /// An agent resumes these at the start of a run once a decision exists for them.
@@ -723,6 +732,20 @@ pub trait InvocationContext: CallbackContext {
     /// Returns the causal relationship execution that started this run.
     fn orchestration_edge_id(&self) -> Option<&str> {
         None
+    }
+
+    /// Names the conversation the agent goes on with, when that is not the session's own.
+    ///
+    /// The name is the same in every run that continues the conversation, also after a call
+    /// has waited for a person, and no other conversation of the session has it. What is kept
+    /// for an agent, such as the files it has read, belongs to one conversation, because an
+    /// agent can be in several at a time: when others call it, or as more than one step of a
+    /// graph.
+    ///
+    /// The default is [`orchestration_edge_id`](Self::orchestration_edge_id): each call of an
+    /// agent begins a conversation.
+    fn conversation_id(&self) -> Option<&str> {
+        self.orchestration_edge_id()
     }
 
     /// Returns whether a runtime-injected tool requires confirmation.
@@ -1960,18 +1983,31 @@ pub struct RunConfig {
     ///
     /// `None` uses the runner's setting, which is on by default
     /// ([`IntraCompactionConfig::default`](crate::IntraCompactionConfig)): a request is
-    /// compacted once it nears the model's context window.
+    /// compacted once it nears what the model takes in.
     /// `Some(IntraCompactionConfig::disabled())` turns it off for this run.
     pub intra_compaction: Option<crate::IntraCompactionConfig>,
-    /// The compactor the run's agents call before each model call, and once after a model
-    /// rejects a request as longer than its context window.
+    /// The compactor the run's agents call before each model call, after a model rejects a
+    /// request as longer than its context window, and when a person asks for a summary.
     ///
     /// At the start of each run the runner installs its own, built from
     /// [`intra_compaction`](Self::intra_compaction) or the runner's setting, when this is
-    /// `None` and compaction is enabled. A compactor already set is kept, so a caller can
+    /// `None` and it is needed. A compactor already set is kept, so a caller can
     /// supply its own. Transfer targets, workflow sub-agents and agent tools inherit it with
     /// the config. See [`HistoryCompactor`](crate::HistoryCompactor).
     pub history_compactor: Option<Arc<dyn crate::HistoryCompactor>>,
+    /// Asks for a summary of the conversation now, in place of an answer.
+    ///
+    /// `Runner::compact` sets it. The `LlmAgent` that the run starts with has the summary
+    /// written, also when [`intra_compaction`](Self::intra_compaction) is off, and the run ends.
+    /// It carries no message, and a call that waits for a decision goes on waiting.
+    pub compact: Option<CompactRequest>,
+}
+
+/// A summary that a person asks for ([`RunConfig::compact`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompactRequest {
+    /// What the summary has to pay attention to.
+    pub instructions: Option<String>,
 }
 
 impl Default for RunConfig {
@@ -2017,6 +2053,7 @@ impl Default for RunConfig {
             requested_call: None,
             intra_compaction: None,
             history_compactor: None,
+            compact: None,
         }
     }
 }

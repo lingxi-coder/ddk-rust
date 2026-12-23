@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, how a compaction is recorded).
 //! Tests for context compaction integration in the runner.
 
 use async_trait::async_trait;
@@ -182,11 +182,7 @@ impl BaseEventsSummarizer for MockSummarizer {
         let mut event = Event::new("compaction");
         event.author = "system".to_string();
         event.actions = EventActions {
-            compaction: Some(EventCompaction {
-                start_timestamp,
-                end_timestamp,
-                compacted_content: summary_content,
-            }),
+            compaction: Some(EventCompaction::new(start_timestamp, end_timestamp, summary_content)),
             ..Default::default()
         };
 
@@ -229,11 +225,11 @@ fn test_conversation_history_respects_compaction() {
     compaction_event.author = "system".to_string();
     compaction_event.timestamp = base_time + Duration::seconds(4);
     compaction_event.actions = EventActions {
-        compaction: Some(EventCompaction {
-            start_timestamp: old_event_1.timestamp,
-            end_timestamp: old_event_4.timestamp,
-            compacted_content: Content::new("model").with_text("Summary of old conversation"),
-        }),
+        compaction: Some(EventCompaction::new(
+            old_event_1.timestamp,
+            old_event_4.timestamp,
+            Content::new("model").with_text("Summary of old conversation"),
+        )),
         ..Default::default()
     };
 

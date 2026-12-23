@@ -1,0 +1,14 @@
+# Reduced from LingXi `harness-runtime/crates/tools/cron/Cargo.toml`.
+[package]
+name = "tool-cron"
+version = "0.12.0+compaction"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+core = { path = "../../core" }
+
+[lints]
+workspace = true

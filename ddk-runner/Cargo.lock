@@ -215,6 +215,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "branding"
+version = "0.1.0+compaction"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -292,6 +296,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compaction"
+version = "0.12.0+compaction"
+dependencies = [
+ "async-trait",
+ "branding",
+ "core",
+ "cost",
+ "llm-runtime",
+ "regex",
+ "serde",
+ "serde_json",
+ "sidequery",
+ "thiserror",
+ "tokio",
+ "tool-cron",
+ "tracing",
+]
+
+[[package]]
+name = "core"
+version = "0.12.0+compaction"
+dependencies = [
+ "branding",
+ "fancy-regex",
+ "json-projection",
+ "mcp-wire",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -302,6 +339,13 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
+name = "cost"
+version = "0.12.0+compaction"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "cpufeatures"
@@ -403,6 +447,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ddk-compaction"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "compaction",
+ "core",
+ "cost",
+ "ddk-core",
+ "futures",
+ "llm-runtime",
+ "serde_json",
+ "sidequery",
+ "tokio",
+ "tool-api",
+ "tracing",
+]
+
+[[package]]
 name = "ddk-core"
 version = "3.0.0"
 dependencies = [
@@ -448,6 +511,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "ddk-agent",
+ "ddk-compaction",
  "ddk-core",
  "ddk-model",
  "ddk-plugin",
@@ -1067,6 +1131,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "json-projection"
+version = "0.12.0+compaction"
+dependencies = [
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "jsonschema"
 version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1147,6 +1221,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "llm-runtime"
+version = "0.1.0+compaction"
+dependencies = [
+ "branding",
+ "core",
+ "regex",
+ "thiserror",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1160,6 +1244,14 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "mcp-wire"
+version = "0.12.0+compaction"
+dependencies = [
+ "serde",
+ "uuid",
+]
 
 [[package]]
 name = "md-5"
@@ -1568,6 +1660,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1671,6 +1769,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -1716,6 +1816,21 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "sidequery"
+version = "0.12.0+compaction"
+dependencies = [
+ "async-trait",
+ "core",
+ "cost",
+ "llm-runtime",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tool-api",
+]
 
 [[package]]
 name = "simdutf8"
@@ -2120,6 +2235,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
+]
+
+[[package]]
+name = "tool-api"
+version = "0.12.0+compaction"
+dependencies = [
+ "core",
+]
+
+[[package]]
+name = "tool-cron"
+version = "0.12.0+compaction"
+dependencies = [
+ "core",
 ]
 
 [[package]]

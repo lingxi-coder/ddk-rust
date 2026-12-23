@@ -120,6 +120,25 @@ pub(super) fn shared<'a>(
     .filter(|setting| *setting != ThinkingConfig::default())
 }
 
+/// How the model thinks about a summary, when it thinks as `asked` at other times: at the lowest
+/// effort below it that all `ways` have. Any setting other than an effort stays, as in LingXi's
+/// `compact_effort`.
+pub(super) fn for_summary<'a, W: Iterator<Item = Way<'a>>>(
+    ways: impl Fn() -> W,
+    asked: &ReasoningSelection,
+) -> ReasoningSelection {
+    const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+    let rank = match asked {
+        ReasoningSelection::Level(asked) => LEVELS.iter().position(|level| level == asked),
+        _ => None,
+    };
+    LEVELS[..rank.unwrap_or(0)]
+        .iter()
+        .map(|level| ReasoningSelection::Level((*level).to_owned()))
+        .find(|level| ways().all(|way| setting(way, level).is_ok()))
+        .unwrap_or_else(|| asked.clone())
+}
+
 /// Whether the provider keeps the model's reasoning on its servers and hands out a reference to
 /// it, which leads nowhere once the provider has deleted its copy.
 pub(super) fn is_kept_away(way: Way<'_>) -> bool {

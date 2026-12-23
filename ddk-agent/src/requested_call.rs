@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, the conversion for the model moved to
+// ddk-core).
 //! A call a person asked for through something the agent drew (spec 3.3 §7.4 rule 5).
 //!
 //! The run that carries a [`RequestedCall`] writes the runtime's notice of what the person
@@ -6,16 +7,15 @@
 //! it; either way the run ends before any model call. The call goes through the tool path a
 //! model's call takes, before-tool stages included, and is authorized as
 //! [`GovernedCall::requested`](ddk_core::GovernedCall::requested). The model reads the call
-//! through the notice and the answer as delimited data ([`for_model`]): never as a call it
-//! made, and never as the person's own words. A later run resumes the held call as it
-//! resumes any other.
+//! through the notice and the answer as delimited data
+//! ([`for_model`](ddk_core::history::for_model)): never as a call it made, and never as the
+//! person's own words. A later run resumes the held call as it resumes any other.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use ddk_core::{
-    Content, Event, EventStream, InvocationContext, Part, RequestedCall, Tool,
-    ToolConfirmationRequest,
+    Event, EventStream, InvocationContext, RequestedCall, Tool, ToolConfirmationRequest,
 };
 use serde_json::Value;
 
@@ -142,47 +142,4 @@ pub(crate) fn refused_by_root(
     }
     let events = refusal_events(ctx, agent_name, call, reason);
     Some(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
-}
-
-/// `contents` as the model reads them: a requested call leaves the model's turns, and its
-/// answer is a runtime notice after the notice of what the person did, with the tool's
-/// output delimited as data. A model that reads a call it did not make as its own disowns
-/// it, a provider that pairs a call with its result by ID never receives one it did not
-/// issue, and a tool's output never reads as the person's instruction.
-pub(crate) fn for_model(contents: Vec<Content>) -> Vec<Content> {
-    let mut out: Vec<Content> = Vec::with_capacity(contents.len());
-    for mut content in contents {
-        let mut said = Vec::new();
-        content.parts.retain(|part| match part {
-            Part::FunctionCall { id: Some(id), .. } => !RequestedCall::is_requested_id(id),
-            Part::FunctionResponse { function_response, id: Some(id), .. }
-                if RequestedCall::is_requested_id(id) =>
-            {
-                said.push(Part::Text {
-                    text: format!(
-                        "{}The {} call the person asked for answered:\n{}",
-                        ddk_core::history::SYSTEM_NOTICE_PREFIX,
-                        function_response.name,
-                        ddk_core::untrusted_block(
-                            "tool",
-                            Some(&function_response.name),
-                            &function_response.response.to_string()
-                        )
-                    ),
-                });
-                false
-            }
-            _ => true,
-        });
-        if !content.parts.is_empty() {
-            out.push(content);
-        }
-        if !said.is_empty() {
-            match out.last_mut() {
-                Some(last) if last.role == "user" => last.parts.extend(said),
-                _ => out.push(Content { role: "user".to_string(), parts: said }),
-            }
-        }
-    }
-    out
 }

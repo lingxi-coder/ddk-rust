@@ -59,7 +59,7 @@ fn review_tool(reviewer: Arc<dyn Agent>) -> data_graph::Result<GraphTool> {
 - 一次调用结束后，它的检查点随即删除。挂起的调用保留检查点，直到得到决定并执行完。
 - 宿主也可以不经过 agent 直接运行图，用 `GraphCaller` 说明这次运行代表谁。
 - `AgentNode` 是有状态节点，超时或失败后不会自动重跑。每次执行都是一段独立的对话，要跨次记住的内容放在图的状态里。`AgentNode::chat` 把整段对话放在一个列表 channel 里，多个 agent 可以共用。
-- 对话超出模型的上下文时，agent 先总结较早的部分再继续。channel 里仍保留全部消息，摘要附在 agent 的下一条消息上，同一节点的 agent 以后接着这份摘要读，不必重新总结。被总结的消息有改动时，这份摘要作废。其他 agent 读到的仍是全部消息。
+- 对话快要超出模型的上下文时，agent 先写摘要再继续，做法见 [ddk-compaction](../ddk-compaction)。channel 里仍保留全部消息，摘要附在 agent 的下一条消息上，同一节点的 agent 以后接着这份摘要读，不必重新总结。被总结的消息有改动时，这份摘要作废。其他 agent 读到的仍是全部消息。
 
 ### 用户的消息
 
@@ -84,7 +84,9 @@ fn review_tool(reviewer: Arc<dyn Agent>) -> data_graph::Result<GraphTool> {
 
 - 没有搬过来的部分：护栏、团队协作、CodeAct、编码工具，以及由定时器和文件变化触发的 agent。检查输入输出可以用 `ddk_core::InvocationHooks`，限制工具用 `ToolPolicy`。
 - 模型重复使用同一个调用 ID，或者没有给出 ID 时，agent 换成或补上新的 ID，每个调用都会执行并得到自己的结果。上游把 ID 相同的第二个调用当作已经执行过。
-- 模型因请求过长而拒绝时，压缩历史后再试，连续最多三次，上游只试一次。需要总结的内容本身过长时分段总结。
+- 历史按 LingXi 的方式压缩（[ddk-compaction](../ddk-compaction)）：何时压缩、摘要的提示词和保留哪些内容都与上游不同。压缩之后，工具集可以用 `Toolset::after_compaction` 补上 agent 还需要的内容，例如读过的文件和已加载的技能。
+- 模型因请求过长而拒绝时，压缩历史后再试，连续最多三次，上游只试一次。
+- `SequentialAgent`、`LoopAgent` 的各步共用一份历史摘要，下一轮也从它开始。上游每一步各自重新总结。
 - 用户在运行期间发来的消息，每次请求模型之前和回答之后都会读，也可以立刻打断或留到最后。上游只在工具执行完之后读，图里的 agent 读不到。
 - 图内 agent 的工具调用记录按所在位置区分。否则外层和内层恰好使用相同的调用 ID 时，内层调用会被误认为已经执行过。
 
