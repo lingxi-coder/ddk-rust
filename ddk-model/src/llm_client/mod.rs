@@ -48,6 +48,7 @@ pub struct LlmClientModel {
     model: String,
     profile: Option<String>,
     prompt_cache: Option<CacheTtl>,
+    context_window: Option<u64>,
     reasoning: ReasoningSelection,
     refused: reasoning::Refused,
     retry: RetryPolicy,
@@ -123,6 +124,7 @@ impl LlmClientModel {
             model,
             profile,
             prompt_cache: None,
+            context_window: None,
             reasoning: ReasoningSelection::Automatic,
             refused: reasoning::Refused::default(),
             retry: RetryPolicy::default(),
@@ -144,6 +146,33 @@ impl LlmClientModel {
     #[must_use]
     pub fn with_prompt_cache(mut self, ttl: Option<CacheTtl>) -> Self {
         self.prompt_cache = ttl;
+        self
+    }
+
+    /// Sets how many tokens the model takes in, for a server that was started with a limit of
+    /// its own. Unless this is set, it is what the client's configuration says of the model,
+    /// which is nothing for one on this computer.
+    ///
+    /// An agent summarizes a long conversation before it reaches the limit. Without knowing it,
+    /// that happens at 100,000 tokens, or once the server turns a request down. Ollama turns
+    /// none down, and leaves out the oldest messages instead.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ddk_core::Llm;
+    /// use ddk_model::LlmClientModel;
+    ///
+    /// # fn main() -> ddk_core::Result<()> {
+    /// let model = LlmClientModel::openai_compatible("http://127.0.0.1:11434/v1", "qwen3:4b")?;
+    /// assert_eq!(model.context_window(), None);
+    /// assert_eq!(model.with_context_window(32_768).context_window(), Some(32_768));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_context_window(mut self, tokens: u64) -> Self {
+        self.context_window = Some(tokens);
         self
     }
 
@@ -367,6 +396,9 @@ impl Llm for LlmClientModel {
     }
 
     fn context_window(&self) -> Option<u64> {
+        if self.context_window.is_some() {
+            return self.context_window;
+        }
         let client = self.client.snapshot();
         listed(&client, &self.route(&client).ok()?)?.metadata.context_window_tokens
     }

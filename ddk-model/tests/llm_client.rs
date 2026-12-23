@@ -799,6 +799,7 @@ async fn an_openai_model_gets_the_same_conversation_in_its_own_form() {
     let (model, http) = served(local, [Reply::Answer(body)]);
     assert_eq!(model.data_locality(), DataLocality::Loopback);
     assert_eq!(model.context_window(), Some(200_000));
+    assert_eq!(model.clone().with_context_window(32_768).context_window(), Some(32_768));
 
     let mut call = Content::new("model");
     call.parts.push(Part::FunctionCall {

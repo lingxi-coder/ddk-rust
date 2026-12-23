@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name, an ID of its own for each call).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, an ID of its own for each call, several
+// compactions for a request that stays too long).
 use async_stream::stream;
 use async_trait::async_trait;
 use ddk_core::audit_log::{AuditActor, AuditRecordDraft, AuditRecordKind, AuditRecordOutcome};
@@ -47,6 +48,11 @@ pub const DEFAULT_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// Recorded in place of a request, response, or tool payload when
 /// [`RunConfig::record_payloads`](ddk_core::RunConfig::record_payloads) is off.
 const PAYLOAD_OMITTED: &str = "[omitted: set RunConfig::record_payloads to record payloads]";
+
+/// How often one model call may be rejected as too long, compacted for and sent again. Each
+/// compaction leaves at most half of the history and is recorded in the session, so a request
+/// that is still too long after the last one is shorter in the next run.
+const MOST_REJECTIONS: u32 = 3;
 
 /// Renders a payload for a span field or debug log.
 ///
@@ -4326,9 +4332,9 @@ impl Agent for LlmAgent {
             // compactor weighs against its threshold until the history is compacted.
             let mut reported_prompt_tokens: Option<u64> = None;
             // A request the model rejected as longer than its context window, which the next
-            // pass compacts for and sends once more; set once per model call.
+            // pass compacts for and sends again, and how often that happened for one model call.
             let mut rejected_as_too_long: Option<ddk_core::AdkError> = None;
-            let mut resent_after_compaction = false;
+            let mut rejections = 0;
             let mut call_ids = CallIds::default();
 
             'model_calls: loop {
@@ -4404,8 +4410,8 @@ impl Agent for LlmAgent {
                 }
 
                 // ===== AUTO-COMPACTION =====
-                // Before every model call, and once more after the model rejected a request as
-                // too long; the instructions at the head of the history are never compacted.
+                // Before every model call, and again after the model rejected a request as too
+                // long; the instructions at the head of the history are never compacted.
                 let rejected = rejected_as_too_long.take();
                 if let Some(compactor) = ctx.run_config().history_compactor.clone() {
                     let preamble = conversation_history
@@ -4716,11 +4722,12 @@ impl Agent for LlmAgent {
                                 )
                             });
                             llm_span.record("error.type", error.code);
-                            // A request too long for the model is compacted and sent once more.
+                            // A request too long for the model is compacted and sent again.
                             if ctx.run_config().history_compactor.is_some()
                                 && ddk_core::intra_compaction::is_context_limit_error(&error)
-                                && !std::mem::replace(&mut resent_after_compaction, true)
+                                && rejections < MOST_REJECTIONS
                             {
+                                rejections += 1;
                                 rejected_as_too_long = Some(error);
                                 iteration -= 1;
                                 continue 'model_calls;
@@ -4775,12 +4782,13 @@ impl Agent for LlmAgent {
                                 });
                                 llm_span.record("error.type", e.code);
                                 // A request too long for the model fails before any output;
-                                // it is compacted and sent once more.
+                                // it is compacted and sent again.
                                 if last_chunk.is_none()
                                     && ctx.run_config().history_compactor.is_some()
                                     && ddk_core::intra_compaction::is_context_limit_error(&e)
-                                    && !std::mem::replace(&mut resent_after_compaction, true)
+                                    && rejections < MOST_REJECTIONS
                                 {
+                                    rejections += 1;
                                     rejected_as_too_long = Some(e);
                                     iteration -= 1;
                                     continue 'model_calls;
@@ -4931,7 +4939,7 @@ impl Agent for LlmAgent {
                     if let Some(last) = &last_chunk {
                         final_provider_metadata = last.provider_metadata.clone();
                     }
-                    resent_after_compaction = false;
+                    rejections = 0;
                     normalize_option_content(&mut accumulated_content);
 
                     // A stream whose last chunk is partial never produced the complete event

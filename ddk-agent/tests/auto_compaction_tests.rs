@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, a model's limit holds for summaries,
+// tests for conversations that are far too long).
 //! Auto-compaction inside a run: an `LlmAgent` driven through a `Runner` by a scripted model
 //! with a tiny context window compacts its history between tool calls, records each
 //! compaction in the session, and compacts and resends a request the model rejects as too long.
@@ -28,9 +29,10 @@ use std::time::Duration;
 
 const APP: &str = "compaction";
 
-/// Calls `lookup` until it has made `steps` calls, then answers. Summary requests get a short
-/// summary. A request past `hard_limit` estimated tokens is rejected inside the stream, as
-/// providers reject a prompt longer than the context window.
+/// Calls `lookup` until it has made `steps` calls, then answers. Without `steps`, it answers
+/// every turn in other words. Summary requests get a short
+/// summary. A request past `hard_limit` estimated tokens, for a summary too, is rejected inside
+/// the stream, as providers reject a prompt longer than the context window.
 struct Scripted {
     window: Option<u64>,
     hard_limit: Option<u64>,
@@ -41,7 +43,10 @@ struct Scripted {
     lookups: AtomicUsize,
     requests: Mutex<Vec<Vec<Content>>>,
     summaries: AtomicUsize,
+    /// What each summary was asked of.
+    summarized: Mutex<Vec<String>>,
     rejections: AtomicUsize,
+    rejected_summaries: AtomicUsize,
     /// When set, the model's provider compacts natively; `Some(false)` answers every
     /// compaction request with a plain reply instead.
     native: Option<bool>,
@@ -67,7 +72,9 @@ impl Scripted {
             lookups: AtomicUsize::new(0),
             requests: Mutex::new(Vec::new()),
             summaries: AtomicUsize::new(0),
+            summarized: Mutex::new(Vec::new()),
             rejections: AtomicUsize::new(0),
+            rejected_summaries: AtomicUsize::new(0),
             native: None,
             native_requests: Mutex::new(Vec::new()),
             summary_delay: Duration::ZERO,
@@ -117,6 +124,20 @@ impl Scripted {
 
     fn requests(&self) -> Vec<Vec<Content>> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// What was summarized, put together again from the parts it was sent in: each comes with
+    /// the summary of those before it.
+    fn summarized_text(&self) -> String {
+        let asked = self.summarized.lock().unwrap();
+        let parts = asked.iter().map(|prompt| {
+            let (_, part) = prompt.split_once("\n\n").unwrap();
+            match part.strip_prefix("summary of earlier conversation: ") {
+                Some(part) => part.split_once('\n').unwrap().1,
+                None => part,
+            }
+        });
+        parts.collect()
     }
 
     fn sizes(&self) -> Vec<u64> {
@@ -192,18 +213,20 @@ impl Llm for Scripted {
             && req.contents[0].parts.iter().any(|part| {
                 part.text().is_some_and(|text| text.contains("Please summarize the conversation"))
             });
-        if summary_request {
+        let tokens = estimate_content_tokens(&req.contents, 4);
+        let too_long = self.hard_limit.filter(|limit| tokens > *limit);
+        if summary_request && too_long.is_none() {
             self.mark("summary-start");
             tokio::time::sleep(self.summary_delay).await;
             self.mark("summary-end");
             let count = self.summaries.fetch_add(1, Ordering::SeqCst) + 1;
+            let asked = req.contents[0].parts.iter().filter_map(Part::text).collect();
+            self.summarized.lock().unwrap().push(asked);
             return respond(Content::new("model").with_text(format!("summary {count}")));
         }
-        let tokens = estimate_content_tokens(&req.contents, 4);
-        if let Some(limit) = self.hard_limit
-            && tokens > limit
-        {
-            self.rejections.fetch_add(1, Ordering::SeqCst);
+        if let Some(limit) = too_long {
+            if summary_request { &self.rejected_summaries } else { &self.rejections }
+                .fetch_add(1, Ordering::SeqCst);
             let error = AdkError::new(
                 ErrorComponent::Model,
                 ErrorCategory::InvalidInput,
@@ -228,6 +251,10 @@ impl Llm for Scripted {
                     thought_signature: None,
                 }],
             });
+        }
+        if self.steps == 0 {
+            let turn = self.requests.lock().unwrap().len();
+            return respond(Content::new("model").with_text(format!("done with turn {turn}")));
         }
         if made >= self.steps {
             return respond(Content::new("model").with_text(format!("done after {made} lookups")));
@@ -283,6 +310,25 @@ impl Setup {
 }
 
 async fn runner(model: Arc<Scripted>, setup: Setup) -> (Runner, Arc<InMemorySessionService>) {
+    let sessions = Arc::new(InMemorySessionService::new());
+    sessions
+        .create(CreateRequest {
+            app_name: APP.to_string(),
+            user_id: "u".to_string(),
+            session_id: Some("s".to_string()),
+            state: HashMap::new(),
+        })
+        .await
+        .unwrap();
+    (runner_over(model, setup, sessions.clone()), sessions)
+}
+
+/// A runner that goes on with the session in `sessions`.
+fn runner_over(
+    model: Arc<Scripted>,
+    setup: Setup,
+    sessions: Arc<InMemorySessionService>,
+) -> Runner {
     let transfer = FunctionTool::new(
         "transfer",
         "moves money",
@@ -297,20 +343,10 @@ async fn runner(model: Arc<Scripted>, setup: Setup) -> (Runner, Arc<InMemorySess
         .max_iterations(200)
         .build()
         .unwrap();
-    let sessions = Arc::new(InMemorySessionService::new());
-    sessions
-        .create(CreateRequest {
-            app_name: APP.to_string(),
-            user_id: "u".to_string(),
-            session_id: Some("s".to_string()),
-            state: HashMap::new(),
-        })
-        .await
-        .unwrap();
     let mut builder = Runner::builder()
         .app_name(APP)
         .agent(Arc::new(agent))
-        .session_service(sessions.clone() as Arc<dyn SessionService>);
+        .session_service(sessions as Arc<dyn SessionService>);
     if let Some(config) = setup.intra {
         builder = builder.intra_compaction_config(config);
     }
@@ -320,7 +356,24 @@ async fn runner(model: Arc<Scripted>, setup: Setup) -> (Runner, Arc<InMemorySess
     if let Some(strategy) = setup.strategy {
         builder = builder.context_compaction(strategy);
     }
-    (builder.build().unwrap(), sessions)
+    builder.build().unwrap()
+}
+
+/// Another store with the same session.
+async fn copy_of(sessions: &InMemorySessionService) -> Arc<InMemorySessionService> {
+    let copy = Arc::new(InMemorySessionService::new());
+    copy.create(CreateRequest {
+        app_name: APP.to_string(),
+        user_id: "u".to_string(),
+        session_id: Some("s".to_string()),
+        state: HashMap::new(),
+    })
+    .await
+    .unwrap();
+    for event in session_events(sessions).await {
+        copy.append_event("s", event).await.unwrap();
+    }
+    copy
 }
 
 async fn run(runner: &Runner, text: &str, config: Option<RunConfig>) -> Vec<Result<Event>> {
@@ -536,6 +589,89 @@ async fn a_request_rejected_as_too_long_is_compacted_and_sent_once_more() {
     // Each rejection is answered by exactly one compaction and one resend.
     assert_eq!(compactions(&events), rejections);
     assert_eq!(model.summaries.load(Ordering::SeqCst), rejections);
+}
+
+#[tokio::test]
+async fn a_rejected_history_of_few_long_entries_is_compacted() {
+    // Four lookups are too long for the model, and fewer entries than a compaction may keep.
+    let model = Scripted::with_limit(None, Some(900), 12);
+    let (runner, _) = runner(model.clone(), Setup::default()).await;
+
+    let events = run(&runner, "read the record", None).await;
+
+    assert_eq!(errors(&events), Vec::<String>::new());
+    assert_eq!(final_text(&events).as_deref(), Some("done after 12 lookups"));
+    let rejections = model.rejections.load(Ordering::SeqCst);
+    assert!(rejections >= 1);
+    assert_eq!(compactions(&events), rejections);
+}
+
+#[tokio::test]
+async fn a_summary_request_that_is_too_long_itself_is_sent_in_parts() {
+    let model = Scripted::with_limit(None, Some(1_500), 0);
+    let (runner, _) = runner(model.clone(), Setup::default()).await;
+    // Two long messages, then small talk, which alone stays.
+    for text in ["first page ".repeat(220), "second page ".repeat(285)] {
+        assert_eq!(errors(&run(&runner, &text, None).await), Vec::<String>::new());
+    }
+    let mut compacted = 0;
+    for _ in 0..12 {
+        let events = run(&runner, &"and then? ".repeat(8), None).await;
+        assert_eq!(errors(&events), Vec::<String>::new());
+        compacted += compactions(&events);
+    }
+
+    assert_eq!(compacted, 1);
+    assert_eq!(model.rejections.load(Ordering::SeqCst), 1);
+    assert_eq!(model.rejected_summaries.load(Ordering::SeqCst), 1);
+    let summaries = model.summaries.load(Ordering::SeqCst);
+    assert!(summaries > 1);
+    let summarized = model.summarized_text();
+    assert_eq!(summarized.matches("first page ").count(), 220, "nothing is left out");
+    assert_eq!(summarized.matches("second page ").count(), 285, "nothing is left out");
+    // What the model reads from then on is the last of them.
+    let last = model.requests().pop().unwrap();
+    assert!(is_summary(&last[1]), "{last:?}");
+    let notice = last[1].parts[0].text().unwrap();
+    assert!(notice.contains(&format!("summary {summaries}")), "{notice}");
+}
+
+#[tokio::test]
+async fn a_long_session_goes_on_with_a_model_that_takes_in_much_less() {
+    let large = Scripted::new(None, 24);
+    let (before, sessions) = runner(large.clone(), Setup::off()).await;
+    assert_eq!(errors(&run(&before, "read the record", None).await), Vec::<String>::new());
+    assert!(*large.sizes().last().unwrap() > 6_000);
+
+    for window in [Some(1_000), None] {
+        let small = Scripted::with_limit(window, Some(1_000), 0);
+        let copy = copy_of(&sessions).await;
+        let runner = runner_over(small.clone(), Setup::default(), copy);
+        let events = run(&runner, "what did you find?", None).await;
+
+        assert_eq!(errors(&events), Vec::<String>::new(), "{window:?}");
+        assert_eq!(final_text(&events).as_deref(), Some("done with turn 1"));
+        assert!(small.sizes().iter().all(|size| *size <= 1_000));
+        // The session has the compaction, so the next turn starts from it.
+        let rejected = small.rejections.load(Ordering::SeqCst);
+        assert_eq!(errors(&run(&runner, "thanks", None).await), Vec::<String>::new());
+        assert_eq!(small.rejections.load(Ordering::SeqCst), rejected, "{window:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_result_longer_than_the_model_takes_in_does_not_end_the_session() {
+    // One lookup alone is too long, so the turn that made it fails.
+    let model = Scripted::with_limit(None, Some(200), 1);
+    let (runner, _) = runner(model.clone(), Setup::default()).await;
+    assert_eq!(errors(&run(&runner, "read the record", None).await).len(), 1);
+
+    let events = run(&runner, "what did you find?", None).await;
+
+    assert_eq!(errors(&events), Vec::<String>::new());
+    assert_eq!(final_text(&events).as_deref(), Some("done after 1 lookups"));
+    let summarized = model.summarized_text();
+    assert_eq!(summarized.matches("record line").count(), 80, "the whole result was read");
 }
 
 #[tokio::test]

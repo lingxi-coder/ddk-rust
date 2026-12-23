@@ -7,8 +7,8 @@
 //! [`DEFAULT_TOKEN_THRESHOLD`](crate::intra_compaction::DEFAULT_TOKEN_THRESHOLD) when the model
 //! reports none. [`HistoryCompactor`] is the hook: the runner installs one on
 //! [`RunConfig::history_compactor`](crate::RunConfig::history_compactor) at the start of each
-//! run, and `LlmAgent` and `CodeActAgent` call it before every model call, and once more when
-//! the model rejects a request as longer than its context window
+//! run, and `LlmAgent` and `CodeActAgent` call it before every model call, and again when the
+//! model rejects a request as longer than its context window
 //! ([`is_context_limit_error`](crate::intra_compaction::is_context_limit_error)).
 //!
 //! The session-level [`EventsCompactionConfig`](crate::EventsCompactionConfig) compacts after
@@ -213,7 +213,7 @@ pub enum CompactionTrigger {
     BeforeModelCall,
     /// The model rejected the request as longer than its context window
     /// ([`is_context_limit_error`]): compacts whatever the estimate says, so the call can be
-    /// sent once more.
+    /// sent again.
     ContextLimitExceeded,
 }
 
@@ -310,9 +310,9 @@ pub struct CompactedHistory {
 /// The runner installs one on [`RunConfig::history_compactor`](crate::RunConfig::history_compactor)
 /// at the start of each run, from [`IntraCompactionConfig`] and a summarizer or compaction
 /// strategy. `LlmAgent` and `CodeActAgent` call it before every model call
-/// ([`CompactionTrigger::BeforeModelCall`]) and once after a model rejects a request as too
-/// long ([`CompactionTrigger::ContextLimitExceeded`]); an agent that calls a model itself does
-/// the same. `Ok(None)` leaves the history as it is.
+/// ([`CompactionTrigger::BeforeModelCall`]) and after a model rejects a request as too long
+/// ([`CompactionTrigger::ContextLimitExceeded`]), up to three times in a row; an agent that
+/// calls a model itself does the same. `Ok(None)` leaves the history as it is.
 ///
 /// A compactor never separates a function response from its call
 /// ([`balanced_content_cut`](crate::history::balanced_content_cut)), keeps a call still held

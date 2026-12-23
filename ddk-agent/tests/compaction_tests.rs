@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, windows summarized in parts).
 //! Tests for the LlmEventSummarizer context compaction.
 
 use async_trait::async_trait;
@@ -354,13 +354,103 @@ async fn a_summary_not_smaller_than_its_window_is_not_used() {
     assert!(result.is_none());
 }
 
-#[tokio::test]
-async fn a_summary_cut_short_fails_instead_of_replacing_history() {
+fn cut_short() -> LlmResponse {
     let mut truncated = LlmResponse::new(Content::new("model").with_text("The customer"));
     truncated.finish_reason = Some(ddk_core::FinishReason::MaxTokens);
-    let llm = Arc::new(ddk_model::ScriptedLlm::new("summarizer", [truncated]));
-    let error = LlmEventSummarizer::new(llm).summarize_events(&window()).await.unwrap_err();
+    truncated
+}
+
+/// The conversation each request to `llm` asked to summarize.
+fn asked(llm: &ddk_model::ScriptedLlm) -> Vec<String> {
+    let requests = llm.requests();
+    let prompts = requests.iter().map(|request| request.contents[0].parts[0].text().unwrap());
+    prompts.map(|prompt| prompt.split_once("\n\n").unwrap().1.to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_summary_cut_short_fails_instead_of_replacing_history() {
+    // With half as much to read there was room to answer, so the output limit is the cause.
+    let llm = Arc::new(ddk_model::ScriptedLlm::new("summarizer", [cut_short(), cut_short()]));
+    let summarizer = LlmEventSummarizer::new(llm.clone());
+    let error = summarizer.summarize_events(&window()).await.unwrap_err();
     assert_eq!(error.code, "model.summary_incomplete");
+    assert_eq!(llm.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_summary_cut_short_by_a_full_context_is_written_in_parts() {
+    let answer = |text: &str| LlmResponse::new(Content::new("model").with_text(text));
+    let script = [cut_short(), answer("About A1."), answer("A1 ships Monday.")];
+    let llm = Arc::new(ddk_model::ScriptedLlm::new("summarizer", script));
+    let summarizer = LlmEventSummarizer::new(llm.clone());
+    let event = summarizer.summarize_events(&window()).await.unwrap().unwrap();
+    let summary = event.actions.compaction.unwrap().compacted_content;
+    assert_eq!(summary.parts[0].text(), Some("A1 ships Monday."));
+    let asked = asked(&llm);
+    let last = asked[2].strip_prefix("summary of earlier conversation: About A1.\n").unwrap();
+    assert_eq!(asked[1].clone() + last, asked[0], "the parts are the whole");
+}
+
+/// Takes in at most `limit` bytes of a conversation, and answers with every fact it reads.
+struct ShortSighted {
+    limit: usize,
+    requests: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Llm for ShortSighted {
+    fn name(&self) -> &str {
+        "short-sighted"
+    }
+
+    async fn generate_content(&self, req: LlmRequest, _stream: bool) -> Result<LlmResponseStream> {
+        let prompt = req.contents[0].parts[0].text().unwrap();
+        let (_, conversation) = prompt.split_once("\n\n").unwrap();
+        self.requests.lock().unwrap().push(conversation.to_string());
+        if conversation.len() > self.limit {
+            return Err(ddk_core::AdkError::new(
+                ddk_core::ErrorComponent::Model,
+                ddk_core::ErrorCategory::InvalidInput,
+                "model.short_sighted",
+                "the conversation does not fit the model's context window",
+            ));
+        }
+        let facts: Vec<_> =
+            conversation.split_whitespace().filter(|word| word.starts_with("FACT-")).collect();
+        let response = LlmResponse::new(Content::new("model").with_text(facts.join(" ")));
+        Ok(Box::pin(futures::stream::iter([Ok(response)])))
+    }
+}
+
+#[tokio::test]
+async fn a_window_too_long_for_one_request_loses_nothing() {
+    // Short lines in several scripts, and one line longer than a request.
+    let mut events: Vec<_> = (0..40)
+        .map(|n| make_event("user", &format!("Note {n}: 天气晴朗 ☀️ {} FACT-{n} .", "è".repeat(n))))
+        .collect();
+    let page: String = (40..80).map(|n| format!("第{n}行，很长的一行 FACT-{n} ")).collect();
+    events.push(make_event("desk", &page));
+    let llm = Arc::new(ShortSighted { limit: 1_200, requests: Mutex::default() });
+    let summarizer = LlmEventSummarizer::new(llm.clone());
+
+    let event = summarizer.summarize_events(&events).await.unwrap().unwrap();
+
+    let summary = event.actions.compaction.unwrap().compacted_content;
+    let facts: Vec<_> = summary.parts[0].text().unwrap().split(' ').collect();
+    let expected: Vec<_> = (0..80).map(|n| format!("FACT-{n}")).collect();
+    assert_eq!(facts, expected);
+    let requests = llm.requests.lock().unwrap();
+    let rejected = requests.iter().filter(|asked| asked.len() > 1_200).count();
+    assert!((1..=5).contains(&rejected), "{rejected}");
+}
+
+#[tokio::test]
+async fn a_model_that_takes_nothing_in_fails_the_summary() {
+    let llm = Arc::new(ShortSighted { limit: 0, requests: Mutex::default() });
+    let summarizer = LlmEventSummarizer::new(llm.clone());
+    let error = summarizer.summarize_events(&window()).await.unwrap_err();
+    assert_eq!(error.code, "model.short_sighted");
+    assert_eq!(llm.requests.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]

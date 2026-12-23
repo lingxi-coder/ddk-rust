@@ -5,8 +5,8 @@
 //! # A provider llm-client knows, with its API key in the environment
 //! ANTHROPIC_API_KEY=... cargo run --example chat -- anthropic claude-sonnet-5-6
 //! DEEPSEEK_API_KEY=... cargo run --example chat -- deepseek deepseek-flash
-//! # An OpenAI-compatible endpoint
-//! cargo run --example chat -- http://127.0.0.1:11434/v1 qwen3:4b
+//! # An OpenAI-compatible endpoint, and the context length it was started with
+//! cargo run --example chat -- http://127.0.0.1:11434/v1 qwen3:4b 32768
 //! ```
 
 use std::error::Error;
@@ -30,9 +30,13 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
 async fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
     let (Some(provider), Some(name)) = (arguments.next(), arguments.next()) else {
-        return Err("usage: chat <provider or base URL> <model>".into());
+        return Err("usage: chat <provider or base URL> <model> [context length]".into());
     };
-    let model = model(&provider, &name)?;
+    let mut model = model(&provider, &name)?;
+    if let Some(tokens) = arguments.next() {
+        model = model.with_context_window(tokens.parse()?);
+    }
+    let model: Arc<dyn Llm> = Arc::new(model);
     let store = Store::open("chat.db").await?;
 
     let writer = |name: &str, instruction: &str| -> Result<Arc<dyn Agent>, Box<dyn Error>> {
@@ -114,16 +118,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn model(provider: &str, name: &str) -> Result<Arc<dyn Llm>, Box<dyn Error>> {
+fn model(provider: &str, name: &str) -> Result<LlmClientModel, Box<dyn Error>> {
     if provider.starts_with("http") {
-        return Ok(Arc::new(LlmClientModel::openai_compatible(provider, name)?));
+        return Ok(LlmClientModel::openai_compatible(provider, name)?);
     }
     let mut known = builtin_providers()?.into_iter();
     let profile =
         known.find(|profile| profile.profile_name == provider).ok_or("unknown provider")?;
     let region = *profile.regions.first().ok_or("the provider is available nowhere")?;
     let client = LlmClientBuilder::new(&[profile])?.with_region(region).build()?;
-    Ok(Arc::new(LlmClientModel::new(client, name)?))
+    Ok(LlmClientModel::new(client, name)?)
 }
 
 async fn ask(input: &mut Lines<BufReader<Stdin>>, prompt: &str) -> std::io::Result<Option<String>> {

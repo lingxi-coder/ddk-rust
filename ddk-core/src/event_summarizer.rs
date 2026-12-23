@@ -1,10 +1,12 @@
+// Modified for DDK from ADK-Rust 77ec8a22 (a window too long for one request is summarized in
+// parts).
 //! LLM-based event summarizer for context compaction.
 //!
 //! This module provides [`LlmEventSummarizer`], which uses an LLM to summarize
 //! a window of conversation events into a single compacted event. This is the
 //! Rust equivalent of ADK Python's `LlmEventSummarizer`.
 
-use crate::intra_compaction::render_part_for_summary as render_part;
+use crate::intra_compaction::{is_context_limit_error, render_part_for_summary as render_part};
 use crate::{
     AdkError, BaseEventsSummarizer, Content, ErrorCategory, ErrorComponent, Event, EventActions,
     EventCompaction, FinishReason, Llm, LlmRequest, Part, Result,
@@ -19,6 +21,12 @@ as well as any unresolved questions or tasks. \
 The summary should be concise and capture the essence of the interaction.\n\n\
 {conversation_history}";
 
+/// What a summary of what came before is announced with in a prompt.
+const EARLIER_SUMMARY: &str = "summary of earlier conversation: ";
+
+/// How often the parts of a window are halved before its summary is given up.
+const MOST_REDUCTIONS: u32 = 5;
+
 /// An LLM-based event summarizer for sliding window compaction.
 ///
 /// When called with a list of events, this formats the events, generates a
@@ -31,9 +39,13 @@ The summary should be concise and capture the essence of the interaction.\n\n\
 /// its text, function calls and responses, file and inline data references, and embedded
 /// resources. Thinking, provider-native parts and streamed partial events are left out.
 ///
+/// A window the model rejects as too long, or has too little room left to answer, goes to it in
+/// parts, each after the summary of those before it, so nothing of it is left out.
+///
 /// A summary replaces history only when it is complete and smaller. A stream error fails
 /// the summary, and so does a model that stops for any reason but `Stop` (for example
-/// `MaxTokens`), with `model.summary_incomplete`. For a stream error that error keeps the
+/// `MaxTokens`, again after its part was halved), with `model.summary_incomplete`. For a
+/// stream error that error keeps the
 /// stream error's category, retry hint, and details, records its code as
 /// `details.metadata["cause_code"]`, and has it as its [`source`](std::error::Error::source).
 /// An empty summary, or one at least as long as the rendered window it would replace, returns
@@ -67,7 +79,7 @@ impl LlmEventSummarizer {
             .into_iter()
             .flat_map(|compaction| compaction.compacted_content.parts.iter())
             .filter_map(render_part)
-            .map(|summary| format!("summary of earlier conversation: {summary}"))
+            .map(|summary| format!("{EARLIER_SUMMARY}{summary}"))
             .collect();
         for event in events {
             let covered = earlier.is_some_and(|c| event.timestamp <= c.end_timestamp);
@@ -82,19 +94,60 @@ impl LlmEventSummarizer {
         }
         lines.join("\n")
     }
-}
 
-#[async_trait]
-impl BaseEventsSummarizer for LlmEventSummarizer {
-    async fn summarize_events(&self, events: &[Event]) -> Result<Option<Event>> {
-        if events.is_empty() {
-            return Ok(None);
+    /// The summary of `conversation`, a rendered window; blank when the model writes none.
+    async fn summarize(&self, conversation: &str) -> Result<String> {
+        let mut rest = conversation;
+        let mut summary = String::new();
+        // The bytes of the window one request may hold, unlimited until the model shows its
+        // limit.
+        let mut most = usize::MAX;
+        let mut reductions = 0;
+        let mut was_cut_short = false;
+        loop {
+            let mut asked = String::new();
+            if !summary.is_empty() {
+                asked = format!("{EARLIER_SUMMARY}{summary}\n");
+            }
+            let (part, later) = rest.split_at(part_end(rest, most));
+            asked.push_str(part);
+            let (error, less_may_do) = match self.ask(&asked).await {
+                Ok((answer, None | Some(FinishReason::Stop))) => {
+                    if later.is_empty() || answer.trim().is_empty() {
+                        return Ok(answer);
+                    }
+                    summary = answer;
+                    rest = later;
+                    continue;
+                }
+                // Where the context window is nearly full, the answer ends with it. With half
+                // as much to read there is room, so a second time it is the output limit.
+                Ok((_, Some(reason))) => (
+                    stopped_early(reason),
+                    reason == FinishReason::MaxTokens
+                        && !std::mem::replace(&mut was_cut_short, true),
+                ),
+                Err(error) => {
+                    let too_long = is_context_limit_error(&error);
+                    (error, too_long)
+                }
+            };
+            if !less_may_do || reductions == MOST_REDUCTIONS {
+                return Err(error);
+            }
+            reductions += 1;
+            most = part.len() / 2;
+            tracing::info!(
+                rejected.bytes = asked.len(),
+                part.bytes = most,
+                "the window is too long for one summary request; summarizing it in parts"
+            );
         }
+    }
 
-        let earlier = events.iter().rev().find_map(|event| event.actions.compaction.as_ref());
-        let conversation_history = Self::format_events_for_prompt(events, earlier);
-        let prompt = self.prompt_template.replace("{conversation_history}", &conversation_history);
-
+    /// Asks the model to summarize `conversation`: its answer, and why it stopped.
+    async fn ask(&self, conversation: &str) -> Result<(String, Option<FinishReason>)> {
+        let prompt = self.prompt_template.replace("{conversation_history}", conversation);
         let request = LlmRequest {
             model: self.llm.name().to_string(),
             contents: vec![Content {
@@ -139,21 +192,49 @@ impl BaseEventsSummarizer for LlmEventSummarizer {
             }
             finish_reason = chunk.finish_reason.or(finish_reason);
         }
+        Ok((summary_text, finish_reason))
+    }
+}
 
-        // A summary the model cut short, or declined, would replace history with part of what
-        // it said or with a refusal.
-        if let Some(reason) = finish_reason.filter(|reason| *reason != FinishReason::Stop) {
-            return Err(AdkError::new(
-                ErrorComponent::Model,
-                ErrorCategory::Internal,
-                "model.summary_incomplete",
-                format!(
-                    "the summarizer model stopped before finishing its summary ({reason:?}); \
-                     the history is kept as it is. Raise the summarizer's output limit or \
-                     shorten the compaction window"
-                ),
-            ));
+/// Where the first part of `text` ends when a part has room for `room` bytes: after a line, or
+/// within one that is long. A rest up to half as long again is not worth another request.
+fn part_end(text: &str, room: usize) -> usize {
+    if text.len() / 3 * 2 <= room {
+        return text.len();
+    }
+    // At least one character, so every part gets further.
+    let end = text.floor_char_boundary(room.max(4));
+    match text[..end].rfind('\n') {
+        Some(line) if line >= end / 2 => line + 1,
+        _ => end,
+    }
+}
+
+/// A summary the model cut short, or declined, would replace history with part of what it said
+/// or with a refusal.
+fn stopped_early(reason: FinishReason) -> AdkError {
+    AdkError::new(
+        ErrorComponent::Model,
+        ErrorCategory::Internal,
+        "model.summary_incomplete",
+        format!(
+            "the summarizer model stopped before finishing its summary ({reason:?}); \
+             the history is kept as it is. Raise the summarizer's output limit or \
+             shorten the compaction window"
+        ),
+    )
+}
+
+#[async_trait]
+impl BaseEventsSummarizer for LlmEventSummarizer {
+    async fn summarize_events(&self, events: &[Event]) -> Result<Option<Event>> {
+        if events.is_empty() {
+            return Ok(None);
         }
+
+        let earlier = events.iter().rev().find_map(|event| event.actions.compaction.as_ref());
+        let conversation_history = Self::format_events_for_prompt(events, earlier);
+        let summary_text = self.summarize(&conversation_history).await?;
         if summary_text.trim().is_empty() {
             return Ok(None);
         }

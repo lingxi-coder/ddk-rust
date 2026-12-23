@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, what is kept of a history the model
+// rejected).
 //! Auto-compaction during a run.
 //!
 //! [`IntraInvocationCompactor`] is the runner's [`HistoryCompactor`]: before each model call an
@@ -15,9 +16,9 @@ use async_trait::async_trait;
 use ddk_core::history::ProviderOrigin;
 use ddk_core::history::{balanced_content_cut, held_call_content_limit};
 use ddk_core::intra_compaction::{
-    CompactedHistory, CompactionTrigger, HistoryCompactionRequest, HistoryCompactor,
-    IntraCompactionConfig, NativeCompactionRequest, compaction_summary, estimate_content_tokens,
-    estimate_tokens, is_native_compaction,
+    COMPACTION_SUMMARY_HEADING, CompactedHistory, CompactionTrigger, HistoryCompactionRequest,
+    HistoryCompactor, IntraCompactionConfig, NativeCompactionRequest, compaction_summary,
+    estimate_content_tokens, estimate_tokens, is_native_compaction,
 };
 use ddk_core::{
     BaseEventsSummarizer, Content, Event, EventCompaction, GenerateContentConfig,
@@ -40,7 +41,8 @@ use crate::context::MutableSession;
 /// [`context_window`](Llm::context_window), this compactor summarizes all but the most recent
 /// entries — at most `overlap_event_count` of them, within half the threshold — and replaces
 /// them with one
-/// [summary notice](ddk_core::intra_compaction::compaction_summary).
+/// [summary notice](ddk_core::intra_compaction::compaction_summary). Of a history the model
+/// rejected as too long, whatever the estimate says, at most half stays.
 ///
 /// The cut never separates a function response from its call, a call held for confirmation
 /// and everything after it stay, the summary call counts against the run's budget and spend
@@ -233,12 +235,18 @@ impl IntraInvocationCompactor {
         session: Option<&MutableSession>,
     ) -> Outcome {
         let chars_per_token = self.config.chars_per_token;
-        let threshold = self.config.threshold_for(model.context_window());
-        let estimated = estimate_content_tokens(request.preamble, chars_per_token)
-            + estimate_content_tokens(request.history, chars_per_token);
+        let history_tokens = estimate_content_tokens(request.history, chars_per_token);
+        let estimated = estimate_content_tokens(request.preamble, chars_per_token) + history_tokens;
         let size = estimated.max(request.reported_prompt_tokens.unwrap_or(0));
-        if request.trigger == CompactionTrigger::BeforeModelCall && size <= threshold {
-            return Outcome::BelowThreshold;
+        let mut threshold = self.config.threshold_for(model.context_window());
+        match request.trigger {
+            CompactionTrigger::BeforeModelCall if size <= threshold => {
+                return Outcome::BelowThreshold;
+            }
+            CompactionTrigger::BeforeModelCall => {}
+            // The model takes in less than the threshold or the estimate says. What it rejected
+            // is the measure then, so that at most half of it stays.
+            CompactionTrigger::ContextLimitExceeded => threshold = threshold.min(history_tokens),
         }
         tracing::info!(
             agent.name = %ctx.agent_name(),
@@ -386,7 +394,8 @@ impl IntraInvocationCompactor {
     /// Where a compaction of `history` cuts: all but the most recent entries, at most
     /// `overlap_event_count` of them and within half of `threshold`, never separating a function
     /// response from its call or covering a held call, and moved back to an entry the session
-    /// can place when it records the compaction. `None` when nothing is left to summarize.
+    /// can place when it records the compaction. `None` when nothing but an earlier summary is
+    /// left to summarize.
     fn cut(
         &self,
         ctx: &dyn InvocationContext,
@@ -414,7 +423,7 @@ impl IntraInvocationCompactor {
             ),
         );
         let cut = recorded_cut(ctx, history, cut, session).map_or(cut, |recorded| recorded.cut);
-        (cut > 0).then_some(cut)
+        (!history[..cut].iter().all(is_summary)).then_some(cut)
     }
 
     /// The model's own compaction, when its provider has one and the runner was given no
@@ -990,6 +999,16 @@ async fn native_summary(
     };
     ddk_core::history::mark_origin(&mut content, origin.as_ref());
     Some(NativeSummary { content, origin })
+}
+
+/// Whether `content` is the summary an earlier compaction wrote.
+fn is_summary(content: &Content) -> bool {
+    is_native_compaction(content)
+        || content
+            .parts
+            .iter()
+            .filter_map(Part::text)
+            .any(|text| text.contains(COMPACTION_SUMMARY_HEADING))
 }
 
 /// Whether `content` is a model turn: the speaker a provider sees.

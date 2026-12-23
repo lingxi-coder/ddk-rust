@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - 区域必须指定。国内供应商使用 `Region::ChinaMainland`，例如 `add_builtin_profile("qwen")`。
 - 本机的 OpenAI 兼容服务用 `LlmClientModel::openai_compatible("http://127.0.0.1:11434/v1", "qwen3:4b")` 接入，不需要密钥。
+- 目录里没有的模型，例如本机模型，用 `with_context_window` 说明上下文长度，agent 会在超出之前压缩历史。不说明时按 10 万 token 处理，被服务拒绝后再压缩。Ollama 不会拒绝，而是丢掉较早的消息，所以必须说明。
 - 其他自建服务用自定义 `ProviderProfile`。走 Anthropic 协议时，模型要在 `metadata.applicationOutputTokens` 写明输出上限。
 - 限流、过载、超时和断线会重试，默认 3 次，用 `with_retry` 调整。一旦已经收到部分回答就不再重发。
 - 服务没有给出工具调用 ID 时自动补上。

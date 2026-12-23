@@ -63,6 +63,7 @@ fn review_tool(reviewer: Arc<dyn Agent>) -> data_graph::Result<GraphTool> {
 
 - 没有搬过来的部分：护栏、团队协作、CodeAct、编码工具，以及由定时器和文件变化触发的 agent。检查输入输出可以用 `ddk_core::InvocationHooks`，限制工具用 `ToolPolicy`。
 - 模型重复使用同一个调用 ID，或者没有给出 ID 时，agent 换成或补上新的 ID，每个调用都会执行并得到自己的结果。上游把 ID 相同的第二个调用当作已经执行过。
+- 模型因请求过长而拒绝时，压缩历史后再试，连续最多三次，上游只试一次。需要总结的内容本身过长时分段总结。
 - 图内 agent 的工具调用记录按所在位置区分。否则外层和内层恰好使用相同的调用 ID 时，内层调用会被误认为已经执行过。
 
 ## 功能开关

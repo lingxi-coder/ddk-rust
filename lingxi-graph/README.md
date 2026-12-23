@@ -7,8 +7,8 @@
 ## 在终端试用
 
 ```sh
-# 本机的 OpenAI 兼容服务，例如 Ollama
-cargo run --example chat -- http://127.0.0.1:11434/v1 qwen3:4b
+# 本机的 OpenAI 兼容服务，例如 Ollama，最后是启动它时设定的上下文长度
+cargo run --example chat -- http://127.0.0.1:11434/v1 qwen3:4b 32768
 # llm-client 内置的供应商，密钥放在环境变量里
 DEEPSEEK_API_KEY=... cargo run --example chat -- deepseek deepseek-flash
 ```
@@ -179,6 +179,7 @@ async fn decide(session: &Session) -> lingxi_graph::core::Result<()> {
 
 - 同一会话的轮次依次执行。除正在执行的一轮外，最多再排 8 轮，超出时返回 `session.busy`。不同会话并行执行。
 - `Session::stop()` 或丢弃 `Turn` 会停止这一轮。读取事件的快慢不影响执行。
+- 会话快要超出模型的上下文长度时，较早的内容换成摘要，最近的原样保留。本机模型的长度用 `LlmClientModel::with_context_window` 说明，原因见 [ddk-model](../ddk-model)。
 - 进程中途退出后重新打开会话，没有结果的工具调用不会自动重做，agent 会得知结果未知。已经批准但被打断的调用重新等待确认。
 - 改动 agent 的指令或工具后，原有会话可以继续，但较新的 Claude 模型会失去此前的思考。细节见 [ddk-model](../ddk-model#思考)。
 - 一个数据库文件同一时间只能由一个进程使用。
