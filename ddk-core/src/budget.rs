@@ -1,4 +1,4 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether another model call fits).
 //! Run budgets: limits on model calls, tokens, cost, wall time, tool calls and units.
 //!
 //! A [`RunBudget`] states the limits for one run. A [`BudgetTracker`] holds the
@@ -725,6 +725,30 @@ impl BudgetTracker {
             responses_seen: false,
             settled: false,
         })
+    }
+
+    /// Whether the limits leave room for another model call, which
+    /// [`begin_model_call`](Self::begin_model_call) would reserve.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ddk_core::{BudgetTracker, RunBudget};
+    /// use std::sync::Arc;
+    ///
+    /// let tracker = Arc::new(BudgetTracker::new(RunBudget::new().max_model_calls(1)));
+    /// assert!(tracker.allows_model_call());
+    /// let _call = tracker.begin_model_call("gemini-3.8-flash").unwrap();
+    /// assert!(!tracker.allows_model_call());
+    /// ```
+    pub fn allows_model_call(&self) -> bool {
+        let room = |tracker: &Self| {
+            let used = tracker.model_calls.load(Ordering::SeqCst);
+            tracker.budget.max_model_calls.is_none_or(|max| used < max)
+        };
+        self.check().is_ok()
+            && self.check_chain(Strictness::Exceeded).is_ok()
+            && std::iter::successors(Some(self), |tracker| tracker.parent.as_deref()).all(room)
     }
 
     /// Checks the limits that gate a call billed in units ([`ModelCallScope::meter`](crate::ModelCallScope::meter))

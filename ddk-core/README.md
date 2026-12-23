@@ -325,7 +325,7 @@ fn render_tools(event: &Event) {
 | `route` | Target node names for dynamic routing in graph workflows |
 | `input_screened` | The runner screened this user message with input guardrails |
 | `workflow_positions` | Where each workflow agent stopped on a held call |
-| `steering` | A user message that reached the run through `Runner::steer` |
+| `steering` | A user message that reached the run while it ran, through `Runner::steer` or `Runner::steer_with` |
 | `grounding_sources` | Sources a tool call retrieved, which citation checks match against |
 
 `EventActions` derives `Default`; struct literals end with `..Default::default()`.

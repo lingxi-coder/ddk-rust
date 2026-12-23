@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use data_graph::{ExecutionConfig, GraphError};
 use ddk_core::{
-    ActingContext, AdkError, AgentPrincipal, ApprovalScope, Event, RunConfig, StreamingMode,
-    ToolConfirmationRequest, ToolContext, ToolGate,
+    ActingContext, AdkError, AgentPrincipal, ApprovalScope, Event, RunConfig, SteeringInbox,
+    StreamingMode, ToolConfirmationRequest, ToolContext, ToolGate,
 };
+use ddk_runner::IntraInvocationCompactor;
 use serde_json::Value;
 
 use super::approval::{CallerApproval, CallerLedger};
@@ -52,6 +53,8 @@ pub struct GraphCaller {
     user: String,
     session: String,
     invocation: String,
+    /// What its user sends while the graph runs.
+    pub(super) inbox: Option<SteeringInbox>,
     /// The tool call the graph runs for, when an agent called it.
     pub(super) tool: Option<ToolCaller>,
     run: Mutex<RunRecord>,
@@ -75,13 +78,23 @@ struct RunRecord {
 
 impl GraphCaller {
     /// A run a host starts, under `run_config`.
-    pub fn new(run_config: RunConfig) -> Self {
+    ///
+    /// As under a runner, an agent whose history nears its model's context window goes on with
+    /// a summary of the older part, unless [`intra_compaction`](RunConfig::intra_compaction)
+    /// is off.
+    pub fn new(mut run_config: RunConfig) -> Self {
+        let compaction = run_config.intra_compaction.clone().unwrap_or_default();
+        if run_config.history_compactor.is_none() && compaction.enabled {
+            let compactor = IntraInvocationCompactor::with_model_summary(compaction);
+            run_config.history_compactor = Some(Arc::new(compactor));
+        }
         Self {
             run_config,
             app: "graph".to_string(),
             user: "user".to_string(),
             session: uuid::Uuid::new_v4().to_string(),
             invocation: uuid::Uuid::new_v4().to_string(),
+            inbox: None,
             tool: None,
             run: Mutex::default(),
         }
@@ -104,6 +117,48 @@ impl GraphCaller {
         self
     }
 
+    /// Gives the graph what its user says, which the host puts into `inbox` at any time: a
+    /// [`UserNode`](super::UserNode) and the agents of nodes that
+    /// [take messages](super::AgentNode::with_messages) read it there.
+    ///
+    /// The host may keep one inbox for all runs of a conversation. A graph that waits at a
+    /// `UserNode` goes on with the next message when it is run again. A
+    /// [`Now`](ddk_core::MessagePriority::Now) message that finds no agent at work waits for
+    /// the next one who takes messages, unless the inbox was made
+    /// [for a run](SteeringInbox::for_run) that it stops.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use data_graph::{DataGraph, ExecutionConfig, GraphError, State};
+    /// use ddk_agent::graph::GraphCaller;
+    /// use ddk_core::{Content, MessagePriority, RunConfig, SteeringInbox};
+    /// use std::sync::Arc;
+    ///
+    /// # async fn next_line() -> Option<String> { None }
+    /// # async fn talk(graph: DataGraph) -> Result<(), Box<dyn std::error::Error>> {
+    /// let inbox = SteeringInbox::new();
+    /// while let Some(line) = next_line().await {
+    ///     let message = Content::new("user").with_text(line);
+    ///     inbox.push_as(MessagePriority::Next, message.clone(), message, "ana", false)?;
+    ///     // Goes on until the graph waits for the user again. What another task puts into the
+    ///     // inbox meanwhile reaches it at once.
+    ///     let caller = GraphCaller::new(RunConfig::default()).with_messages(inbox.clone());
+    ///     let config = Arc::new(caller).configure(ExecutionConfig::new("conversation-42"));
+    ///     match graph.invoke(State::new(), config).await {
+    ///         Err(GraphError::Interrupted(_)) => {}
+    ///         ended => return Ok(drop(ended?)),
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_messages(mut self, inbox: SteeringInbox) -> Self {
+        self.inbox = Some(inbox);
+        self
+    }
+
     pub(super) fn for_tool(
         ctx: Arc<dyn ToolContext>,
         run_config: RunConfig,
@@ -117,6 +172,7 @@ impl GraphCaller {
             user: ctx.user_id().to_string(),
             session: session.unwrap_or(ctx.invocation_id()).to_string(),
             invocation: ctx.invocation_id().to_string(),
+            inbox: ctx.steering_inbox(),
             tool: Some(ToolCaller { ctx, branch }),
             run: Mutex::default(),
         }
@@ -232,12 +288,13 @@ impl GraphCaller {
         (std::mem::take(&mut record.state_delta), std::mem::take(&mut record.artifact_delta))
     }
 
-    /// Passes an event of `node`'s agent on to the agent that called the graph.
+    /// Passes an event of `node` on to the agent that called the graph, and returns whether
+    /// that agent's run records it.
     ///
     /// It lands on a branch of the tool call, which the caller's history leaves out: the
     /// caller's model sees the call's result.
-    pub(super) async fn forward(&self, node: &str, event: &Event) {
-        let Some(tool) = &self.tool else { return };
+    pub(super) async fn forward(&self, node: &str, event: &Event) -> bool {
+        let Some(tool) = &self.tool else { return false };
         if !event.llm_response.partial {
             let mut record = self.record();
             let actions = &event.actions;
@@ -252,9 +309,9 @@ impl GraphCaller {
                     .map(|(key, value)| (key.clone(), value.clone())),
             );
         } else if self.run_config.streaming_mode == StreamingMode::None {
-            return;
+            return false;
         }
-        let Some(branch) = &tool.branch else { return };
+        let Some(branch) = &tool.branch else { return false };
         let mut event = event.clone();
         event.branch = if event.branch.is_empty() {
             format!("{branch}.{node}")
@@ -267,6 +324,8 @@ impl GraphCaller {
         event.actions.artifact_delta.clear();
         event.actions.tool_confirmation = None;
         event.actions.transfer_to_agent = None;
+        let recorded = !event.llm_response.partial;
         tool.ctx.emit_event(event).await;
+        recorded
     }
 }

@@ -89,6 +89,8 @@ pub use context::{InvocationContext, MutableSession};
 pub use history::{ActivityGuard, HistoryControl, RewindTarget, SessionActivity};
 pub use launcher::Launcher;
 pub use prewarm::{Prewarm, PrewarmReport};
+#[doc(hidden)]
+pub use runner::InFlight;
 pub use runner::{Runner, RunnerConfig, RunnerInvocation};
 pub use spend::LlmSpendEstimate;
 
@@ -103,8 +105,8 @@ pub use intra_compaction::IntraInvocationCompactor;
 // Re-export secret service trait for convenience
 pub use ddk_core::SecretService;
 
-// Re-export the steering receipt types `Runner::steer` returns
-pub use ddk_core::{SteerOutcome, SteerReceipt};
+// Re-export the steering types `Runner::steer` and `Runner::steer_with` use
+pub use ddk_core::{MessagePriority, SteerOutcome, SteerReceipt};
 
 // Re-export cache types for convenience
 pub use cache::{CacheMetrics, CachePerformanceAnalyzer};

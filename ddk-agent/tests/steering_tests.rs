@@ -1,5 +1,6 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
-//! Steering a running `LlmAgent` through `Runner::steer`.
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, message priorities, messages taken
+// before every model call and after an answer).
+//! Steering a running `LlmAgent` through `Runner::steer` and `Runner::steer_with`.
 //!
 //! Every test drives a real `LlmAgent` through a `Runner` with an in-memory session service
 //! and a recording model, steers the run while a tool or a model call is held at a gate, and
@@ -8,9 +9,10 @@
 use async_trait::async_trait;
 use ddk_agent::{LlmAgentBuilder, ParallelAgent, SequentialAgent};
 use ddk_core::{
-    AdkError, AdkIdentity, Agent, AppName, Content, ErrorCategory, Event, GovernanceControl, Llm,
-    LlmRequest, LlmResponse, LlmResponseStream, Part, Result, SessionId, SteerOutcome,
-    SteerReceipt, SteeringMarker, ToolContext, UserId,
+    AdkError, AdkIdentity, Agent, AppName, ApprovalScope, ApprovalStore, Content, ErrorCategory,
+    Event, GovernanceControl, InMemoryApprovalStore, Llm, LlmRequest, LlmResponse,
+    LlmResponseStream, MessagePriority, Part, Result, RunBudget, RunConfig, SessionId,
+    SteerOutcome, SteerReceipt, SteeringMarker, ToolContext, ToolExecutionStrategy, UserId,
 };
 use ddk_runner::Runner;
 use ddk_session::{CreateRequest, GetRequest, InMemorySessionService, SessionService};
@@ -68,7 +70,8 @@ impl Gate {
 
 /// Calls `work` until `steps` `work` results follow the latest `TURN:` message, then answers
 /// `done`; with `direct`, answers at once. Records every request. `pause` holds a numbered
-/// call (from 1) at a gate after recording it, and `fail_on` fails one.
+/// call (from 1) at a gate after recording it, `fail_on` fails one, the provider pauses its
+/// turn in `unfinished`, and every `work` call comes `with` one of another tool.
 struct Model {
     requests: Mutex<Vec<LlmRequest>>,
     calls: AtomicUsize,
@@ -76,6 +79,8 @@ struct Model {
     direct: bool,
     pause: Option<(usize, Arc<Gate>)>,
     fail_on: Option<usize>,
+    unfinished: Option<usize>,
+    with: Option<&'static str>,
 }
 
 impl Default for Model {
@@ -87,6 +92,8 @@ impl Default for Model {
             direct: false,
             pause: None,
             fail_on: None,
+            unfinished: None,
+            with: None,
         }
     }
 }
@@ -152,18 +159,21 @@ impl Llm for Model {
         let content = if self.direct || results >= self.steps {
             Content::new("model").with_text("done")
         } else {
-            Content {
-                role: "model".to_string(),
-                parts: vec![Part::FunctionCall {
-                    name: "work".to_string(),
-                    args: json!({}),
-                    id: Some(format!("call_{call}")),
-                    thought_signature: None,
-                }],
-            }
+            let calls = std::iter::once("work").chain(self.with).map(|name| Part::FunctionCall {
+                name: name.to_string(),
+                args: json!({}),
+                id: Some(format!("{}_{call}", if name == "work" { "call" } else { name })),
+                thought_signature: None,
+            });
+            Content { role: "model".to_string(), parts: calls.collect() }
         };
-        let response =
-            LlmResponse { content: Some(content), turn_complete: true, ..Default::default() };
+        let response = LlmResponse {
+            content: Some(content),
+            turn_complete: true,
+            provider_metadata: (self.unfinished == Some(call))
+                .then(|| json!({ "continue_turn": true, "content_complete": true })),
+            ..Default::default()
+        };
         Ok(Box::pin(futures::stream::iter([Ok(response)])))
     }
 }
@@ -221,13 +231,18 @@ fn identity(user: &str) -> AdkIdentity {
     )
 }
 
-async fn run_on(runner: Arc<Runner>, user: &str, text: &str) -> Vec<Result<Event>> {
+async fn run_on(
+    runner: Arc<Runner>,
+    user: &str,
+    text: &str,
+    config: Option<RunConfig>,
+) -> Vec<Result<Event>> {
     let stream = runner
         .run_with_config(
             UserId::try_from(user).unwrap(),
             SessionId::try_from("s").unwrap(),
             Content::new("user").with_text(text),
-            None,
+            config,
         )
         .await
         .unwrap();
@@ -237,15 +252,19 @@ async fn run_on(runner: Arc<Runner>, user: &str, text: &str) -> Vec<Result<Event
 impl Harness {
     fn spawn(&self, user: &str, text: &str) -> tokio::task::JoinHandle<Vec<Result<Event>>> {
         let (runner, user, text) = (self.runner.clone(), user.to_string(), text.to_string());
-        tokio::spawn(async move { run_on(runner, &user, &text).await })
+        tokio::spawn(async move { run_on(runner, &user, &text, None).await })
     }
 
     async fn run(&self, user: &str, text: &str) -> Vec<Result<Event>> {
-        run_on(self.runner.clone(), user, text).await
+        run_on(self.runner.clone(), user, text, None).await
     }
 
     async fn steer(&self, user: &str, text: &str) -> SteerReceipt {
-        self.runner.steer(&identity(user), Content::new("user").with_text(text)).await.unwrap()
+        self.runner.steer(&identity(user), said(text)).await.unwrap()
+    }
+
+    async fn steer_with(&self, text: &str, priority: MessagePriority) -> SteerReceipt {
+        self.runner.steer_with(&identity("alice"), said(text), priority).await.unwrap()
     }
 
     async fn saved(&self, user: &str) -> Vec<Event> {
@@ -297,6 +316,24 @@ fn texts(contents: &[Content]) -> Vec<String> {
     contents.iter().filter_map(first_text).map(str::to_string).collect()
 }
 
+fn said(text: &str) -> Content {
+    Content::new("user").with_text(text)
+}
+
+/// What the model reads for a message that reached it mid-turn.
+fn mid_turn(text: &str) -> String {
+    first_text(&ddk_core::mid_turn_content(&said(text))).unwrap().to_string()
+}
+
+/// How many user messages the saved session holds, and how many answers of the model.
+fn turns(saved: &[Event]) -> (usize, usize) {
+    let count = |author: &str| {
+        let said = |event: &&Event| event.content().and_then(first_text).is_some();
+        saved.iter().filter(|event| event.author == author).filter(said).count()
+    };
+    (count("user"), count("assistant"))
+}
+
 #[tokio::test]
 async fn a_steering_message_lands_after_the_steps_tool_results() {
     let gate = Gate::new();
@@ -330,9 +367,10 @@ async fn a_steering_message_lands_after_the_steps_tool_results() {
     assert_eq!(errors(&events), Vec::<String>::new());
     assert_eq!(model.request_count(), 3);
     let second = model.request(1);
+    let read = mid_turn("use the staging database instead");
     let steered_at = second
         .iter()
-        .position(|content| first_text(content) == Some("use the staging database instead"))
+        .position(|content| first_text(content) == Some(&read))
         .expect("the next request carries the message");
     let result_at = second
         .iter()
@@ -343,15 +381,12 @@ async fn a_steering_message_lands_after_the_steps_tool_results() {
     assert!(result_at < steered_at, "the message follows the step's tool results");
     assert_eq!(second[steered_at].role, "user");
     assert_eq!(
-        texts(&model.request(2))
-            .iter()
-            .filter(|text| *text == "use the staging database instead")
-            .count(),
+        texts(&model.request(2)).iter().filter(|text| text.contains("staging database")).count(),
         1,
         "the message stays in the history once"
     );
     // A before-model callback sees it as the latest content of the request it joined.
-    assert_eq!(last_seen.lock().unwrap()[1].as_deref(), Some("use the staging database instead"));
+    assert_eq!(last_seen.lock().unwrap()[1].as_deref(), Some(read.as_str()));
     // Yielded to the client, saved, and reported delivered as the saved event.
     let saved = h.saved("alice").await;
     let yielded: Vec<Event> = events.into_iter().map(|event| event.unwrap()).collect();
@@ -364,31 +399,209 @@ async fn a_steering_message_lands_after_the_steps_tool_results() {
 }
 
 #[tokio::test]
-async fn a_turn_that_answers_directly_never_takes_steering() {
+async fn a_message_during_the_answer_is_answered_after_it() {
     let gate = Gate::new();
     let model =
         Arc::new(Model { direct: true, pause: Some((1, gate.clone())), ..Model::default() });
+    let agent = LlmAgentBuilder::new("assistant").model(model.clone()).build().unwrap();
+    let h = harness(Arc::new(agent), None).await;
+
+    let (errors, outcome) =
+        steer_while_held(&h, &gate, "keep the summary under 50 words", |_| {}).await;
+
+    assert_eq!(errors, Vec::<String>::new());
+    assert!(matches!(outcome, SteerOutcome::Delivered { .. }));
+    assert_eq!(
+        texts(&model.request(1)),
+        ["TURN: go".to_string(), "done".to_string(), mid_turn("keep the summary under 50 words")]
+    );
+    assert_eq!(model.request_count(), 2);
+    assert_eq!(turns(&h.saved("alice").await), (2, 2));
+}
+
+#[tokio::test]
+async fn a_message_before_the_first_model_call_joins_it() {
+    let gate = Gate::new();
+    let model = Arc::new(Model { direct: true, ..Model::default() });
+    let held = gate.clone();
     let agent = LlmAgentBuilder::new("assistant")
         .model(model.clone())
-        .tool(work_tool(None))
+        .before_callback(Box::new(move |ctx| {
+            let held = held.clone();
+            Box::pin(async move {
+                held.pass(ctx.user_id()).await;
+                Ok(None)
+            })
+        }))
         .build()
         .unwrap();
     let h = harness(Arc::new(agent), None).await;
 
-    let run = h.spawn("alice", "TURN: summarise the report");
+    let (errors, outcome) = steer_while_held(&h, &gate, "in French", |_| {}).await;
+
+    assert_eq!(errors, Vec::<String>::new());
+    assert!(matches!(outcome, SteerOutcome::Delivered { .. }));
+    assert_eq!(texts(&model.request(0)), ["TURN: go".to_string(), mid_turn("in French")]);
+    assert_eq!(model.request_count(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_stands_when_nothing_may_follow_it() {
+    let budget =
+        || RunConfig { budget: Some(RunBudget::new().max_model_calls(1)), ..RunConfig::default() };
+    for (max_iterations, config) in [(1, RunConfig::default()), (10, budget())] {
+        let gate = Gate::new();
+        let model =
+            Arc::new(Model { direct: true, pause: Some((1, gate.clone())), ..Model::default() });
+        let agent = LlmAgentBuilder::new("assistant")
+            .model(model.clone())
+            .max_iterations(max_iterations)
+            .build()
+            .unwrap();
+        let h = harness(Arc::new(agent), None).await;
+
+        let runner = h.runner.clone();
+        let run =
+            tokio::spawn(async move { run_on(runner, "alice", "TURN: go", Some(config)).await });
+        gate.reached().await;
+        let receipt = h.steer("alice", "one more thing").await;
+        gate.open();
+
+        assert_eq!(errors(&joined(run).await), Vec::<String>::new());
+        assert_eq!(outcome(receipt).await, SteerOutcome::Returned(said("one more thing")));
+        assert_eq!(turns(&h.saved("alice").await), (1, 1));
+    }
+}
+
+#[tokio::test]
+async fn a_turn_the_provider_paused_goes_on_without_the_message() {
+    let gate = Gate::new();
+    let model = Arc::new(Model {
+        direct: true,
+        pause: Some((1, gate.clone())),
+        unfinished: Some(1),
+        ..Model::default()
+    });
+    let agent = LlmAgentBuilder::new("assistant").model(model.clone()).build().unwrap();
+    let h = harness(Arc::new(agent), None).await;
+
+    let (errors, outcome) = steer_while_held(&h, &gate, "and the totals", |_| {}).await;
+
+    assert_eq!(errors, Vec::<String>::new());
+    assert!(matches!(outcome, SteerOutcome::Delivered { .. }));
+    assert_eq!(texts(&model.request(1)), ["TURN: go", "done"], "the provider's own turn goes on");
+    assert_eq!(texts(&model.request(2)).last(), Some(&mid_turn("and the totals")));
+    assert_eq!(model.request_count(), 3);
+}
+
+#[tokio::test]
+async fn a_message_its_sender_takes_back_changes_nothing() {
+    let gate = Gate::new();
+    let model =
+        Arc::new(Model { direct: true, pause: Some((1, gate.clone())), ..Model::default() });
+    let agent = LlmAgentBuilder::new("assistant").model(model.clone()).build().unwrap();
+    let h = harness(Arc::new(agent), None).await;
+
+    let run = h.spawn("alice", "TURN: go");
     gate.reached().await;
-    let receipt = h.steer("alice", "keep the summary under 50 words").await;
+    let receipt = h.steer("alice", "never mind").await;
+    assert!(receipt.withdraw());
     gate.open();
+
+    assert_eq!(errors(&joined(run).await), Vec::<String>::new());
+    assert_eq!(outcome(receipt).await, SteerOutcome::Returned(said("never mind")));
+    assert_eq!(model.request_count(), 1);
+}
+
+#[tokio::test]
+async fn a_later_message_waits_for_the_next_turn() {
+    let gate = Gate::new();
+    let model = Model::new();
+    let agent = LlmAgentBuilder::new("assistant")
+        .model(model.clone())
+        .tool(work_tool(Some(gate.clone())))
+        .build()
+        .unwrap();
+    let h = harness(Arc::new(agent), None).await;
+
+    let run = h.spawn("alice", "TURN: go");
+    gate.reached().await;
+    let receipt = h.steer_with("then tidy up", MessagePriority::Later).await;
+    gate.open();
+
+    assert_eq!(errors(&joined(run).await), Vec::<String>::new());
+    assert_eq!(outcome(receipt).await, SteerOutcome::Returned(said("then tidy up")));
+    assert!(!model.sent().contains("tidy up"));
+}
+
+#[tokio::test]
+async fn an_urgent_message_breaks_off_the_run() {
+    let gate = Gate::new();
+    let model = Model::new();
+    let agent = LlmAgentBuilder::new("assistant")
+        .model(model.clone())
+        .tool(work_tool(Some(gate.clone())))
+        .build()
+        .unwrap();
+    let h = harness(Arc::new(agent), None).await;
+
+    // Nobody opens the gate: the message alone ends the run.
+    let run = h.spawn("alice", "TURN: go");
+    gate.reached().await;
+    let next = h.steer("alice", "and quickly").await;
+    let now = h.steer_with("stop, wrong folder", MessagePriority::Now).await;
     assert_eq!(errors(&joined(run).await), Vec::<String>::new());
 
-    assert_eq!(
-        outcome(receipt).await,
-        SteerOutcome::Returned(Content::new("user").with_text("keep the summary under 50 words"))
-    );
-    assert_eq!(steering(&h.saved("alice").await), Vec::new());
-    // The returned message never lands in a later turn behind newer input.
-    h.run("alice", "TURN: now delete the staging bucket").await;
-    assert!(!model.sent().contains("under 50 words"));
+    assert_eq!(outcome(now).await, SteerOutcome::Returned(said("stop, wrong folder")));
+    assert_eq!(outcome(next).await, SteerOutcome::Returned(said("and quickly")));
+    assert_eq!(model.request_count(), 1);
+    let saved = h.saved("alice").await;
+    let answered = saved.last().unwrap().content().unwrap().parts.iter().find_map(|part| {
+        let Part::FunctionResponse { function_response, .. } = part else { return None };
+        Some(function_response.response.to_string())
+    });
+    assert!(answered.unwrap().contains("the run was cancelled while 'work' was in flight"));
+
+    // As the session's next message it is one like any other.
+    h.run("alice", "TURN: stop, wrong folder").await;
+    let read = texts(&model.request(1));
+    assert_eq!(read.last().map(String::as_str), Some("TURN: stop, wrong folder"));
+}
+
+#[tokio::test]
+async fn a_call_that_waited_for_approval_is_over_with_the_run() {
+    let gate = Gate::new();
+    let model = Arc::new(Model { with: Some("pay"), ..Model::default() });
+    let pay = FunctionTool::new("pay", "pays", |_ctx, _args| async { Ok(json!("paid")) });
+    let agent = LlmAgentBuilder::new("assistant")
+        .model(model.clone())
+        .tool(work_tool(Some(gate.clone())))
+        .tool(Arc::new(pay))
+        .require_tool_confirmation("pay")
+        .tool_execution_strategy(ToolExecutionStrategy::Parallel)
+        .build()
+        .unwrap();
+    let h = harness(Arc::new(agent), None).await;
+    let store = Arc::new(InMemoryApprovalStore::new());
+    let scope = ApprovalScope::new(APP, "alice", "s");
+    let config = RunConfig { approval_store: Some(store.clone()), ..RunConfig::default() };
+
+    // The agent asks about `pay` when `work` is done, which it never is.
+    let runner = h.runner.clone();
+    let run = tokio::spawn(async move { run_on(runner, "alice", "TURN: go", Some(config)).await });
+    gate.reached().await;
+    while store.pending(&scope).await.unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    h.steer_with("stop", MessagePriority::Now).await;
+    assert_eq!(errors(&joined(run).await), Vec::<String>::new());
+
+    assert!(store.pending(&scope).await.unwrap().is_empty(), "nobody is to decide any more");
+    h.run("alice", "TURN: stop").await;
+    let read = serde_json::to_string(&model.request(1)).unwrap();
+    assert!(read.contains("not run: the run was cancelled before the call was decided on"));
+    assert!(read.contains("the run was cancelled while 'work' was in flight"));
+    assert!(!read.contains("requires confirmation"), "{read}");
 }
 
 #[tokio::test]
@@ -412,7 +625,8 @@ async fn the_session_and_the_next_turn_keep_a_steering_message() {
 
     let next_turn = texts(&model.request(first_turn));
     let position = |text: &str| next_turn.iter().position(|t| t == text);
-    let steered = position("use the staging database instead").expect("the next turn carries it");
+    let steered = position(&mid_turn("use the staging database instead"))
+        .expect("the next turn carries it, worded as the model read it first");
     assert!(position("TURN: migrate").unwrap() < steered);
     assert!(steered < position("done").unwrap(), "in the order it was said");
     assert!(steered < position("TURN: what database did I ask for?").unwrap());
@@ -444,7 +658,7 @@ async fn a_later_member_of_the_run_sees_the_steering_message() {
 
     assert!(worker_model.sent().contains("eu-west-1"));
     let reviewer_first = texts(&reviewer_model.request(0));
-    assert!(reviewer_first.iter().any(|text| text == "ship it to eu-west-1 only"));
+    assert!(reviewer_first.contains(&mid_turn("ship it to eu-west-1 only")));
     assert_eq!(
         reviewer_first.iter().filter(|text| *text == "TURN: deploy").count(),
         1,
@@ -567,8 +781,8 @@ async fn parallel_branches_leave_steering_to_the_agent_after_the_join() {
         [false, false],
         "no branch takes it"
     );
-    assert!(!texts(&after_model.request(0)).iter().any(|text| text.contains("metric units")));
-    assert!(texts(&after_model.request(1)).iter().any(|text| text.contains("metric units")));
+    let first_seen = texts(&after_model.request(0));
+    assert_eq!(first_seen.last(), Some(&mid_turn("both of you: use metric units")));
     assert!(matches!(outcome(receipt).await, SteerOutcome::Delivered { .. }));
 }
 

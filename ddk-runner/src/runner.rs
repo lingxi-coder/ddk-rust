@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in action ledger keys).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in action ledger keys,
+// priorities of the messages sent to a run, what an interrupted run keeps).
 use crate::InvocationContext;
 use crate::cache::CacheManager;
 use async_stream::stream;
@@ -47,6 +48,9 @@ fn preserve_streamed_content(accumulated: &mut HashMap<String, Content>, event: 
     }
 }
 
+/// What broke off the calls of a run that was cancelled.
+const RUN_CANCELLED: &str = "the run was cancelled";
+
 /// A tool call the run has seen requested but not yet answered.
 struct InFlightCall {
     id: Option<String>,
@@ -55,45 +59,117 @@ struct InFlightCall {
     author: String,
     branch: String,
     invocation_id: String,
+    /// The call waits for a decision that nobody has been asked for: an agent asks once the
+    /// other calls of its turn are done.
+    held: bool,
 }
 
 /// Tracks tool calls from request to response, so a cancelled run can answer
-/// the calls still in flight instead of leaving them unpaired.
+/// the calls still in flight instead of leaving them unpaired, and answers from their first
+/// piece to the whole, so it can keep what the user has read of one.
+///
+/// For whoever drives an agent without a runner, as a step of a graph does.
+#[doc(hidden)]
 #[derive(Default)]
-struct InFlightCalls(Vec<InFlightCall>);
+pub struct InFlight {
+    calls: Vec<InFlightCall>,
+    /// What has arrived of each unfinished answer.
+    answers: Vec<Event>,
+}
 
-impl InFlightCalls {
-    fn observe(&mut self, event: &Event) {
+impl InFlight {
+    /// Takes in what `event` requested, answered and said.
+    pub fn observe(&mut self, event: &Event) {
         if event.llm_response.partial {
+            self.observe_piece(event);
             return;
         }
+        // An agent gives one answer at a time.
+        self.answers.retain(|open| (&open.author, &open.branch) != (&event.author, &event.branch));
         let Some(content) = &event.llm_response.content else {
             return;
         };
         for part in &content.parts {
             match part {
-                Part::FunctionCall { name, args, id, .. } => self.0.push(InFlightCall {
+                Part::FunctionCall { name, args, id, .. } => self.calls.push(InFlightCall {
                     id: id.clone(),
                     name: name.clone(),
                     args: args.clone(),
                     author: event.author.clone(),
                     branch: event.branch.clone(),
                     invocation_id: event.invocation_id.clone(),
+                    held: false,
                 }),
                 Part::FunctionResponse { function_response, id, .. } => {
                     let answered = match id {
-                        Some(id) => self.0.iter().position(|call| call.id.as_ref() == Some(id)),
-                        None => self.0.iter().position(|call| {
+                        Some(id) => self.calls.iter().position(|call| call.id.as_ref() == Some(id)),
+                        None => self.calls.iter().position(|call| {
                             call.id.is_none() && call.name == function_response.name
                         }),
                     };
                     if let Some(index) = answered {
-                        self.0.remove(index);
+                        if part.tool_result_status() == Some(ddk_core::ToolResultStatus::Held) {
+                            self.calls[index].held = true;
+                        } else {
+                            self.calls.remove(index);
+                        }
                     }
                 }
                 _ => {}
             }
         }
+        // Whoever was asked decides, and a later run answers the call.
+        if let Some(asked) = &event.actions.tool_confirmation {
+            self.calls.retain(|call| !call.held || call.id != asked.function_call_id);
+        }
+    }
+
+    /// Adds a piece of an answer to those before it.
+    fn observe_piece(&mut self, piece: &Event) {
+        let text: String = piece
+            .content()
+            .map(|content| &content.parts)
+            .into_iter()
+            .flatten()
+            .filter_map(Part::text)
+            .collect();
+        if text.is_empty() || piece.tool_progress_stream().is_some() {
+            return;
+        }
+        let known = self.answers.iter_mut().find(|open| open.id == piece.id);
+        match known.and_then(|open| open.llm_response.content.as_mut()?.parts.first_mut()) {
+            Some(Part::Text { text: said }) => said.push_str(&text),
+            _ => {
+                let mut open = Event::with_id(&piece.id, &piece.invocation_id);
+                open.author = piece.author.clone();
+                open.branch = piece.branch.clone();
+                open.llm_response.interrupted = true;
+                open.llm_response.turn_complete = true;
+                open.set_content(Content::new("model").with_text(text));
+                self.answers.push(open);
+            }
+        }
+    }
+
+    /// Takes back a call that waited for a decision: it runs now that the decision is there,
+    /// or it is still `held` and nobody waits for the decision any more.
+    pub fn take_back(
+        &mut self,
+        author: &str,
+        branch: &str,
+        invocation_id: &str,
+        call: ddk_core::HeldToolCall,
+        held: bool,
+    ) {
+        self.calls.push(InFlightCall {
+            id: call.id,
+            name: call.name,
+            args: call.args,
+            author: author.to_string(),
+            branch: branch.to_string(),
+            invocation_id: invocation_id.to_string(),
+            held,
+        });
     }
 
     /// Records every call still in flight with the outcome `outcome` assigns it.
@@ -111,7 +187,7 @@ impl InFlightCalls {
         outcome: impl Fn(&InFlightCall) -> ddk_core::audit_log::AuditRecordOutcome,
     ) -> Result<()> {
         use ddk_core::audit_log::{AuditActor, AuditRecordDraft, AuditRecordKind};
-        for call in &self.0 {
+        for call in &self.calls {
             let mut draft = AuditRecordDraft::new(AuditRecordKind::ToolCall, call.name.as_str())
                 .actor(AuditActor::new(
                     &run_config.acting_context_for(
@@ -133,17 +209,79 @@ impl InFlightCalls {
         Ok(())
     }
 
-    /// Answers every call still in flight with an outcome-unknown response, one
-    /// event per author, branch, and invocation, so each call keeps exactly one
-    /// response.
-    fn answer_interrupted(&mut self) -> Vec<Event> {
-        self.answer_with(|call| {
+    /// Records that `ctx`'s turn was broken off before the calls in flight were done, in its
+    /// run's audit trail and, for the held ones, in its approval store: a decision there
+    /// would wait for a call that nobody makes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's error, or the trail's as [`audit_calls`](Self::audit_calls) does.
+    pub async fn settle_interrupted(
+        &self,
+        ctx: &dyn ddk_core::InvocationContext,
+        cause: &str,
+    ) -> Result<()> {
+        let run_config = ctx.run_config();
+        if let Some(store) = &run_config.approval_store
+            && self.calls.iter().any(|call| call.held)
+        {
+            let scope =
+                ddk_core::ApprovalScope::new(ctx.app_name(), ctx.user_id(), ctx.session_id());
+            for ddk_core::PendingApproval { request, .. } in store.pending(&scope).await? {
+                let agent_of = |call: &InFlightCall| {
+                    let agent = call.author.as_str();
+                    run_config.acting_context_for(ctx.app_name(), agent, ctx.user_id()).agent.id
+                };
+                let asks_for = |call: &InFlightCall| {
+                    call.held
+                        && call.id == request.function_call_id
+                        && call.name == request.tool_name
+                        && request.acting.as_ref().is_some_and(|by| by.agent.id == agent_of(call))
+                };
+                if self.calls.iter().any(asks_for) {
+                    let gate = ddk_core::ToolGate::for_context(ctx);
+                    ddk_core::withdraw_held_call(&gate, &request).await?;
+                }
+            }
+        }
+        let Some(trail) = &run_config.audit else { return Ok(()) };
+        self.audit_calls(trail, run_config, &ctx.try_identity()?, cause, |call| match call.held {
+            true => ddk_core::audit_log::AuditRecordOutcome::NotRun,
+            false => ddk_core::audit_log::AuditRecordOutcome::OutcomeUnknown,
+        })
+        .await
+    }
+
+    /// As [`settle_interrupted`](Self::settle_interrupted), for a run that is already over:
+    /// it ends the same when a write fails.
+    async fn settle_ended(&self, ctx: &dyn ddk_core::InvocationContext, cause: &str) {
+        if let Err(error) = self.settle_interrupted(ctx, cause).await {
+            tracing::error!(error = %error, "failed to record that the run's calls were broken off");
+        }
+    }
+
+    /// Closes what is in flight: returns each unfinished answer as far as it came, and an
+    /// answer to every call, one event per author, branch, and invocation, so each call
+    /// keeps exactly one response. A held call did not run, and the outcome of any other is
+    /// unknown. `cause` is the clause that says what broke the turn off, such as "the run was
+    /// cancelled".
+    pub fn close_interrupted(&mut self, cause: &str) -> Vec<Event> {
+        let mut events = std::mem::take(&mut self.answers);
+        events.retain(|answer| answer.content().is_some_and(Content::carries_user_input));
+        events.extend(self.answer_with(|call| {
+            if call.held {
+                let response = serde_json::json!({
+                    "error": format!("not run: {cause} before the call was decided on"),
+                });
+                return (response, ddk_core::ToolResultStatus::NotRun);
+            }
             let response = ddk_core::outcome_unknown_response(format!(
-                "the run was cancelled while '{}' was in flight, so the call may have taken effect; check its result before calling it again",
+                "{cause} while '{}' was in flight, so the call may have taken effect; check its result before calling it again",
                 call.name
             ));
             (response, ddk_core::ToolResultStatus::OutcomeUnknown)
-        })
+        }));
+        events
     }
 
     /// Answers every call still in flight with `respond(call)`, a response and its status,
@@ -153,7 +291,7 @@ impl InFlightCalls {
         mut respond: impl FnMut(&InFlightCall) -> (serde_json::Value, ddk_core::ToolResultStatus),
     ) -> Vec<Event> {
         let mut events: Vec<Event> = Vec::new();
-        for call in std::mem::take(&mut self.0) {
+        for call in std::mem::take(&mut self.calls) {
             let (response, status) = respond(&call);
             let mut response = Part::FunctionResponse {
                 function_response: FunctionResponseData::new(call.name.clone(), response),
@@ -283,6 +421,7 @@ struct ActiveRunCleanup {
 /// can durably correlate failures that happen before the first agent event.
 pub struct RunnerInvocation {
     invocation_id: InvocationId,
+    interrupt: CancellationToken,
     events: EventStream,
 }
 
@@ -290,6 +429,12 @@ impl RunnerInvocation {
     /// Returns the identity assigned to this invocation.
     pub fn invocation_id(&self) -> &InvocationId {
         &self.invocation_id
+    }
+
+    /// Cancelled when the run is interrupted, also by an
+    /// [urgent message](Runner::steer_with). Cancelling it interrupts the run.
+    pub fn cancellation_token(&self) -> CancellationToken {
+        self.interrupt.clone()
     }
 
     /// Consumes the invocation and returns its event stream.
@@ -353,7 +498,7 @@ struct RunFinish {
     plugins: Option<Arc<PluginManager>>,
     session_service: Arc<dyn SessionService>,
     identity: ddk_core::AdkIdentity,
-    in_flight: InFlightCalls,
+    in_flight: InFlight,
     finished: bool,
 }
 
@@ -412,16 +557,8 @@ impl Drop for RunFinish {
         let session_service = Arc::clone(&self.session_service);
         let identity = self.identity.clone();
         runtime.spawn(async move {
-            let run_config = ddk_core::InvocationContext::run_config(ctx.as_ref());
-            if let Some(trail) = &run_config.audit {
-                // The run is already over, so a failed write is logged by the trail.
-                let _ = in_flight
-                    .audit_calls(trail, run_config, &identity, "disconnected", |_| {
-                        ddk_core::audit_log::AuditRecordOutcome::OutcomeUnknown
-                    })
-                    .await;
-            }
-            for event in in_flight.answer_interrupted() {
+            in_flight.settle_ended(ctx.as_ref(), "disconnected").await;
+            for event in in_flight.close_interrupted(RUN_CANCELLED) {
                 #[cfg(feature = "plugins")]
                 let event = match plugins.as_ref() {
                     Some(manager) => match manager
@@ -1130,7 +1267,10 @@ impl Runner {
             None => CancellationToken::new(),
         };
         let run_id = self.next_run_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let steering_inbox = ddk_core::SteeringInbox::new();
+        let steering_inbox = ddk_core::SteeringInbox::for_run({
+            let token = session_token.clone();
+            move || token.cancel()
+        });
         let run_scope = RunScope::default();
         {
             let mut runs = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
@@ -1146,6 +1286,7 @@ impl Runner {
             );
         }
         let active_runs = self.active_runs.clone();
+        let interrupt = session_token.clone();
         let effective_token = Some(session_token);
 
         // Built here rather than inside the generator: registration happens as soon
@@ -1166,7 +1307,7 @@ impl Runner {
             plugins: self.plugin_manager.clone(),
             session_service: self.session_service.clone(),
             identity: identity.clone(),
-            in_flight: InFlightCalls::default(),
+            in_flight: InFlight::default(),
             finished: false,
         };
 
@@ -1633,7 +1774,7 @@ impl Runner {
             use futures::StreamExt;
             let mut transfer_target: Option<(String, String)> = None;
             let mut streamed_content = HashMap::new();
-            let mut in_flight = InFlightCalls::default();
+            let mut in_flight = InFlight::default();
             let mut cancelled = false;
 
             while let Some(result) = {
@@ -2033,19 +2174,8 @@ impl Runner {
             if cancelled {
                 // Stops the interrupted tool before its calls are answered.
                 drop(agent_stream);
-                if let Some(trail) = &run_config.audit {
-                    // The run is already over, so a failed write is logged by the trail.
-                    let _ = in_flight
-                        .audit_calls(
-                            trail,
-                            &run_config,
-                            &identity,
-                            "cancelled",
-                            |_| ddk_core::audit_log::AuditRecordOutcome::OutcomeUnknown,
-                        )
-                        .await;
-                }
-                for event in in_flight.answer_interrupted() {
+                in_flight.settle_ended(ctx.as_ref(), "cancelled").await;
+                for event in in_flight.close_interrupted(RUN_CANCELLED) {
                     #[cfg(feature = "plugins")]
                     let event = match plugin_manager.as_ref() {
                         Some(manager) => match manager
@@ -2229,7 +2359,7 @@ impl Runner {
         };
 
         let events: EventStream = Box::pin(events);
-        Ok(RunnerInvocation { invocation_id, events })
+        Ok(RunnerInvocation { invocation_id, interrupt, events })
     }
 
     /// Convenience method that accepts string arguments.
@@ -2258,6 +2388,10 @@ impl Runner {
     /// already produced and appended to the session are preserved — only
     /// future events are stopped. The caller can then issue a new `run()`
     /// call with a different instruction to redirect the agent.
+    ///
+    /// The answer a model was giving is saved as far as it came, in an event with
+    /// `llm_response.interrupted` set. Each call that was in flight gets a result, which says
+    /// that it may have taken effect, or that it did not run.
     ///
     /// Returns `true` if a running session was found and interrupted,
     /// `false` if no active run exists for that session ID.
@@ -2395,17 +2529,19 @@ impl Runner {
         );
         let session = self.session_service.get_for_identity(&identity).await?;
         ddk_session::ensure_writable(session.as_ref())?;
-        let mut in_flight = InFlightCalls::default();
+        let mut in_flight = InFlight::default();
         for event in session.events().all() {
             in_flight.observe(&event);
         }
-        if in_flight.0.is_empty() {
+        // A held call has an answer, which says that it is held.
+        in_flight.calls.retain(|call| !call.held);
+        if in_flight.calls.is_empty() {
             return Ok(0);
         }
         let ledger = self.action_ledger.clone().or_else(|| self.run_config.action_ledger.clone());
         let session_prefix = ddk_core::session_ledger_prefix(&self.app_name, user_id, session_id);
         let mut records = HashMap::new();
-        for call in &in_flight.0 {
+        for call in &in_flight.calls {
             let (Some(ledger), Some(id)) = (&ledger, &call.id) else { continue };
             let key = format!("{session_prefix}{}/{id}", call.invocation_id);
             records.insert(id.clone(), ledger.get(&key).await?);
@@ -2417,7 +2553,7 @@ impl Runner {
             if run_config.audit.is_none() {
                 run_config.audit = Some(trail.clone());
             }
-            let invocation = in_flight.0.first().map(|call| call.invocation_id.clone());
+            let invocation = in_flight.calls.first().map(|call| call.invocation_id.clone());
             self.acting_resolver()
                 .resolve(&mut run_config, user_id, session_id, invocation.as_deref().unwrap_or(""))
                 .await?;
@@ -2442,7 +2578,7 @@ impl Runner {
                 })
                 .await?;
         }
-        let answered = in_flight.0.len();
+        let answered = in_flight.calls.len();
         let events = in_flight.answer_with(|call| {
             let record = call.id.as_ref().and_then(|id| records.get(id).cloned().flatten());
             recovered_call_response(&call.name, record)
@@ -2503,10 +2639,11 @@ impl Runner {
     /// The message is screened as a run's own message is: the plugins' `on_user_message`,
     /// then the agent tree's input guardrails ([`Agent::screen_user_input`]). What they let
     /// through is queued on the run's [`SteeringInbox`](ddk_core::SteeringInbox). An
-    /// `LlmAgent` takes the queue after a tool step's results are in its
-    /// history and before its next model call, and yields each message as a user-authored
+    /// `LlmAgent` takes the queue before each of its model calls, so after a tool step's
+    /// results are in its history, and yields each message as a user-authored
     /// event carrying a [`SteeringMarker`](ddk_core::SteeringMarker), which the runner saves
-    /// like any other event. A turn that ends with a direct answer takes none. Workflow
+    /// like any other event. A message that arrives while the model gives its answer is taken
+    /// after it, and the agent answers again. Workflow
     /// members and transfer targets of the run share its queue; `ParallelAgent` branches do
     /// not take it, so a message sent during a fan-out waits for the first safe point after
     /// the join. With several runs in flight for `identity`, the most recently started one
@@ -2516,8 +2653,8 @@ impl Runner {
     /// once the runner saves the message's event, or to
     /// [`SteerOutcome::Returned`](ddk_core::SteerOutcome::Returned) with the message as sent
     /// when the run ends first — it finished, failed, was frozen or interrupted, reached
-    /// `max_iterations` or held a call. Send a returned message as the session's next message,
-    /// which the runner screens as it screens any.
+    /// `max_iterations`, held a call or was ended by a tool. Send a returned message as the
+    /// session's next message, which the runner screens as it screens any.
     ///
     /// # Errors
     ///
@@ -2552,6 +2689,41 @@ impl Runner {
         &self,
         identity: &ddk_core::AdkIdentity,
         content: Content,
+    ) -> Result<ddk_core::SteerReceipt> {
+        self.steer_with(identity, content, ddk_core::MessagePriority::Next).await
+    }
+
+    /// Sends `content` to the run in flight for `identity`, to be read
+    /// [when](ddk_core::MessagePriority) `priority` says. [`steer`](Self::steer) sends a
+    /// `Next` message.
+    ///
+    /// | Priority | What happens |
+    /// |---|---|
+    /// | `Now` | An agent inside the run that can be broken off, such as one that is a step of a graph, goes on with the message at once. When there is none, the run is interrupted, as by [`interrupt_identity`](Self::interrupt_identity), and the message is returned. |
+    /// | `Next` | As [`steer`](Self::steer) says. |
+    /// | `Later` | Something inside the run that asks the user for a message, such as a node of a graph, takes it. Otherwise it is returned when the run ends. |
+    ///
+    /// A returned message is the session's next message, whatever its priority was.
+    ///
+    /// # Errors
+    ///
+    /// As [`steer`](Self::steer). A message that is refused interrupts nothing.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let message = Content::new("user").with_text("stop, that is the wrong folder");
+    /// let receipt = runner.steer_with(&identity, message, MessagePriority::Now).await?;
+    /// if let SteerOutcome::Returned(message) = receipt.outcome().await? {
+    ///     // The run was broken off for it.
+    ///     let _next_turn = runner.run(identity.user_id.clone(), identity.session_id.clone(), message);
+    /// }
+    /// ```
+    pub async fn steer_with(
+        &self,
+        identity: &ddk_core::AdkIdentity,
+        content: Content,
+        priority: ddk_core::MessagePriority,
     ) -> Result<ddk_core::SteerReceipt> {
         ddk_core::validate_steering_message(&content)?;
         let run = {
@@ -2610,7 +2782,8 @@ impl Runner {
         };
         let screened = self.root_agent.screen_user_input(&screening).await?;
         let input_screened = screened.is_some();
-        let receipt = run.inbox.push(
+        let receipt = run.inbox.push_as(
+            priority,
             content,
             screened.unwrap_or(screening),
             identity.user_id.as_ref(),
@@ -2620,6 +2793,7 @@ impl Runner {
             session.id = %identity.session_id,
             steer.id = receipt.steer_id(),
             steer.sequence = receipt.sequence(),
+            steer.priority = ?priority,
             "steering message queued"
         );
         Ok(receipt)
@@ -2979,7 +3153,7 @@ async fn cancel_matching(
 
 #[cfg(test)]
 mod in_flight_tests {
-    use super::InFlightCalls;
+    use super::InFlight;
     use ddk_core::{Content, Event, FunctionResponseData, Part};
     use serde_json::json;
 
@@ -3009,7 +3183,7 @@ mod in_flight_tests {
 
     #[test]
     fn only_unanswered_calls_are_answered_once_each() {
-        let mut in_flight = InFlightCalls::default();
+        let mut in_flight = InFlight::default();
         in_flight.observe(&event(
             "agent",
             "model",
@@ -3021,7 +3195,7 @@ mod in_flight_tests {
         partial.llm_response.partial = true;
         in_flight.observe(&partial);
 
-        let answered = in_flight.answer_interrupted();
+        let answered = in_flight.close_interrupted(super::RUN_CANCELLED);
 
         assert_eq!(answered.len(), 1, "one event per author, branch, and invocation");
         assert_eq!(answered[0].author, "agent");
@@ -3037,7 +3211,8 @@ mod in_flight_tests {
             })
             .collect();
         assert_eq!(answered_calls, [("pay", Some("c1")), ("notify", None)]);
-        assert!(in_flight.answer_interrupted().is_empty(), "calls are answered once");
+        let again = in_flight.close_interrupted(super::RUN_CANCELLED);
+        assert!(again.is_empty(), "calls are answered once");
     }
 
     fn answered(name: &str, id: &str, response: serde_json::Value, status: &str) -> Part {
@@ -3048,14 +3223,83 @@ mod in_flight_tests {
         }
     }
 
+    /// Two calls of one turn, the first of which waits for a decision.
+    fn held_and_running() -> InFlight {
+        let mut in_flight = InFlight::default();
+        let calls = vec![call("pay", Some("c1")), call("ship", Some("c2"))];
+        in_flight.observe(&event("agent", "model", calls));
+        let held = ddk_core::confirmation_pending_response("'pay' requires confirmation");
+        in_flight.observe(&event("agent", "function", vec![answered("pay", "c1", held, "held")]));
+        in_flight
+    }
+
+    #[test]
+    fn a_held_call_nobody_was_asked_about_did_not_run() {
+        let closed = held_and_running().close_interrupted(super::RUN_CANCELLED);
+        let parts = closed[0].content().unwrap().parts.clone();
+        let refusal = "not run: the run was cancelled before the call was decided on";
+        assert_eq!(parts[0], answered("pay", "c1", json!({ "error": refusal }), "not_run"));
+        assert_eq!(
+            parts[1].tool_result_status(),
+            Some(ddk_core::ToolResultStatus::OutcomeUnknown),
+            "nobody knows about the other"
+        );
+    }
+
+    #[test]
+    fn a_call_somebody_was_asked_about_stays_open() {
+        let mut in_flight = held_and_running();
+        let request =
+            |id| ddk_core::ToolConfirmationRequest::new("pay", json!({})).with_function_call_id(id);
+        for asked in ["c0", "c1"] {
+            let mut question = event("agent", "model", vec![]);
+            question.actions.tool_confirmation = Some(request(asked));
+            in_flight.observe(&question);
+        }
+        let closed = in_flight.close_interrupted(super::RUN_CANCELLED);
+        let results = closed[0].tool_results();
+        assert_eq!((closed.len(), results.len(), results[0].name), (1, 1, "ship"));
+    }
+
+    #[test]
+    fn an_unfinished_answer_is_kept_as_far_as_it_came() {
+        let piece = |id: &str, author: &str, text: &str| {
+            let mut piece = event(author, "model", vec![Part::Text { text: text.to_string() }]);
+            piece.id = id.to_string();
+            piece.llm_response.partial = true;
+            piece
+        };
+        let mut in_flight = InFlight::default();
+        for (id, author, text) in [
+            ("e1", "agent", "Let"),
+            ("e2", "helper", "Mean"),
+            ("e1", "agent", " me"),
+            ("e2", "helper", "while"),
+            ("e3", "quiet", "\n"),
+        ] {
+            in_flight.observe(&piece(id, author, text));
+        }
+        in_flight.observe(&Event::tool_progress("inv-1", "tool", "c1", "stdout", "building"));
+        // The whole answer takes the place of its pieces.
+        in_flight.observe(&event("helper", "model", vec![Part::Text { text: "Done".into() }]));
+
+        let closed = in_flight.close_interrupted(super::RUN_CANCELLED);
+        assert_eq!(closed.len(), 1, "{closed:?}");
+        let kept = &closed[0];
+        assert_eq!((kept.id.as_str(), kept.author.as_str()), ("e1", "agent"));
+        assert_eq!(kept.content(), Some(&Content::new("model").with_text("Let me")));
+        assert!(kept.llm_response.interrupted && !kept.llm_response.partial);
+        assert!(in_flight.close_interrupted(super::RUN_CANCELLED).is_empty(), "once");
+    }
+
     /// #1006 left the runner's answers without a status, so a cancelled call read as the
     /// tool's own result.
     #[test]
     fn a_cancelled_runs_calls_are_answered_with_an_unknown_outcome() {
-        let mut in_flight = InFlightCalls::default();
+        let mut in_flight = InFlight::default();
         in_flight.observe(&event("agent", "model", vec![call("pay", Some("c1"))]));
 
-        let answered_events = in_flight.answer_interrupted();
+        let answered_events = in_flight.close_interrupted(super::RUN_CANCELLED);
 
         let parts = answered_events[0].llm_response.content.clone().unwrap().parts;
         assert_eq!(
@@ -3126,7 +3370,7 @@ mod in_flight_tests {
             ),
         ];
         for (record, response, status) in cases {
-            let mut in_flight = InFlightCalls::default();
+            let mut in_flight = InFlight::default();
             in_flight.observe(&event("agent", "model", vec![call("pay", Some("c1"))]));
             let answered_events = in_flight
                 .answer_with(|call| super::recovered_call_response(&call.name, record.clone()));

@@ -30,6 +30,8 @@ async fn run(agent: Arc<dyn Agent>, sessions: Arc<dyn SessionService>) -> ddk_co
 
 会话要先用 `SessionService::create` 创建。
 
+运行期间，`Runner::steer_with` 把用户的新消息交给它，优先级决定什么时候读：`Now` 立刻打断，`Next` 在下一次请求模型之前，`Later` 留到回答之后。运行结束时还没有被读到的消息原样退回，由宿主作为下一轮发送。`Runner::interrupt` 打断运行，已经说出的部分和每个未完成调用的结果都留在会话里。
+
 | Feature | 作用 |
 | --- | --- |
 | `plugins`（默认） | [ddk-plugin](../ddk-plugin) 插件 |

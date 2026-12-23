@@ -7,17 +7,19 @@ use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
 use data_graph::shape::NodeKind;
+use data_graph::state::StateSchema;
 use data_graph::{GraphError, Node, NodeContext, NodeOutput, State, StreamEvent};
 use ddk_core::{
-    Agent, Content, ErrorCategory, Event, EventTextDeltas, InvocationContext, Part, RunConfig,
-    ToolGate,
+    Agent, Content, ErrorCategory, Event, EventTextDeltas, Interruptible, InvocationContext, Part,
+    RunConfig, SteeringInbox, SteeringMessage, ToolConfirmationRequest, ToolGate,
 };
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::GraphCaller;
-use super::session::{NodeInvocation, held_calls, node_session};
+use super::messages::{Message, check_channel};
+use super::session::{Activation, NodeInvocation, held_calls};
 
 type Result<T> = data_graph::Result<T>;
 type InputMapper = Box<dyn Fn(&State) -> Result<Vec<Content>> + Send + Sync>;
@@ -38,7 +40,26 @@ pub(super) const HELD_CALLS: &str = "toolConfirmations";
 /// side. An agent that transfers to one of its sub-agents hands the step over to it.
 ///
 /// Every run of the node is a conversation of its own: what an agent should remember between
-/// runs belongs in the graph's state.
+/// runs belongs in the graph's state. A [chat](Self::chat) node keeps the whole conversation
+/// there.
+///
+/// # Messages from the user
+///
+/// The user may write while the agent works. Those messages wait in the one queue of the run,
+/// whichever agents work in it, and an agent takes them there only when its node
+/// [says so](Self::with_messages). Otherwise nothing takes them that works for the agent, such
+/// as a graph it calls. Their [priority](ddk_core::MessagePriority) says when:
+///
+/// | Priority | What happens |
+/// |---|---|
+/// | `Now` | The agent is broken off and goes on with the message as a new turn. It keeps what it had said. A tool call that was running may have taken effect, and its model is told so. |
+/// | `Next` | The agent reads the message before its next request to its model, or answers it after the answer it is giving. |
+/// | `Later` | The node leaves it to a [`UserNode`](super::UserNode), or to the caller's next turn. |
+///
+/// What an agent took is added to a channel, so it reaches the nodes after it like everything
+/// else in a graph. A message no agent took waits for the next one that takes messages, and in
+/// the end for the agent that called the graph. Of nodes that run side by side, let one take
+/// messages: a message goes to whichever is first.
 ///
 /// # Tools
 ///
@@ -74,13 +95,24 @@ pub struct AgentNode {
     name: String,
     agent: Arc<dyn Agent>,
     input: Input,
-    output: OutputMapper,
+    output: Output,
+    /// The list channel for the messages the agent takes while it works, if it takes any.
+    messages: Option<String>,
     goto: Option<GotoMapper>,
 }
 
 enum Input {
-    Channel(String),
+    Prompt(String),
+    /// A list channel with all that was said.
+    Conversation(String),
     Mapper(InputMapper),
+}
+
+enum Output {
+    Reply(String),
+    /// The list channel the conversation is in.
+    Conversation(String),
+    Mapper(OutputMapper),
 }
 
 /// What a node that waits for a decision continues from, kept in the graph's checkpoint.
@@ -88,7 +120,7 @@ enum Input {
 struct Paused {
     /// The agent whose call waits.
     agent: String,
-    conversation: Vec<Content>,
+    conversation: Vec<Message>,
     events: Vec<Event>,
 }
 
@@ -107,16 +139,78 @@ impl AgentNode {
         input: impl Into<String>,
         output: impl Into<String>,
     ) -> Self {
-        let output = output.into();
         Self {
             name: name.into(),
             agent,
-            input: Input::Channel(input.into()),
-            output: Box::new(move |events| {
-                Ok(HashMap::from([(output.clone(), json!(reply(events)))]))
-            }),
+            input: Input::Prompt(input.into()),
+            output: Output::Reply(output.into()),
+            messages: None,
             goto: None,
         }
+    }
+
+    /// A node named `name` whose `agent` goes on with the conversation in the list channel
+    /// `messages`, and adds to it what it says and does, and the
+    /// [messages](Self::with_messages) it takes from its user while it works.
+    ///
+    /// Several nodes may share the channel: each agent reads what the others said as theirs.
+    /// The channel keeps all of it. An agent whose model cannot take in that much starts from
+    /// a summary of the older part, which it writes anew each time the node runs.
+    ///
+    /// A message is a [`Content`] as JSON. Nodes that run no agent may also write one as text,
+    /// which the user said, or with a `content` in place of the parts:
+    ///
+    /// ```json
+    /// { "role": "user", "parts": [{ "text": "What does it cost?" }] }
+    /// { "role": "model", "author": "assistant", "parts": [{ "text": "Four euros." }] }
+    /// { "role": "assistant", "content": "Four euros." }
+    /// "And for two?"
+    /// ```
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use data_graph::state::StateSchema;
+    /// use data_graph::{DataGraph, END, START};
+    /// use ddk_agent::graph::AgentNode;
+    /// # use std::sync::Arc;
+    /// # fn build(planner: Arc<dyn ddk_core::Agent>, critic: Arc<dyn ddk_core::Agent>)
+    /// #     -> data_graph::Result<DataGraph> {
+    /// DataGraph::builder("plan")
+    ///     .state_schema(StateSchema::builder().list_channel("messages").build())
+    ///     .node(AgentNode::chat("plan", planner, "messages"))
+    ///     .node(AgentNode::chat("review", critic, "messages"))
+    ///     .edge(START, "plan")
+    ///     .edge("plan", "review")
+    ///     .edge("review", END)
+    ///     .build()
+    /// # }
+    /// ```
+    pub fn chat(
+        name: impl Into<String>,
+        agent: Arc<dyn Agent>,
+        messages: impl Into<String>,
+    ) -> Self {
+        let messages = messages.into();
+        Self {
+            name: name.into(),
+            agent,
+            input: Input::Conversation(messages.clone()),
+            output: Output::Conversation(messages.clone()),
+            messages: Some(messages),
+            goto: None,
+        }
+    }
+
+    /// Lets the agent take the [messages](Self#messages-from-the-user) its user sends while it
+    /// works, and adds each one it took to the list channel `channel`.
+    ///
+    /// An [output mapper](Self::with_output) that writes the channel itself finds them among
+    /// the events, as the user's.
+    #[must_use]
+    pub fn with_messages(mut self, channel: impl Into<String>) -> Self {
+        self.messages = Some(channel.into());
+        self
     }
 
     /// Builds the conversation the agent answers from the graph's state, in place of the
@@ -137,7 +231,7 @@ impl AgentNode {
     where
         F: Fn(&[Event]) -> Result<HashMap<String, Value>> + Send + Sync + 'static,
     {
-        self.output = Box::new(mapper);
+        self.output = Output::Mapper(Box::new(mapper));
         self
     }
 
@@ -156,16 +250,27 @@ impl AgentNode {
         GraphError::NodeExecutionFailed { node: self.name.clone(), message: message.into() }
     }
 
-    fn conversation(&self, state: &State) -> Result<Vec<Content>> {
+    fn conversation(&self, state: &State) -> Result<Vec<Message>> {
         match &self.input {
-            Input::Channel(channel) => match state.get(channel) {
-                Some(Value::String(prompt)) => Ok(vec![Content::new("user").with_text(prompt)]),
+            Input::Prompt(channel) => match state.get(channel) {
+                Some(Value::String(prompt)) => {
+                    Ok(vec![Content::new("user").with_text(prompt).into()])
+                }
                 _ => Err(self.error(format!("expected text in input channel '{channel}'"))),
             },
+            Input::Conversation(channel) => {
+                let messages = Message::read(state.get(channel).unwrap_or(&Value::Null))
+                    .map_err(|reason| self.error(format!("in channel '{channel}', {reason}")))?;
+                if messages.is_empty() {
+                    Err(self.error(format!("nobody has said anything in channel '{channel}'")))
+                } else {
+                    Ok(messages)
+                }
+            }
             Input::Mapper(mapper) => {
                 let conversation = mapper(state)?;
                 if conversation.last().is_some_and(|last| last.role == "user") {
-                    Ok(conversation)
+                    Ok(conversation.into_iter().map(Message::from).collect())
                 } else {
                     Err(self.error("the agent's input does not end on a user message"))
                 }
@@ -173,10 +278,31 @@ impl AgentNode {
         }
     }
 
+    /// What the `events` of its agents change in the graph's state.
+    fn updates(&self, events: &[Event]) -> Result<HashMap<String, Value>> {
+        let mut updates = match &self.output {
+            Output::Reply(channel) => HashMap::from([(channel.clone(), json!(reply(events)))]),
+            Output::Conversation(channel) => {
+                HashMap::from([(channel.clone(), json!(Message::of_events(events)))])
+            }
+            Output::Mapper(mapper) => mapper(events)?,
+        };
+        if let Some(channel) = &self.messages
+            && !updates.contains_key(channel)
+        {
+            let mut taken = Message::of_events(events);
+            taken.retain(Message::is_users);
+            if !taken.is_empty() {
+                updates.insert(channel.clone(), json!(taken));
+            }
+        }
+        Ok(updates)
+    }
+
     fn run<'a>(
         &'a self,
         ctx: &'a NodeContext,
-        conversation: Vec<Content>,
+        conversation: Vec<Message>,
     ) -> impl Stream<Item = Result<Step>> + Send + 'a {
         async_stream::try_stream! {
             let caller = ctx
@@ -189,27 +315,25 @@ impl AgentNode {
             };
             let conversation =
                 paused.as_ref().map_or(conversation, |paused| paused.conversation.clone());
-            let session = node_session(&caller, self.agent.name(), &ctx.state, &conversation)
-                .await
-                .map_err(|error| self.failed(&caller, error))?;
-            let session = Arc::new(session);
-            let given = session.events_len();
+            let mut work =
+                Activation::new(&self.name, &caller, self.agent.name(), &ctx.state, &conversation)
+                    .await
+                    .map_err(|error| self.failed(&caller, error))?;
             let mut agent = Arc::clone(&self.agent);
-            let mut user_content =
-                conversation.last().cloned().unwrap_or_else(|| Content::new("user"));
-            let resumed = paused.is_some();
+            let mut user_content = Message::asked(&conversation);
+            let mut resumed = paused.is_some();
             if let Some(paused) = paused {
                 agent = find_agent(&self.agent, &paused.agent)
                     .ok_or_else(|| self.error(format!("agent '{}' is gone", paused.agent)))?;
-                for event in paused.events {
-                    session.apply_state_delta(&event.actions.state_delta);
-                    session.append_event(event);
-                }
+                work.restore(paused.events);
                 // The run that brings a decision brings no message.
                 user_content = Content::new("user");
             }
 
-            let id = format!("graph-node-{}", uuid::Uuid::new_v4());
+            let inbox = self.messages.as_ref().and(caller.inbox.clone());
+            let at_work = inbox.as_ref().map(SteeringInbox::interruptible);
+            let new_turn = || format!("graph-node-{}", uuid::Uuid::new_v4());
+            let mut id = new_turn();
             let mut deltas = EventTextDeltas::default();
             let mut transfers = 0;
             loop {
@@ -217,50 +341,66 @@ impl AgentNode {
                     run_config: caller.agent_config(agent.as_ref()),
                     caller: Arc::clone(&caller),
                     agent: Arc::clone(&agent),
-                    session: Arc::clone(&session),
+                    session: Arc::clone(&work.session),
                     user_content: user_content.clone(),
+                    inbox: inbox.clone(),
                     id: id.clone(),
                     // The same when the node resumes, and different in the next pass of a loop.
                     edge: format!("{}/{}@{}", ctx.config.thread_id, self.name, ctx.step),
                     graph: ctx.config.clone(),
                     ended: AtomicBool::new(false),
+                    broken_off: AtomicBool::new(false),
                 });
                 // Without a decision there is nothing to continue with: the node keeps
                 // waiting, and its model is not asked again.
-                if resumed && transfers == 0 && !self.decided(&invocation).await? {
-                    let events = session.events_snapshot().split_off(given);
-                    yield self.pause(ctx, &caller, agent.name(), conversation, events)?;
+                if std::mem::take(&mut resumed) && !self.decided(&invocation, &mut work).await? {
+                    yield self.pause(ctx, &caller, agent.name(), conversation, work)?;
                     return;
                 }
                 let mut next = None;
                 let run = agent.run(Arc::clone(&invocation) as Arc<dyn InvocationContext>);
-                let mut events = unless_cancelled(ctx, run)
-                    .await?
-                    .map_err(|error| self.failed(&caller, error))?;
-                while let Some(event) = unless_cancelled(ctx, events.next()).await? {
-                    let event = event.map_err(|error| self.failed(&caller, error))?;
-                    ctx.report_progress();
-                    // What the node's own agents say, without the output of their tools or of
-                    // agents behind those.
-                    if event.tool_progress_stream().is_none()
-                        && find_agent(&self.agent, &event.author).is_some()
-                    {
-                        let text = deltas.push(&event).content().map(text_of).unwrap_or_default();
-                        if !text.is_empty() {
-                            yield Step::Text(text);
+                let urgent = match unless_stopped(ctx, at_work.as_ref(), run).await? {
+                    Err(messages) => messages,
+                    Ok(events) => {
+                        let mut events = events.map_err(|error| self.failed(&caller, error))?;
+                        loop {
+                            let event =
+                                match unless_stopped(ctx, at_work.as_ref(), events.next()).await? {
+                                    Err(messages) => break messages,
+                                    Ok(None) => break Vec::new(),
+                                    Ok(Some(event)) => event,
+                                };
+                            let event = event.map_err(|error| self.failed(&caller, error))?;
+                            ctx.report_progress();
+                            // What the node's own agents say, without the output of their tools
+                            // or of agents behind those.
+                            if event.tool_progress_stream().is_none()
+                                && find_agent(&self.agent, &event.author).is_some()
+                            {
+                                let text =
+                                    deltas.push(&event).content().map(text_of).unwrap_or_default();
+                                if !text.is_empty() {
+                                    yield Step::Text(text);
+                                }
+                            }
+                            next = event.actions.transfer_to_agent.clone();
+                            work.record(event).await;
+                            if next.is_some() {
+                                break Vec::new();
+                            }
                         }
                     }
-                    caller.forward(&self.name, &event).await;
-                    next = event.actions.transfer_to_agent.clone();
-                    if !event.llm_response.partial {
-                        session.apply_state_delta(&event.actions.state_delta);
-                        session.append_event(event);
-                    }
-                    if next.is_some() {
-                        break;
-                    }
+                };
+                if !urgent.is_empty() {
+                    tracing::debug!(node = %self.name, "the user's message breaks its agent off");
+                    user_content = work
+                        .break_off(&invocation, urgent)
+                        .await
+                        .map_err(|error| self.failed(&caller, error))?;
+                    ctx.report_progress();
+                    (id, transfers) = (new_turn(), 0);
+                    continue;
                 }
-                drop(events);
                 if invocation.is_cancelled() {
                     Err(GraphError::Cancelled)?;
                 }
@@ -274,13 +414,15 @@ impl AgentNode {
                     self.error(format!("'{}' transferred to unknown agent '{target}'", agent.name()))
                 })?;
             }
+            // From here on a message is for whoever works next.
+            drop(at_work);
 
-            let events = session.events_snapshot().split_off(given);
+            let events = work.events();
             if !held_calls(&events).is_empty() {
-                yield self.pause(ctx, &caller, agent.name(), conversation, events)?;
+                yield self.pause(ctx, &caller, agent.name(), conversation, work)?;
                 return;
             }
-            let updates = (self.output)(&events)?;
+            let updates = self.updates(&events)?;
             let goto = self.goto.as_ref().and_then(|goto| goto(&updates));
             let mut output = NodeOutput::new().with_updates(updates);
             if let Some(targets) = goto {
@@ -290,35 +432,47 @@ impl AgentNode {
                 let event = serde_json::to_value(event)?;
                 output = output.with_event(StreamEvent::custom(&self.name, "agent_event", event));
             }
+            work.report_messages();
             yield Step::Done(Box::new(output));
         }
     }
 
-    /// Whether one of the calls the node waits on has a decision now.
-    async fn decided(&self, invocation: &NodeInvocation) -> Result<bool> {
+    /// Whether one of the calls the node waits on has a decision now, and so runs.
+    async fn decided(&self, invocation: &NodeInvocation, work: &mut Activation) -> Result<bool> {
         let gate = ToolGate::for_context(invocation);
-        for request in held_calls(&invocation.session.events_snapshot()) {
-            if ddk_core::confirmation_decision_available(&gate, &request)
-                .await
-                .map_err(|error| self.failed(&invocation.caller, error))?
-            {
-                return Ok(true);
+        let mut decided = false;
+        for held in held_calls(&work.events()) {
+            let mut runs = false;
+            for request in &held.requests {
+                runs |= ddk_core::confirmation_decision_available(&gate, request)
+                    .await
+                    .map_err(|error| self.failed(&invocation.caller, error))?;
             }
+            if runs {
+                work.take_up(held);
+            }
+            decided |= runs;
         }
-        Ok(false)
+        Ok(decided)
     }
 
-    /// Stops the node at the calls of `events` that wait for a decision. The run that brings
+    /// Stops the node at the calls of `work` that wait for a decision. The run that brings
     /// one starts `agent` again.
     fn pause(
         &self,
         ctx: &NodeContext,
         caller: &GraphCaller,
         agent: &str,
-        conversation: Vec<Content>,
-        mut events: Vec<Event>,
+        conversation: Vec<Message>,
+        mut work: Activation,
     ) -> Result<Step> {
-        let requests = held_calls(&events);
+        let mut events = work.events();
+        let mut requests = Vec::<ToolConfirmationRequest>::new();
+        for request in held_calls(&events).into_iter().flat_map(|held| held.requests) {
+            if !requests.iter().any(|known| known.fingerprint() == request.fingerprint()) {
+                requests.push(request);
+            }
+        }
         for event in &mut events {
             // The provider's debug copies, which nothing continues from.
             event.provider_metadata.clear();
@@ -326,6 +480,7 @@ impl AgentNode {
         }
         let paused = Paused { agent: agent.to_string(), conversation, events };
         ctx.keep_for_resume(serde_json::to_value(paused)?)?;
+        work.report_messages();
         let tools: Vec<_> = requests.iter().map(|request| request.tool_name.as_str()).collect();
         let output = NodeOutput::interrupt_with_data(
             &format!("waiting for approval of {}", tools.join(", ")),
@@ -343,7 +498,7 @@ impl AgentNode {
         }
     }
 
-    async fn finish(&self, ctx: &NodeContext, conversation: Vec<Content>) -> Result<NodeOutput> {
+    async fn finish(&self, ctx: &NodeContext, conversation: Vec<Message>) -> Result<NodeOutput> {
         let run = self.run(ctx, conversation);
         futures::pin_mut!(run);
         while let Some(step) = run.next().await {
@@ -373,24 +528,33 @@ impl Node for AgentNode {
         true
     }
 
+    fn validate_against(&self, schema: &StateSchema) -> Result<()> {
+        let Some(channel) = &self.messages else { return Ok(()) };
+        if matches!(&self.output, Output::Reply(reply) if reply == channel) {
+            return Err(GraphError::InvalidGraph(format!(
+                "node '{}' writes its reply and the user's messages to channel '{channel}': a \
+                 node with one channel for both is an AgentNode::chat",
+                self.name
+            )));
+        }
+        check_channel(&self.name, channel, schema)
+    }
+
     fn will_act(&self, ctx: &NodeContext) -> Result<bool> {
         self.conversation(&ctx.state).map(|_| true)
     }
 
-    /// The prompt, or the conversation a mapper built.
+    /// The prompt, or the conversation.
     fn call_args(&self, ctx: &NodeContext) -> Option<Value> {
         match &self.input {
-            Input::Channel(channel) => ctx.get(channel).cloned(),
+            Input::Prompt(channel) | Input::Conversation(channel) => ctx.get(channel).cloned(),
             Input::Mapper(_) => serde_json::to_value(self.conversation(&ctx.state).ok()?).ok(),
         }
     }
 
     async fn run_call(&self, ctx: &NodeContext, args: Value) -> Result<NodeOutput> {
-        let conversation = match args {
-            Value::String(prompt) => vec![Content::new("user").with_text(prompt)],
-            args => serde_json::from_value(args)
-                .map_err(|error| self.error(format!("the approved input is not one: {error}")))?,
-        };
+        let conversation = Message::read(&args)
+            .map_err(|reason| self.error(format!("the approved input is not one: {reason}")))?;
         self.finish(ctx, conversation).await
     }
 
@@ -434,6 +598,24 @@ async fn unless_cancelled<T>(ctx: &NodeContext, future: impl Future<Output = T>)
     }
 }
 
+/// As [`unless_cancelled`], unless a message of the user breaks the agent off first: then the
+/// messages that did.
+async fn unless_stopped<T>(
+    ctx: &NodeContext,
+    at_work: Option<&Interruptible>,
+    future: impl Future<Output = T>,
+) -> Result<std::result::Result<T, Vec<SteeringMessage>>> {
+    unless_cancelled(ctx, async {
+        let Some(at_work) = at_work else { return Ok(future.await) };
+        tokio::select! {
+            biased;
+            messages = at_work.interrupted() => Err(messages),
+            done = future => Ok(done),
+        }
+    })
+    .await
+}
+
 /// The agent called `name` in the tree under `agent`.
 fn find_agent(agent: &Arc<dyn Agent>, name: &str) -> Option<Arc<dyn Agent>> {
     if agent.name() == name {
@@ -446,6 +628,9 @@ fn find_agent(agent: &Arc<dyn Agent>, name: &str) -> Option<Arc<dyn Agent>> {
 fn reply(events: &[Event]) -> Option<String> {
     let answer = events.iter().rev().find(|event| {
         event.is_final_response()
+            // The user's own words, and an answer they broke off, are none.
+            && event.author != "user"
+            && !event.llm_response.interrupted
             && event.content().is_some_and(|content| !content.parts.is_empty())
     })?;
     Some(text_of(answer.content()?)).filter(|text| !text.is_empty())

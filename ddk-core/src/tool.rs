@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in idempotency keys).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, names encoded in idempotency keys, the
+// run's messages for tools that run agents).
 use crate::{
     CallbackContext, Event, EventActions, LlmRequest, Memory, MemoryEntry, ReadonlyContext, Result,
     RunConfig, Session,
@@ -540,6 +541,14 @@ pub trait ToolContext: CallbackContext {
     /// Returns whether the parent invocation has been cancelled.
     fn is_cancelled(&self) -> bool {
         false
+    }
+
+    /// Returns the inbox of user messages sent to the run while it runs
+    /// ([`InvocationContext::steering_inbox`](crate::InvocationContext::steering_inbox)), for a
+    /// tool whose agents may take them while the calling agent waits, such as a graph. `None`,
+    /// the default, when the calling agent takes none.
+    fn steering_inbox(&self) -> Option<crate::SteeringInbox> {
+        None
     }
 
     /// Returns the request metadata inherited from the parent run

@@ -1,6 +1,7 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, message priorities).
 //! `Runner::steer` queues a screened message on the run in flight for an identity, and the
 //! receipt reports whether the runner saved it or handed it back when the run ended.
+//! `Runner::steer_with` says when the message is to be read.
 //!
 //! The agent here takes the run's steering inbox at one safe point, as `LlmAgent` does after
 //! a tool step; `ddk-agent/tests/steering_tests.rs` drives the real agents.
@@ -8,8 +9,8 @@
 use async_trait::async_trait;
 use ddk_core::{
     AdkError, AdkIdentity, Agent, AppName, Content, ErrorCategory, ErrorComponent, Event,
-    EventActions, EventCompaction, EventStream, InvocationContext, Part, Result, SessionId,
-    SteerOutcome, SteeringMarker, UserId,
+    EventActions, EventCompaction, EventStream, InvocationContext, MessagePriority, Part, Result,
+    SessionId, SteerOutcome, SteeringMarker, UserId,
 };
 use ddk_plugin::{Plugin, PluginConfig, PluginManager};
 use ddk_runner::{Runner, RunnerInvocation};
@@ -93,6 +94,50 @@ impl Agent for SafePointAgent {
     }
 }
 
+/// Says "Let me", and gets no further unless an urgent message can break it `off`: then it
+/// goes on with that.
+struct BusyAgent {
+    gate: Arc<Gate>,
+    off: bool,
+}
+
+#[async_trait]
+impl Agent for BusyAgent {
+    fn name(&self) -> &str {
+        "agent"
+    }
+
+    fn description(&self) -> &str {
+        "never finishes its answer"
+    }
+
+    fn sub_agents(&self) -> &[Arc<dyn Agent>] {
+        &[]
+    }
+
+    async fn run(&self, ctx: Arc<dyn InvocationContext>) -> Result<EventStream> {
+        let gate = self.gate.clone();
+        let at_work = ctx.steering_inbox().filter(|_| self.off).map(|inbox| inbox.interruptible());
+        Ok(Box::pin(async_stream::stream! {
+            let mut answer = Event::new(ctx.invocation_id());
+            answer.author = "agent".to_string();
+            answer.llm_response.partial = true;
+            for piece in ["Let", " me"] {
+                answer.set_content(Content::new("model").with_text(piece));
+                yield Ok(answer.clone());
+            }
+            gate.entered.notify_one();
+            let Some(at_work) = at_work else { return std::future::pending().await };
+            for message in at_work.interrupted().await {
+                yield Ok(message.to_event(ctx.invocation_id(), ctx.branch()));
+            }
+            answer.llm_response.partial = false;
+            answer.set_content(Content::new("model").with_text("done"));
+            yield Ok(answer);
+        }))
+    }
+}
+
 struct Harness {
     runner: Arc<Runner>,
     sessions: Arc<InMemorySessionService>,
@@ -108,6 +153,22 @@ async fn harness_with(
     plugins: Option<PluginManager>,
     compaction: Option<ddk_core::EventsCompactionConfig>,
 ) -> Harness {
+    let gate = Arc::new(Gate::default());
+    let agent = Arc::new(SafePointAgent { gate: gate.clone(), takes });
+    harness_of(agent, gate, plugins, compaction).await
+}
+
+async fn busy(off: bool) -> Harness {
+    let gate = Arc::new(Gate::default());
+    harness_of(Arc::new(BusyAgent { gate: gate.clone(), off }), gate, None, None).await
+}
+
+async fn harness_of(
+    agent: Arc<dyn Agent>,
+    gate: Arc<Gate>,
+    plugins: Option<PluginManager>,
+    compaction: Option<ddk_core::EventsCompactionConfig>,
+) -> Harness {
     let sessions = Arc::new(InMemorySessionService::new());
     for user in ["alice", "bob"] {
         sessions
@@ -120,10 +181,9 @@ async fn harness_with(
             .await
             .unwrap();
     }
-    let gate = Arc::new(Gate::default());
     let mut builder = Runner::builder()
         .app_name(APP)
-        .agent(Arc::new(SafePointAgent { gate: gate.clone(), takes }) as Arc<dyn Agent>)
+        .agent(agent)
         .session_service(sessions.clone() as Arc<dyn SessionService>);
     if let Some(manager) = plugins {
         builder = builder.plugin_manager(Arc::new(manager));
@@ -242,6 +302,77 @@ async fn a_message_no_safe_point_takes_is_returned_when_the_run_ends() {
 
     assert_eq!(receipt.outcome().await.unwrap(), SteerOutcome::Returned(message));
     assert!(steering_events(&h.saved("alice").await).is_empty());
+}
+
+/// Who said what, as saved.
+fn said(events: &[Event]) -> Vec<(&str, String)> {
+    let text = |event: &Event| {
+        event.content().iter().flat_map(|content| &content.parts).filter_map(Part::text).collect()
+    };
+    events.iter().map(|event| (event.author.as_str(), text(event))).collect()
+}
+
+#[tokio::test]
+async fn an_urgent_message_breaks_off_the_agent_that_can_go_on_with_it() {
+    let h = busy(true).await;
+    let run = h.start_waiting("alice").await;
+    let message = Content::new("user").with_text("wrong folder");
+    let receipt =
+        h.runner.steer_with(&identity("alice"), message, MessagePriority::Now).await.unwrap();
+    h.finish(run).await;
+
+    let saved = h.saved("alice").await;
+    let turn = [("user", "go"), ("user", "wrong folder"), ("agent", "done")];
+    assert_eq!(said(&saved), turn.map(|(who, what)| (who, what.to_string())));
+    assert_eq!(
+        receipt.outcome().await.unwrap(),
+        SteerOutcome::Delivered { event_id: saved[1].id.clone() }
+    );
+}
+
+#[tokio::test]
+async fn an_urgent_message_nobody_can_take_breaks_off_the_run() {
+    let h = busy(false).await;
+    let run = h.start_waiting("alice").await;
+    let message = Content::new("user").with_text("wrong folder");
+    let receipt = h
+        .runner
+        .steer_with(&identity("alice"), message.clone(), MessagePriority::Now)
+        .await
+        .unwrap();
+    let yielded = h.finish(run).await;
+
+    assert_eq!(receipt.outcome().await.unwrap(), SteerOutcome::Returned(message));
+    // The session keeps what the user has read of the answer, once, and as unfinished.
+    let saved = h.saved("alice").await;
+    assert_eq!(said(&saved), [("user", "go".to_string()), ("agent", "Let me".to_string())]);
+    assert!(saved[1].llm_response.interrupted);
+    let last = yielded.last().unwrap();
+    assert_eq!((&last.id, last.llm_response.partial), (&yielded[0].id, false));
+}
+
+#[tokio::test]
+async fn an_urgent_message_that_is_refused_breaks_nothing_off() {
+    let h = harness(true, None).await;
+    let run = h.start_waiting("alice").await;
+    let message = Content::new("user").with_text("blocked: drop everything");
+    let refused = h.runner.steer_with(&identity("alice"), message, MessagePriority::Now).await;
+    assert_eq!(refused.unwrap_err().code, "test.blocked");
+    assert_eq!(said(&h.finish(run).await), [("agent", "done".to_string())]);
+}
+
+#[tokio::test]
+async fn a_message_for_later_is_returned_when_the_run_ends() {
+    let h = harness(true, None).await;
+    let run = h.start_waiting("alice").await;
+    let message = Content::new("user").with_text("then the report");
+    let receipt = h
+        .runner
+        .steer_with(&identity("alice"), message.clone(), MessagePriority::Later)
+        .await
+        .unwrap();
+    assert_eq!(said(&h.finish(run).await), [("agent", "done".to_string())]);
+    assert_eq!(receipt.outcome().await.unwrap(), SteerOutcome::Returned(message));
 }
 
 #[tokio::test]

@@ -53,6 +53,10 @@ chrono = { version = "0.4.44", features = ["serde"] }
 tokio-util = "0.7"
 
 [[test]]
+name = "graph_messages_tests"
+required-features = ["graph"]
+
+[[test]]
 name = "graph_tests"
 required-features = ["graph"]
 

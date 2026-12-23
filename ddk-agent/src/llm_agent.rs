@@ -1,5 +1,6 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, an ID of its own for each call, several
-// compactions for a request that stays too long).
+// compactions for a request that stays too long, messages taken before every model call and
+// after an answer).
 use async_stream::stream;
 use async_trait::async_trait;
 use ddk_core::audit_log::{AuditActor, AuditRecordDraft, AuditRecordKind, AuditRecordOutcome};
@@ -492,6 +493,7 @@ impl PromptConfig {
                     content.role == "user"
                         && !ddk_core::history::is_other_agent_context(content)
                         && !ddk_core::history::is_system_notice(content)
+                        && !ddk_core::is_mid_turn_content(content)
                 })
             };
             match own {
@@ -540,6 +542,7 @@ impl PromptConfig {
                         && content.carries_user_input()
                         && !ddk_core::history::is_other_agent_context(content)
                         && !ddk_core::history::is_system_notice(content)
+                        && !ddk_core::is_mid_turn_content(content)
                 };
                 match earliest_held {
                     Some(call) => {
@@ -2267,6 +2270,10 @@ impl ToolContext for AgentToolContext {
 
     fn is_cancelled(&self) -> bool {
         self.parent_ctx.is_cancelled()
+    }
+
+    fn steering_inbox(&self) -> Option<ddk_core::SteeringInbox> {
+        self.parent_ctx.steering_inbox()
     }
 
     fn request_metadata(&self) -> HashMap<String, serde_json::Value> {
@@ -4035,8 +4042,6 @@ impl Agent for LlmAgent {
             // The run ends once its held calls and a person's call are dealt with: a resumed
             // call ended the turn, or one was held again.
             let mut ends_here = false;
-            // Set by each tool step, so the next model call is preceded by a safe point.
-            let mut steering_due = false;
             {
                 let gate = ToolGate::for_context(ctx.as_ref());
                 for held in ctx.session().held_tool_calls(&agent_name, ctx.branch()) {
@@ -4209,7 +4214,6 @@ impl Agent for LlmAgent {
                     tool_map = refreshed_tools.map;
                     tool_declarations = refreshed_tools.declarations;
                     valid_transfer_targets = refreshed_tools.transfer_targets;
-                    steering_due = true;
                 }
             }
 
@@ -4331,6 +4335,10 @@ impl Agent for LlmAgent {
             let mut rejected_as_too_long: Option<ddk_core::AdkError> = None;
             let mut rejections = 0;
             let mut call_ids = CallIds::default();
+            // Set when the provider paused its turn, which goes on with nothing in between.
+            let mut paused_turn = false;
+            // Set when the agent has answered and goes on for a message that waits.
+            let mut answered = false;
 
             'model_calls: loop {
                 // Cooperative cancellation: exit before starting another turn
@@ -4358,17 +4366,22 @@ impl Agent for LlmAgent {
                 // request is not built yet, so a steering message lands after them. It is taken
                 // only once the checks above pass, so a run they end returns its queued
                 // messages to their senders instead of saving one no model call will carry.
-                if std::mem::take(&mut steering_due)
+                if !std::mem::take(&mut paused_turn)
                     && let Some(inbox) = ctx.steering_inbox()
                 {
-                    for message in inbox.drain() {
+                    let messages = inbox.drain();
+                    // Its sender took back what the agent went on for.
+                    if std::mem::take(&mut answered) && messages.is_empty() {
+                        break;
+                    }
+                    for message in messages {
                         tracing::debug!(
                             agent.name = %agent_name,
                             steer.id = %message.marker.steer_id,
                             "steering message added to the history"
                         );
                         yield Ok(message.to_event(&invocation_id, ctx.branch()));
-                        conversation_history.push(message.content);
+                        conversation_history.push(message.for_model());
                     }
                 }
 
@@ -5221,6 +5234,7 @@ impl Agent for LlmAgent {
                 // Native server tools can pause a turn without calling a client
                 // tool. Continue through this same bounded, cancellable loop.
                 if !has_function_calls && continues_turn {
+                    paused_turn = true;
                     continue;
                 }
 
@@ -5311,6 +5325,20 @@ impl Agent for LlmAgent {
                             ctx.run_config().trace_payload_max_bytes,
                         );
                         tracing::Span::current().record("gcp.vertex.agent.llm_response", &response_json);
+                    }
+
+                    // ===== A MESSAGE DURING THE ANSWER =====
+                    // One that arrived too late for the last request gets an answer of its own,
+                    // unless a limit would turn the answer that was given into an error.
+                    if iteration < max_iterations
+                        && !ctx.is_cancelled()
+                        && ctx.run_config().check_governance().is_ok()
+                        && budget_tracker.as_ref().is_none_or(|tracker| tracker.allows_model_call())
+                        && ctx.steering_inbox().is_some_and(|inbox| inbox.has_next())
+                    {
+                        answered = true;
+                        schema_retry_count = 0;
+                        continue;
                     }
 
                     tracing::info!(agent.name = %agent_name, "Agent execution complete");
@@ -5636,7 +5664,6 @@ impl Agent for LlmAgent {
                     tool_map = refreshed_tools.map;
                     tool_declarations = refreshed_tools.declarations;
                     valid_transfer_targets = refreshed_tools.transfer_targets;
-                    steering_due = true;
                 }
 
                 // If all function calls were from long-running tools, we need ONE more model call

@@ -58,20 +58,40 @@ fn review_tool(reviewer: Arc<dyn Agent>) -> data_graph::Result<GraphTool> {
 - 工具调用需要确认、受治理节点等待批准，或节点用 interrupt 提问时，图把状态存进检查点后停下，`GraphTool` 的这次调用随之挂起。得到决定后从停下的位置继续，执行过的工具调用不会重做。这样的图需要 checkpointer。
 - 一次调用结束后，它的检查点随即删除。挂起的调用保留检查点，直到得到决定并执行完。
 - 宿主也可以不经过 agent 直接运行图，用 `GraphCaller` 说明这次运行代表谁。
-- `AgentNode` 是有状态节点，超时或失败后不会自动重跑。每次执行都是一段独立的对话，要跨次记住的内容放在图的状态里。
+- `AgentNode` 是有状态节点，超时或失败后不会自动重跑。每次执行都是一段独立的对话，要跨次记住的内容放在图的状态里。`AgentNode::chat` 把整段对话放在一个列表 channel 里，多个 agent 可以共用。对话超出模型的上下文时，agent 先总结较早的部分再继续，channel 里仍保留全部。
+
+### 用户的消息
+
+图里的节点通过 channel 交流，人也一样。人在终端或界面上说的话进入这次运行唯一的消息队列，由节点取出并写进 channel：
+
+```text
+终端、界面 ──> 运行的消息队列 ──> UserNode ──> messages channel <──> AgentNode
+                      └────────── agent 工作时 ─────────────────────────┘
+```
+
+- `UserNode` 是人在图里的位置。图走到它时，它取走最紧急的消息；没有消息时图停下来提问，答复就是消息。
+- `AgentNode::chat` 和设置了 `with_messages` 的 `AgentNode` 在 agent 工作时取消息。其他 `AgentNode` 里的 agent 以及它们调用的图都不取。
+- 队列由 `Runner::steer_with` 填入。宿主直接运行图时，把自己的 `SteeringInbox` 交给 `GraphCaller::with_messages`，见 [terminal.rs](../lingxi-graph/examples/terminal.rs)。
+
+| `MessagePriority` | agent 正在工作时 |
+| --- | --- |
+| `Now` | 打断它，它带着这条消息开始新的一轮。已经说出的部分保留，被打断的工具调用标明可能已经生效 |
+| `Next` | 下一次请求模型之前读到。如果正在回答，答完接着处理 |
+| `Later` | 不打扰它，留给 `UserNode` 或下一轮 |
 
 ## 与上游的差异
 
 - 没有搬过来的部分：护栏、团队协作、CodeAct、编码工具，以及由定时器和文件变化触发的 agent。检查输入输出可以用 `ddk_core::InvocationHooks`，限制工具用 `ToolPolicy`。
 - 模型重复使用同一个调用 ID，或者没有给出 ID 时，agent 换成或补上新的 ID，每个调用都会执行并得到自己的结果。上游把 ID 相同的第二个调用当作已经执行过。
 - 模型因请求过长而拒绝时，压缩历史后再试，连续最多三次，上游只试一次。需要总结的内容本身过长时分段总结。
+- 用户在运行期间发来的消息，每次请求模型之前和回答之后都会读，也可以立刻打断或留到最后。上游只在工具执行完之后读，图里的 agent 读不到。
 - 图内 agent 的工具调用记录按所在位置区分。否则外层和内层恰好使用相同的调用 ID 时，内层调用会被误认为已经执行过。
 
 ## 功能开关
 
 | Feature | 作用 |
 | --- | --- |
-| `graph` | `AgentNode`、`GraphTool`、`GraphCaller` |
+| `graph` | `AgentNode`、`UserNode`、`GraphTool`、`GraphCaller` |
 | `skills` | 把匹配的 [ddk-skill](../ddk-skill) 技能写进提示词 |
 | `skills-progressive-disclosure` | 技能由 agent 按需加载 |
 | `enhanced-plugins` | 直接在 agent 上挂 [ddk-plugin](../ddk-plugin) 插件 |

@@ -47,6 +47,11 @@ pub(super) const HELD_STATE_PREFIX: &str = "adk:graph_tool:held:";
 /// alone answers `true`. The run that brings the decision continues the graph where it
 /// stopped. A denied question ends the call, and the model is told.
 ///
+/// What the user sends to the caller's run while the graph works also reaches the graph: its
+/// [`UserNode`](super::UserNode)s, and the agents of the nodes that
+/// [take messages](super::AgentNode::with_messages). A message that arrives before a
+/// `UserNode` has to ask leaves nothing to wait for.
+///
 /// A graph that can wait needs a [checkpointer](data_graph::Checkpointer) that lasts as long
 /// as the session. What a call has saved there is deleted when the call is over, unless it
 /// fails after a decision, so that a retry continues from there.

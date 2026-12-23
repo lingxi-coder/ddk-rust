@@ -1,5 +1,5 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID,
-// answers in the order of their calls).
+// answers in the order of their calls, the wording of messages that arrived mid-turn).
 use async_trait::async_trait;
 use ddk_core::{
     AdkIdentity, Agent, AppName, Artifacts, CallbackContext, Content, Event, ExecutionIdentity,
@@ -267,6 +267,10 @@ impl MutableSession {
                         if mapped_content.parts.is_empty() {
                             continue;
                         }
+                    }
+                    // Worded as the model read it when the message reached it mid-turn.
+                    if event.actions.steering.is_some() {
+                        mapped_content = ddk_core::mid_turn_content(&mapped_content);
                     }
                     if mapped_content.role == "model" {
                         ddk_core::history::mark_origin(

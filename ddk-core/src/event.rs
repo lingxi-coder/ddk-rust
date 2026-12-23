@@ -121,9 +121,10 @@ pub struct EventActions {
     pub workflow_positions: HashMap<String, WorkflowPosition>,
     /// Set on a user message that reached the run while it ran, through `Runner::steer`.
     ///
-    /// The message is a user turn like any other in later history, but it is not the run's
-    /// own message: an agent never stands the run's message in for it, and compaction does
-    /// not count it as an invocation. See [`steering`](crate::steering).
+    /// The message is a user turn in later history, worded as the model read it
+    /// ([`mid_turn_content`](crate::mid_turn_content)), but it is not the run's own message: an
+    /// agent never stands the run's message in for it, and compaction does not count it as an
+    /// invocation. See [`steering`](crate::steering).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<crate::SteeringMarker>,
     /// Sources a tool call retrieved and gave the model, recorded with

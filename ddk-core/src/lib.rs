@@ -372,8 +372,9 @@ pub use spend::{
     SpendError, SpendKey, SpendLedger, SpendLimit, SpendLimits, SpendPeriod, usd_to_micro_usd,
 };
 pub use steering::{
-    STEER_INVALID_MESSAGE_CODE, STEER_NO_ACTIVE_RUN_CODE, SteerOutcome, SteerReceipt,
-    SteeringInbox, SteeringMarker, SteeringMessage, validate_steering_message,
+    Interruptible, MessagePriority, STEER_INVALID_MESSAGE_CODE, STEER_NO_ACTIVE_RUN_CODE,
+    SteerOutcome, SteerReceipt, SteeringInbox, SteeringMarker, SteeringMessage,
+    is_mid_turn_content, mid_turn_content, validate_steering_message,
 };
 pub use subagent::{
     FollowUp, RunLimits, SubagentHost, SubagentLaunch, SubagentMode, SubagentParent,
