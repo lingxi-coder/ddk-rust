@@ -175,12 +175,14 @@ mod tests {
 
     #[test]
     fn a_newer_claude_model_leaves_most_of_a_long_window_alone() {
-        let mut limits = ContextLimits::of_window(Some(1_000_000));
-        limits.claude = Some("claude-opus-5-5".to_owned());
-        let budget = budget(&limits, &IntraCompactionConfig::default());
-        // Claude Code uses 400,000 of it.
-        assert_eq!(budget.threshold(), 367_000);
-        assert!(budget.keeps_last_round());
-        assert!(!budget.is_exceeded_by(500_000));
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"] {
+            let mut limits = ContextLimits::of_window(Some(1_000_000));
+            limits.claude = Some(model.to_owned());
+            let budget = budget(&limits, &IntraCompactionConfig::default());
+            // Claude Code uses 400,000 of it.
+            assert_eq!(budget.threshold(), 367_000, "{model}");
+            assert!(budget.keeps_last_round());
+            assert!(!budget.is_exceeded_by(500_000));
+        }
     }
 }

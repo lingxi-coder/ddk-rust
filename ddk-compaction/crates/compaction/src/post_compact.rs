@@ -281,7 +281,7 @@ pub fn select_post_compact_files(
         .collect();
     // Sort by timestamp DESC. `sort_by` is stable, mirroring the binary's
     // `.sort((l,c)=>c.timestamp-l.timestamp)` for equal timestamps.
-    selected.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+    selected.sort_by_key(|item| std::cmp::Reverse(item.timestamp_ms));
     selected.truncate(POST_COMPACT_MAX_FILES_TO_RESTORE);
     selected
 }
@@ -397,7 +397,7 @@ fn restore_skills_impl(
     staged: bool,
 ) -> (Vec<RestoredSkill>, Vec<StagedSkillWriteBack>) {
     let mut sorted = candidates;
-    sorted.sort_by(|a, b| b.invoked_at_ms.cmp(&a.invoked_at_ms));
+    sorted.sort_by_key(|item| std::cmp::Reverse(item.invoked_at_ms));
 
     let mut running = 0u64;
     let mut out = Vec::new();

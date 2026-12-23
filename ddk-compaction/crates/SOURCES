@@ -1,4 +1,4 @@
-# LingXi harness-runtime 5e93dc9bf48d9b760a0c03b14f1eba5db39875d6
+# LingXi harness-runtime ce82fc4ed853434ff36a5aa5941eca9894b2d061
 # `=` is byte for byte the same file, `-` is a reduced one, `+` is written for DDK. The sums are
 # SHA-256 of the files here.
 = 337ec68dac6b956b4f05f68f5568758249d8fe7cdccc6698ef48483871a2d56e crates/compaction/src/autocompact.rs
@@ -12,7 +12,7 @@
 = 47b9ca16afcc053f6582ee6f64886fb09bdfb29b3c963c6ff51a5d82d71b47e8 crates/compaction/src/microcompact.rs
 = b5e8a13a5e2d9748ab5a0c9adba00340a1c71d41b10e3ca877ccd4a976ea1781 crates/compaction/src/orchestrator.rs
 = 3b6eefcd75ab1663f4b7f0499449083908d5add3eddca07dda1d25466da1bbf3 crates/compaction/src/partial.rs
-= 432421c5b8f071121528781eba3cfd20b436fe6b4e1791f03fdadc36f6f6fa70 crates/compaction/src/post_compact.rs
+= d25745f96cff56a900ece16b7af8f2c53a19bbea4e015b4067aed4756c3c3ad0 crates/compaction/src/post_compact.rs
 = 272a651a511e8c5d54d0d5fc5bd7dfec406bd3cf5d32abe08d1d48738cbbb164 crates/compaction/src/prompt.rs
 = e692e4efcfb75bdd5cadf2551e88caf3371c151d346bd3ffe4cdb0f82c3ee540 crates/compaction/src/prompt_too_long.rs
 = 24ce8b12602d13cccf7966cea9895b5861aafebf8b69343719597878de317174 crates/compaction/src/ptl_retry.rs
@@ -22,7 +22,7 @@
 = 83f7c8607ce259bf1f016eb68d34e285fa65deb4f6a86bdeee983dd28c3e4e17 crates/compaction/src/snip.rs
 = dcc4e7ee0f9e852ebb57c68e99e9f30add39640e5e27fcce626f28bbf48840b3 crates/compaction/src/strip_media.rs
 = 0828e937237b06037c3b255a640210a3a2f785a6eb310fe378076d4034561328 crates/compaction/src/threshold_calc.rs
-= b6a59b28ddc4c34928753de56e3f4aea4c02cc0cf9ab4ddf8906e836808d4dda crates/compaction/src/thresholds.rs
+= 2335da6cff1187e55ec415ef1572db3793a711ba98030d0aefce3dd21ebbeb41 crates/compaction/src/thresholds.rs
 = 191a9ffa0db71f947f6b4c59b0632cc102c609f130bc6e2b80bdf5f3acc7bd35 crates/compaction/src/token_warning_banner.rs
 = bcd0382f48b8627c152590185cb41daa4959ee6d625537429d8e563e0f04563f crates/compaction/src/warning_state.rs
 = e847b53e069a8a444b836ff8f889d4b7bd3cb65344968c9e9dff44f4b25bfdd3 crates/compaction/tests/context_policy_test.rs
@@ -78,7 +78,7 @@
 - 1b6f027f453011357f91ea35aa66fb74b6d7b1bc5f8c45c4797f135eecd652fe crates/mcp-wire/Cargo.toml
 - d1c057aeed7a3826bb8535f91292eacf2059374724888b48f15ba76af8b0e56e crates/mcp-wire/src/lib.rs
 - c7365813a63e1c20f071c1a0c5d3301ee852c43efebc9d3fb2e3dec6e5509129 crates/sidequery/Cargo.toml
-- 5eb3899aaa2347cc0321a667e8deba002ea8d1bb41b061dfb66caa8faf42a546 crates/sidequery/src/cache_safe_params.rs
+- 183961e5729ae4fdcfb5728ab637cefe1afefebf7b78e1e9906d1b2236e469d4 crates/sidequery/src/cache_safe_params.rs
 - 758acf5771ee36e945c0d5a77b7454f6d51e118d2e599faa2f9112a77da7e967 crates/sidequery/src/fork_response.rs
 - 7cecb0ac9f48f3af61f48617b1ef3a557eb47a7d48490ccb24b4a4029c633ec0 crates/sidequery/src/forked_agent.rs
 - 77e93fe766563dcdbd8440895948b89e57b5df9daffacfc32f643096ba6cf0e0 crates/sidequery/src/lib.rs

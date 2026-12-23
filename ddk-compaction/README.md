@@ -69,7 +69,7 @@ let config = RunConfig { history_compactor: Some(Arc::new(compactor)), ..Default
 
 ## 引擎的来源
 
-`crates` 复制自 LingXi `harness-runtime` 的 `5e93dc9bf48d9b760a0c03b14f1eba5db39875d6`。`crates/SOURCES` 列出每个文件和它的校验值：
+`crates` 复制自 LingXi `harness-runtime` 的 `ce82fc4ed853434ff36a5aa5941eca9894b2d061`。`crates/SOURCES` 列出每个文件和它的校验值：
 
 - `=`：与来源逐字节相同，共 51 个。压缩本身（`crates/compaction`）的 37 个源文件和测试全部在其中。
 - `-`：有改动，共 37 个，第一行写着改了什么。都是清单和公用文件，只留下压缩用到的部分，有几个类型因此更简单。

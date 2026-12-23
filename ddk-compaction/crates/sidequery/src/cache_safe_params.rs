@@ -12,9 +12,9 @@
 //! avoid clobbering a newer snapshot use [`CacheSafeParamsSlot::save_if_generation_matches`]
 //! (see spec §B10 anti-stale rule).
 
+use crate::provider_input::{SystemPromptInput, TaskDeliveryRequest};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::{ConversationMessage, MessageId};
-use crate::provider_input::{SystemPromptInput, TaskDeliveryRequest};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

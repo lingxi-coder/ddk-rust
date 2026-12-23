@@ -362,8 +362,10 @@ fn model_default_compact_window(model: &str, model_window: u64, enabled: bool) -
     let native_1m = matches!(
         canonical,
         "claude-sonnet-5"
+            | "claude-sonnet-5-6"
             | "claude-sonnet-5-5"
             | "claude-haiku-5-5"
+            | "claude-opus-5-6"
             | "claude-opus-5-5"
             | "claude-opus-4-7"
             | "claude-opus-4-8"
@@ -1266,9 +1268,16 @@ mod tests {
     }
 
     #[test]
-    fn current_55_models_keep_model_default_source_with_and_without_1m() {
+    fn current_native_1m_models_keep_model_default_source_with_and_without_1m() {
+        const MODELS: [&str; 5] = [
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+        ];
         with_clean_env(|| {
-            for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] {
+            for model in MODELS {
                 let resolved = resolve_auto_compact_window(model, &[], None, true);
                 assert_eq!(resolved.window, 400_000, "{model}");
                 assert_eq!(
@@ -1278,7 +1287,7 @@ mod tests {
                 );
             }
             std::env::set_var(branding::DISABLE_1M_CONTEXT_ENV, "1");
-            for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] {
+            for model in MODELS {
                 let resolved = resolve_auto_compact_window(model, &[], None, true);
                 assert_eq!(resolved.window, 200_000, "{model}");
                 assert_eq!(
