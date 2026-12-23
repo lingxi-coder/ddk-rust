@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID, where it
+// records a compaction).
 #[cfg(feature = "skills")]
 use crate::skill_shim::load_skill_index;
 use crate::skill_shim::{SelectionPolicy, SkillIndex};
@@ -381,6 +382,17 @@ impl Session for HistoryTrackingSession {
         let history = self.history.read().unwrap_or_else(|e| e.into_inner());
         history.contents.iter().any(|content| content.has_function_call_id(id))
             || self.parent_ctx.session().has_tool_call(id)
+    }
+
+    fn compaction_cut(
+        &self,
+        history: &[Content],
+        cut: usize,
+    ) -> Option<(usize, ddk_core::EventCompaction)> {
+        if self.delegates() {
+            return self.parent_ctx.session().compaction_cut(history, cut);
+        }
+        None
     }
 
     fn held_tool_calls(&self, agent_name: &str, branch: &str) -> Vec<ddk_core::HeldToolCall> {

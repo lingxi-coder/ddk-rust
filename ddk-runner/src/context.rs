@@ -1,5 +1,6 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID,
-// answers in the order of their calls, the wording of messages that arrived mid-turn).
+// where it records a compaction, answers in the order of their calls, the wording of messages
+// that arrived mid-turn).
 use async_trait::async_trait;
 use ddk_core::{
     AdkIdentity, Agent, AppName, Artifacts, CallbackContext, Content, Event, ExecutionIdentity,
@@ -707,6 +708,14 @@ impl ddk_core::Session for MutableSession {
             let complete = events.iter().filter(|event| !event.llm_response.partial);
             complete.filter_map(Event::content).any(|content| content.has_function_call_id(id))
         })
+    }
+
+    fn compaction_cut(
+        &self,
+        history: &[Content],
+        cut: usize,
+    ) -> Option<(usize, ddk_core::EventCompaction)> {
+        self.read_events(|events| crate::intra_compaction::session_cut(events, history, cut))
     }
 
     fn held_tool_calls(&self, agent_name: &str, branch: &str) -> Vec<ddk_core::HeldToolCall> {

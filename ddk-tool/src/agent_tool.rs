@@ -305,8 +305,8 @@ fn delegated_run_config(parent: RunConfig) -> RunConfig {
         deny_on_confirmation_timeout,
         // The person asked the caller's agent; a delegate never takes the call.
         requested_call: None,
-        // The delegate compacts as its caller does; the runner's compactor records a
-        // compaction only for its own invocation, so the delegate's stays in its history.
+        // The delegate compacts as its caller does. Its session records no compaction, so the
+        // summary stays in the history it works with.
         intra_compaction,
         history_compactor,
     }

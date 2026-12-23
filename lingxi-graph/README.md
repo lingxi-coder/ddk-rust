@@ -222,7 +222,7 @@ async fn talk(session: &Session) -> lingxi_graph::core::Result<()> {
 
 - 同一会话的轮次依次执行，紧急的在前：`Now` 的消息、`decide` 的决定、`Next` 的消息，最后是 `Later` 的消息和 `send`。每一级最多排 8 个，超出时返回 `session.busy`。不同会话并行执行。
 - `Session::stop()` 或丢弃 `Turn` 会停止这一轮，已经说出的部分留在历史里。消息还没有被读到时，丢弃它的 `Turn` 会收回这条消息。读取事件的快慢不影响执行。
-- 会话快要超出模型的上下文长度时，较早的内容换成摘要，最近的原样保留。本机模型的长度用 `LlmClientModel::with_context_window` 说明，原因见 [ddk-model](../ddk-model)。
+- 会话快要超出模型的上下文长度时，较早的内容换成摘要，最近的原样保留。图里用 `AgentNode::chat` 进行的对话也是这样，摘要保存在 channel 里。本机模型的长度用 `LlmClientModel::with_context_window` 说明，原因见 [ddk-model](../ddk-model)。
 - `Orchestrator::delete` 删除一个会话和属于它的一切：历史、等待处理的事项、已经做出但还没用上的决定、工具调用记录和图的检查点。正在执行的一轮先停止。之后用同一个名字打开的是新会话。
 - `Store::sessions()` 用来列出、归档或导出会话，请求类型在 `lingxi_graph::sessions` 里。
 - 进程中途退出后重新打开会话，没有结果的工具调用不会自动重做，agent 会得知结果未知。已经批准但被打断的调用重新等待确认。还没有被读到的消息只在内存里，不会恢复。

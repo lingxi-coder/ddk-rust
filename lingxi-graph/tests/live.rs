@@ -18,11 +18,12 @@ use futures::future::join_all;
 use lingxi_graph::MessagePriority::{Next, Now};
 use lingxi_graph::agent::{AgentNode, GraphTool, LlmAgentBuilder};
 use lingxi_graph::core::{
-    Content, DeclarativePolicy, Effort, GenerateContentConfig, Part, RunConfig, ToolApproval,
+    Content, DeclarativePolicy, Effort, GenerateContentConfig, IntraCompactionConfig, Part,
+    RunConfig, ToolApproval,
 };
 use lingxi_graph::data_graph::state::StateSchema;
-use lingxi_graph::data_graph::{DataGraph, END, NodeOutput, START, State};
-use lingxi_graph::graph::UserNode;
+use lingxi_graph::data_graph::{DataGraph, END, ExecutionConfig, NodeOutput, START, State};
+use lingxi_graph::graph::{GraphCaller, UserNode};
 use lingxi_graph::model::LlmClientModel;
 use lingxi_graph::model::client::reasoning::ReasoningSelection;
 use lingxi_graph::sandbox::{Sandbox, ShellTool};
@@ -253,6 +254,46 @@ async fn a_person_talks_to_a_graphs_agent() {
         .collect();
     assert_eq!(answers.len(), 2, "{answers:?}");
     assert!(names(&answers[1], &number), "{number}: {answers:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires a model server at LIVE_MODEL_URL"]
+async fn a_graphs_long_conversation_goes_on_from_one_summary() {
+    let clerk = without_thinking("clerk").instruction("You are the clerk of a shop.");
+    let talk = DataGraph::builder("talk")
+        .state_schema(StateSchema::builder().list_channel("messages").build())
+        .node(AgentNode::chat("clerk", Arc::new(clerk.build().unwrap()), "messages"))
+        .edge(START, "clerk")
+        .edge("clerk", END)
+        .build()
+        .unwrap();
+    let (order, customer) = (secret(), secret());
+    let mut messages = vec![json!(format!("I am customer {customer}, and my order is {order}."))];
+    for shelf in 1..40 {
+        let answer = format!("There are {} boxes of nails on shelf {shelf}.", shelf * 7 % 23);
+        messages.push(json!({ "role": "assistant", "content": answer }));
+        messages.push(json!(format!("And what is on shelf {} of your shop?", shelf + 1)));
+    }
+
+    let limit = IntraCompactionConfig::at_tokens(500);
+    for (question, number) in
+        [("What is my order number?", order), ("Which customer am I?", customer)]
+    {
+        messages.push(json!(question));
+        let caller = GraphCaller::new(RunConfig {
+            intra_compaction: Some(limit.clone()),
+            ..RunConfig::default()
+        });
+        let config = Arc::new(caller).configure(ExecutionConfig::new(question));
+        let input = State::from([("messages".to_string(), json!(messages))]);
+        let state = talk.invoke(input, config).await.unwrap();
+        messages = state["messages"].as_array().unwrap().clone();
+        let answer = messages.last().unwrap()["parts"].to_string();
+        let summaries: Vec<_> =
+            messages.iter().filter_map(|message| message.get("summary")).collect();
+        assert!(names(&answer, &number), "{number}: {answer} {summaries:?}");
+        assert_eq!(summaries.len(), 1, "{summaries:?}");
+    }
 }
 
 #[tokio::test]

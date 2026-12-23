@@ -1,5 +1,6 @@
 // Modified for DDK from ADK-Rust 77ec8a22 (crate name, what is kept of a history the model
-// rejected).
+// rejected, compactions recorded in the session an agent reads, compactors for runs without a
+// runner).
 //! Auto-compaction during a run.
 //!
 //! [`IntraInvocationCompactor`] is the runner's [`HistoryCompactor`]: before each model call an
@@ -9,12 +10,15 @@
 //! with the `context-compaction` feature, a `CompactionStrategy`
 //! (`compaction::CompactionStrategy`) can take its place.
 //!
-//! The runner installs one per run over the run's session, so each compaction is also
-//! recorded as a compaction event and later runs start from the summary.
+//! Each compaction is also recorded as a compaction event in the session the agent reads, when
+//! that session can place it ([`Session::compaction_cut`](ddk_core::Session::compaction_cut)),
+//! so later runs start from the summary. The runner installs one compactor per run.
 
 use async_trait::async_trait;
 use ddk_core::history::ProviderOrigin;
-use ddk_core::history::{balanced_content_cut, held_call_content_limit};
+use ddk_core::history::{
+    balanced_content_cut, held_call_content_limit, is_other_agent_context, other_agent_context,
+};
 use ddk_core::intra_compaction::{
     COMPACTION_SUMMARY_HEADING, CompactedHistory, CompactionTrigger, HistoryCompactionRequest,
     HistoryCompactor, IntraCompactionConfig, NativeCompactionRequest, compaction_summary,
@@ -29,8 +33,6 @@ use futures::StreamExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-
-use crate::context::MutableSession;
 
 /// The runner's auto-compaction: summarizes an agent's history once a request nears the
 /// model's context window.
@@ -123,6 +125,15 @@ impl IntraInvocationCompactor {
             strategy: Some(config),
             compacted_this_cycle: AtomicBool::new(false),
         }
+    }
+
+    /// This compactor for the agents of one run: after a compaction that failed or did not
+    /// help, an agent's history has to grow before the next one is tried.
+    ///
+    /// The runner installs its own this way. Set on a [`RunConfig`](ddk_core::RunConfig) as it
+    /// is, a compactor tries before each model call.
+    pub fn for_run(self) -> Arc<dyn HistoryCompactor> {
+        Arc::new(RunCompactor::new(Arc::new(self)))
     }
 
     /// The threshold and overlap this compactor applies.
@@ -226,13 +237,12 @@ impl IntraInvocationCompactor {
         self.compacted_this_cycle.store(false, Ordering::SeqCst);
     }
 
-    /// The history compaction both hooks share; `session` records it as a compaction event.
+    /// The history compaction both hooks share.
     async fn compact_history(
         &self,
         ctx: Arc<dyn InvocationContext>,
         model: Arc<dyn Llm>,
         request: HistoryCompactionRequest<'_>,
-        session: Option<&MutableSession>,
     ) -> Outcome {
         let chars_per_token = self.config.chars_per_token;
         let history_tokens = estimate_content_tokens(request.history, chars_per_token);
@@ -265,7 +275,7 @@ impl IntraInvocationCompactor {
                 .within(self.compact_with_strategy(ctx.as_ref(), strategy, request.history))
                 .await;
         }
-        scope.within(self.summarize(ctx.as_ref(), model, &request, threshold, session)).await
+        scope.within(self.summarize(ctx.as_ref(), model, &request, threshold)).await
     }
 
     /// Compaction off the critical path: swaps in a summary written in the background once it
@@ -281,7 +291,6 @@ impl IntraInvocationCompactor {
         ctx: Arc<dyn InvocationContext>,
         model: Arc<dyn Llm>,
         request: HistoryCompactionRequest<'_>,
-        session: Option<&MutableSession>,
         background: &BackgroundCompactions,
         may_start: bool,
     ) -> Outcome {
@@ -308,7 +317,7 @@ impl IntraInvocationCompactor {
                         compaction.elapsed_ms = elapsed.as_millis() as u64,
                         "swapping in a summary written in the background"
                     );
-                    let compacted = self.swap_in(ctx.as_ref(), summary, history, cut, session);
+                    let compacted = self.swap_in(ctx.as_ref(), summary, history, cut);
                     return Outcome::Compacted(Box::new(compacted));
                 }
                 Ok(Some(_)) => tracing::info!(
@@ -320,7 +329,7 @@ impl IntraInvocationCompactor {
             }
         }
         if due {
-            return self.compact_history(ctx, model, request, session).await;
+            return self.compact_history(ctx, model, request).await;
         }
         if !may_start
             || size <= self.config.background_threshold_for(window)
@@ -339,7 +348,7 @@ impl IntraInvocationCompactor {
         if scope.check_governance().is_err() {
             return Outcome::BelowThreshold;
         }
-        let Some(cut) = self.cut(ctx.as_ref(), history, threshold, session) else {
+        let Some(cut) = self.cut(ctx.as_ref(), history, threshold) else {
             return Outcome::NothingToCompact;
         };
         let summarized = history[..cut].to_vec();
@@ -374,19 +383,16 @@ impl IntraInvocationCompactor {
         model: Arc<dyn Llm>,
         request: &HistoryCompactionRequest<'_>,
         threshold: u64,
-        session: Option<&MutableSession>,
     ) -> Outcome {
         let history = request.history;
-        let Some(cut) = self.cut(ctx, history, threshold, session) else {
+        let Some(cut) = self.cut(ctx, history, threshold) else {
             return Outcome::NothingToCompact;
         };
         let native = self.native(model.as_ref());
         let events = as_events(ctx, &history[..cut]);
         let template = Template::of(request);
         match self.write_summary(model, native, &template, &history[..cut], events).await {
-            Some(summary) => {
-                Outcome::Compacted(Box::new(self.swap_in(ctx, summary, history, cut, session)))
-            }
+            Some(summary) => Outcome::Compacted(Box::new(self.swap_in(ctx, summary, history, cut))),
             None => Outcome::Kept,
         }
     }
@@ -401,7 +407,6 @@ impl IntraInvocationCompactor {
         ctx: &dyn InvocationContext,
         history: &[Content],
         threshold: u64,
-        session: Option<&MutableSession>,
     ) -> Option<usize> {
         let chars_per_token = self.config.chars_per_token;
         let overlap = self.config.overlap_event_count.min(history.len());
@@ -422,7 +427,7 @@ impl IntraInvocationCompactor {
                 history.len().saturating_sub(overlap).max(within_budget),
             ),
         );
-        let cut = recorded_cut(ctx, history, cut, session).map_or(cut, |recorded| recorded.cut);
+        let cut = recorded_cut(ctx, history, cut).map_or(cut, |(recorded, _)| recorded);
         (!history[..cut].iter().all(is_summary)).then_some(cut)
     }
 
@@ -517,7 +522,6 @@ impl IntraInvocationCompactor {
         summary: Summary,
         history: &[Content],
         cut: usize,
-        session: Option<&MutableSession>,
     ) -> CompactedHistory {
         // A provider that wrote the summary itself accepts the kept turns' thinking when the
         // turns follow the summarized ones unchanged and the cut changes speaker.
@@ -529,9 +533,8 @@ impl IntraInvocationCompactor {
         } else {
             without_thinking(&history[cut..]).collect()
         };
-        let recorded =
-            recorded_cut(ctx, history, cut, session).filter(|recorded| recorded.cut == cut);
-        let event = recorded.map(|recorded| {
+        let recorded = recorded_cut(ctx, history, cut).filter(|(recorded, _)| *recorded == cut);
+        let event = recorded.map(|(_, span)| {
             let mut event = Event::new(ctx.invocation_id());
             event.author = ctx.agent_name().to_string();
             event.branch = ctx.branch().to_string();
@@ -545,10 +548,8 @@ impl IntraInvocationCompactor {
                     metadata[KEEPS_THINKING_KEY] = serde_json::Value::Bool(true);
                 }
             }
-            event.actions.compaction = Some(EventCompaction {
-                compacted_content: summary.content.clone(),
-                ..recorded.span
-            });
+            event.actions.compaction =
+                Some(EventCompaction { compacted_content: summary.content.clone(), ..span });
             event
         });
         tracing::info!(
@@ -636,7 +637,7 @@ impl HistoryCompactor for IntraInvocationCompactor {
         model: Arc<dyn Llm>,
         request: HistoryCompactionRequest<'_>,
     ) -> Result<Option<CompactedHistory>> {
-        Ok(self.compact_history(ctx, model, request, None).await.compacted())
+        Ok(self.compact_history(ctx, model, request).await.compacted())
     }
 }
 
@@ -661,12 +662,10 @@ impl Outcome {
     }
 }
 
-/// The compactor a runner installs on a run's config: [`IntraInvocationCompactor`] over the
-/// run's session, so each compaction is recorded there, with a pause after a compaction that
-/// did not help.
+/// The compactor a runner installs on a run's config: [`IntraInvocationCompactor`] with a pause
+/// after a compaction that did not help.
 pub(crate) struct RunCompactor {
     compactor: Arc<IntraInvocationCompactor>,
-    session: Arc<MutableSession>,
     /// Per agent, the history length below which no compaction is tried again, set when one
     /// failed or did not shrink the history, so a run does not pay for a summary every call.
     retry_from: Mutex<HashMap<String, usize>>,
@@ -676,11 +675,8 @@ pub(crate) struct RunCompactor {
 }
 
 impl RunCompactor {
-    pub(crate) fn new(
-        compactor: Arc<IntraInvocationCompactor>,
-        session: Arc<MutableSession>,
-    ) -> Self {
-        Self { compactor, session, retry_from: Mutex::new(HashMap::new()), background: None }
+    pub(crate) fn new(compactor: Arc<IntraInvocationCompactor>) -> Self {
+        Self { compactor, retry_from: Mutex::new(HashMap::new()), background: None }
     }
 
     /// Writes summaries off the critical path, keeping them in `background` until they are
@@ -807,21 +803,12 @@ impl HistoryCompactor for RunCompactor {
             return Ok(None);
         }
         let history_len = request.history.len();
-        // Only an agent reading this run's session — not an agent tool's delegate, which reads
-        // its own — has its compaction recorded there.
-        let reads_run_session = std::ptr::addr_eq(
-            ctx.session() as *const dyn ddk_core::Session,
-            Arc::as_ptr(&self.session),
-        );
-        let session = reads_run_session.then_some(self.session.as_ref());
         let outcome = match &self.background {
             // A finished background summary is still swapped in while new ones are paused.
             Some(background) => {
-                self.compactor
-                    .compact_in_background(ctx, model, request, session, background, !paused)
-                    .await
+                self.compactor.compact_in_background(ctx, model, request, background, !paused).await
             }
-            None => self.compactor.compact_history(ctx, model, request, session).await,
+            None => self.compactor.compact_history(ctx, model, request).await,
         };
         let mut retry_from = self.retry_from.lock().unwrap_or_else(PoisonError::into_inner);
         match &outcome {
@@ -908,17 +895,14 @@ fn text_tokens(content: &Content, chars_per_token: u32) -> u64 {
     estimate_content_tokens(std::slice::from_ref(&text), chars_per_token)
 }
 
-/// Where the session records a compaction that cuts `history` at `cut`, unless the agent runs in
-/// a parallel branch (a session's compaction applies to every branch) or reads another session.
+/// Where the session the agent reads records a compaction that cuts `history` at `cut`, unless
+/// the agent runs in a parallel branch: a session's compaction applies to every branch.
 fn recorded_cut(
     ctx: &dyn InvocationContext,
     history: &[Content],
     cut: usize,
-    session: Option<&MutableSession>,
-) -> Option<SessionCut> {
-    session
-        .filter(|_| ctx.branch().is_empty())
-        .and_then(|session| session.read_events(|events| session_cut(events, history, cut)))
+) -> Option<(usize, EventCompaction)> {
+    if ctx.branch().is_empty() { ctx.session().compaction_cut(history, cut) } else { None }
 }
 
 /// Asks `model` for its provider's own compaction of `summarized`, with the agent's
@@ -1060,20 +1044,17 @@ fn text_of(content: &Content) -> String {
     content.parts.iter().filter_map(Part::text).collect::<Vec<_>>().join("\n")
 }
 
-/// Where a compaction that summarizes `history[..cut]` is recorded in the session.
-struct SessionCut {
-    /// The cut, moved earlier to an entry the session can place.
-    cut: usize,
-    /// The span the compaction covers; its content is the summary, filled in once written.
-    span: EventCompaction,
-}
-
 /// The latest cut at or before `cut`, in the later half, whose first kept entry is exactly one
 /// session event, with the compaction span that hides every event before it and none after.
+/// The span's content is the summary, filled in once written.
 ///
 /// The span ends at the last event before that one, a whole millisecond earlier, so it holds
 /// in a store that keeps milliseconds only.
-fn session_cut(events: &[Event], history: &[Content], cut: usize) -> Option<SessionCut> {
+pub(crate) fn session_cut(
+    events: &[Event],
+    history: &[Content],
+    cut: usize,
+) -> Option<(usize, EventCompaction)> {
     let earlier = events.iter().rev().find_map(|event| event.actions.compaction.as_ref());
     let visible = |event: &&Event| {
         event.actions.compaction.is_none()
@@ -1115,7 +1096,7 @@ fn session_cut(events: &[Event], history: &[Content], cut: usize) -> Option<Sess
             end_timestamp: end,
             compacted_content: Content::new("model"),
         };
-        Some(SessionCut { cut: at, span })
+        Some((at, span))
     })
 }
 
@@ -1125,6 +1106,9 @@ fn same_turn(event: &Event, content: &Content) -> bool {
     let Some(recorded) = &event.llm_response.content else {
         return false;
     };
+    if is_other_agent_context(content) {
+        return other_agent_context(&event.author, recorded).as_ref() == Some(content);
+    }
     let role = match (event.author.as_str(), recorded.role.as_str()) {
         ("user", _) => "user",
         (_, role @ ("function" | "tool")) => role,
@@ -1342,16 +1326,24 @@ mod tests {
             recorded("desk", history[3].clone(), ms(30)),
             recorded("desk", history[4].clone(), ms(40)),
         ];
-        let cut = session_cut(&events, &history, 3).expect("placed");
-        assert_eq!((cut.cut, cut.span.start_timestamp, cut.span.end_timestamp), (3, ms(0), ms(20)));
+        let (cut, span) = session_cut(&events, &history, 3).expect("placed");
+        assert_eq!((cut, span.start_timestamp, span.end_timestamp), (3, ms(0), ms(20)));
 
         // The same text twice cannot be placed, so the cut moves to the call before it.
         let mut repeated = history.clone();
         repeated[4] = Content::new("user").with_text("find A1");
         let mut events = events;
         events[4] = recorded("user", repeated[4].clone(), ms(40));
-        let cut = session_cut(&events, &repeated, 4).expect("placed earlier");
-        assert_eq!((cut.cut, cut.span.end_timestamp), (3, ms(20)));
+        let (cut, span) = session_cut(&events, &repeated, 4).expect("placed earlier");
+        assert_eq!((cut, span.end_timestamp), (3, ms(20)));
+
+        // What another agent said is context in the history.
+        let mut quoted = repeated.clone();
+        quoted[3] = other_agent_context("clerk", &repeated[4]).unwrap();
+        events[3] = recorded("clerk", repeated[4].clone(), ms(30));
+        let (cut, span) = session_cut(&events, &quoted, 3).expect("placed");
+        assert_eq!((cut, span.end_timestamp), (3, ms(20)));
+        events[3] = recorded("desk", history[3].clone(), ms(30));
 
         // Events in the same millisecond cannot be told apart by every store.
         events[3].timestamp = ms(20) + chrono::Duration::microseconds(5);

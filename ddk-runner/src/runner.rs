@@ -1459,16 +1459,13 @@ impl Runner {
             }
 
             // Agents compact their history through the run config, and each compaction is
-            // recorded in this run's session.
+            // recorded in the session they read.
             if let Some(compactor) = intra_compactor.take() {
                 let background =
                     compactor.config().background.then(|| background_compactions.clone());
                 run_config.history_compactor = Some(Arc::new(
-                    crate::intra_compaction::RunCompactor::new(
-                        compactor,
-                        invocation_ctx.mutable_session().clone(),
-                    )
-                    .with_background(background),
+                    crate::intra_compaction::RunCompactor::new(compactor)
+                        .with_background(background),
                 ));
             }
 

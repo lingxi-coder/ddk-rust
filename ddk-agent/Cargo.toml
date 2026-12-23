@@ -18,8 +18,9 @@ enhanced-plugins = ["dep:ddk-plugin"]
 skills = ["dep:ddk-skill"]
 skills-progressive-disclosure = ["skills", "ddk-skill/progressive-disclosure"]
 record-payloads = []
-# Agents as steps of a Data Graph, and graphs as tools of an agent.
-graph = ["dep:data-graph", "dep:ddk-runner", "dep:ddk-session"]
+# Agents as steps of a Data Graph, and graphs as tools of an agent. Stored messages have to be
+# read back exactly, or a summary of them no longer counts.
+graph = ["dep:data-graph", "dep:ddk-runner", "dep:ddk-session", "serde_json/float_roundtrip"]
 
 [dependencies]
 ddk-core = { path = "../ddk-core" }

@@ -155,7 +155,10 @@ impl AgentNode {
     ///
     /// Several nodes may share the channel: each agent reads what the others said as theirs.
     /// The channel keeps all of it. An agent whose model cannot take in that much starts from
-    /// a summary of the older part, which it writes anew each time the node runs.
+    /// a summary of the older part. The message it says next keeps this as its `summary`, and
+    /// the agents of its node start from there whenever they go on with the conversation.
+    /// Others still read all that was said. When a message that the summary covers was changed
+    /// or removed, the summary no longer counts, and an agent writes a new one if it has to.
     ///
     /// A message is a [`Content`] as JSON. Nodes that run no agent may also write one as text,
     /// which the user said, or with a `content` in place of the parts:
@@ -225,7 +228,9 @@ impl AgentNode {
     }
 
     /// Turns what the agent did into state updates, in place of the output channel. The
-    /// mapper gets the agent's complete events, never the chunks of a streamed one.
+    /// mapper gets the agent's complete events, never the chunks of a streamed one. An event
+    /// with a [`compaction`](ddk_core::EventActions::compaction) is a summary the agent wrote
+    /// of its history.
     #[must_use]
     pub fn with_output<F>(mut self, mapper: F) -> Self
     where
@@ -278,12 +283,22 @@ impl AgentNode {
         }
     }
 
-    /// What the `events` of its agents change in the graph's state.
-    fn updates(&self, events: &[Event]) -> Result<HashMap<String, Value>> {
+    /// What the `events` of its agents, which were given `conversation`, change in the graph's
+    /// state.
+    fn updates(
+        &self,
+        conversation: &[Message],
+        events: &[Event],
+    ) -> Result<HashMap<String, Value>> {
         let mut updates = match &self.output {
             Output::Reply(channel) => HashMap::from([(channel.clone(), json!(reply(events)))]),
             Output::Conversation(channel) => {
-                HashMap::from([(channel.clone(), json!(Message::of_events(events)))])
+                let said = match &self.input {
+                    Input::Conversation(_) => Message::said_after(conversation, events),
+                    // The agents went on with something else than the channel holds.
+                    Input::Prompt(_) | Input::Mapper(_) => Message::of_events(events),
+                };
+                HashMap::from([(channel.clone(), json!(said))])
             }
             Output::Mapper(mapper) => mapper(events)?,
         };
@@ -316,11 +331,11 @@ impl AgentNode {
             let conversation =
                 paused.as_ref().map_or(conversation, |paused| paused.conversation.clone());
             let mut work =
-                Activation::new(&self.name, &caller, self.agent.name(), &ctx.state, &conversation)
+                Activation::new(&self.name, &caller, &self.agent, &ctx.state, &conversation)
                     .await
                     .map_err(|error| self.failed(&caller, error))?;
             let mut agent = Arc::clone(&self.agent);
-            let mut user_content = Message::asked(&conversation);
+            let mut user_content = work.asked.clone();
             let mut resumed = paused.is_some();
             if let Some(paused) = paused {
                 agent = find_agent(&self.agent, &paused.agent)
@@ -422,7 +437,7 @@ impl AgentNode {
                 yield self.pause(ctx, &caller, agent.name(), conversation, work)?;
                 return;
             }
-            let updates = self.updates(&events)?;
+            let updates = self.updates(&conversation, &events)?;
             let goto = self.goto.as_ref().and_then(|goto| goto(&updates));
             let mut output = NodeOutput::new().with_updates(updates);
             if let Some(targets) = goto {
@@ -617,7 +632,7 @@ async fn unless_stopped<T>(
 }
 
 /// The agent called `name` in the tree under `agent`.
-fn find_agent(agent: &Arc<dyn Agent>, name: &str) -> Option<Arc<dyn Agent>> {
+pub(super) fn find_agent(agent: &Arc<dyn Agent>, name: &str) -> Option<Arc<dyn Agent>> {
     if agent.name() == name {
         return Some(Arc::clone(agent));
     }

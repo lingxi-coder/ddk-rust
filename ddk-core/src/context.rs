@@ -1,4 +1,5 @@
-// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID).
+// Modified for DDK from ADK-Rust 77ec8a22 (crate name, whether a session knows a call ID, where
+// a session records a compaction).
 use crate::identity::{AdkIdentity, AppName, ExecutionIdentity, InvocationId, SessionId, UserId};
 use crate::{AdkError, Agent, Result, ToolApproval, Toolset, types::Content};
 use async_trait::async_trait;
@@ -364,6 +365,23 @@ pub trait Session: Send + Sync {
     /// log look at every event, also at those a compaction covers.
     fn has_tool_call(&self, id: &str) -> bool {
         self.conversation_history().iter().any(|content| content.has_function_call_id(id))
+    }
+    /// Returns where this session records a compaction that keeps `history`, which it gave an
+    /// agent, from the entry `cut` on: the cut, and the span of events the summary replaces.
+    ///
+    /// The first entry that is kept has to be exactly one event, so the cut may be an earlier
+    /// one. The span has no summary yet. An agent that yields it with one, as
+    /// [`EventActions::compaction`](crate::EventActions::compaction), starts from the summary
+    /// whenever it reads the session again.
+    ///
+    /// Implementations backed by an event log look for the entry there. The default returns
+    /// none, so an agent keeps its summary to itself for as long as it runs.
+    fn compaction_cut(
+        &self,
+        _history: &[Content],
+        _cut: usize,
+    ) -> Option<(usize, crate::EventCompaction)> {
+        None
     }
     /// Returns the tool calls `agent_name` holds for confirmation on `branch`.
     ///

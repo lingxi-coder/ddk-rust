@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::GraphCaller;
 use super::messages::Message;
+use super::node::find_agent;
 
 /// One activation of an agent node: what its agents have said and done, and what of it is
 /// still open.
@@ -27,6 +28,8 @@ pub(super) struct Activation {
     pub(super) session: Arc<MutableSession>,
     /// How many events the node was given.
     given: usize,
+    /// The message the agents answer: none when they have it only as part of a summary.
+    pub(super) asked: Content,
     in_flight: InFlight,
     /// The user's messages that no run records, by their IDs and those of their events.
     taken: Vec<(String, String)>,
@@ -37,11 +40,12 @@ impl Activation {
     ///
     /// The session's state starts as the caller's session state under the graph's, so an
     /// instruction template resolves both. Its ID is the caller's, which approvals are
-    /// recorded under.
+    /// recorded under. A summary that one of the node's agents wrote of the conversation
+    /// earlier stands for the messages it covers.
     pub(super) async fn new(
         node: &str,
         caller: &Arc<GraphCaller>,
-        agent: &str,
+        agent: &Arc<dyn Agent>,
         graph_state: &data_graph::State,
         conversation: &[Message],
     ) -> ddk_core::Result<Self> {
@@ -62,13 +66,18 @@ impl Activation {
             .await?;
         let session = MutableSession::new(Arc::from(session));
         session.apply_state_delta(&state);
-        for message in conversation {
-            session.append_event(message.clone().into_event(caller.invocation(), agent));
+        let is_own = |author: &str| find_agent(agent, author).is_some();
+        let summary = Message::summary_in(conversation, is_own);
+        let events = Message::into_events(conversation, summary, caller.invocation(), agent.name());
+        for event in events {
+            session.append_event(event);
         }
+        let unread = summary.map_or(conversation, |(_, summary)| summary.rest(conversation));
         Ok(Self {
             node: node.to_string(),
             caller: Arc::clone(caller),
             given: session.events_len(),
+            asked: Message::asked(unread),
             session: Arc::new(session),
             in_flight: InFlight::default(),
             taken: Vec::new(),

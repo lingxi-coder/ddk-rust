@@ -86,7 +86,7 @@ impl GraphCaller {
         let compaction = run_config.intra_compaction.clone().unwrap_or_default();
         if run_config.history_compactor.is_none() && compaction.enabled {
             let compactor = IntraInvocationCompactor::with_model_summary(compaction);
-            run_config.history_compactor = Some(Arc::new(compactor));
+            run_config.history_compactor = Some(compactor.for_run());
         }
         Self {
             run_config,
@@ -295,6 +295,11 @@ impl GraphCaller {
     /// caller's model sees the call's result.
     pub(super) async fn forward(&self, node: &str, event: &Event) -> bool {
         let Some(tool) = &self.tool else { return false };
+        // A summary of the node's conversation. In the caller's session it would stand for the
+        // caller's own.
+        if event.actions.compaction.is_some() {
+            return false;
+        }
         if !event.llm_response.partial {
             let mut record = self.record();
             let actions = &event.actions;

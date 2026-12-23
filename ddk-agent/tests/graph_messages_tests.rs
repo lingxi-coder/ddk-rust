@@ -13,12 +13,14 @@ use data_graph::state::StateSchema;
 use data_graph::{
     DataGraph, DataGraphBuilder, END, ExecutionConfig, GraphError, MemoryCheckpointer, START, State,
 };
-use ddk_agent::{AgentNode, GraphCaller, GraphTool, LlmAgentBuilder, UserNode};
+use ddk_agent::{AgentNode, GraphCaller, GraphTool, LlmAgentBuilder, SequentialAgent, UserNode};
+use ddk_core::history::{ProviderOrigin, REPLAY_ONLY_KEY};
+use ddk_core::intra_compaction::{NATIVE_COMPACTION_KEY, compaction_summary_text};
 use ddk_core::{
     AdkIdentity, Agent, AppName, ApprovalScope, ApprovalStore, Content, Event,
     InMemoryApprovalStore, IntraCompactionConfig, Llm, LlmRequest, LlmResponse, LlmResponseStream,
-    MessagePriority, Part, Result, RunConfig, SessionId, SteerOutcome, SteerReceipt, SteeringInbox,
-    Tool, ToolApproval, ToolContext, ToolExecutionStrategy, UserId,
+    MessagePriority, NativeCompaction, Part, Result, RunConfig, SessionId, SteerOutcome,
+    SteerReceipt, SteeringInbox, Tool, ToolApproval, ToolContext, ToolExecutionStrategy, UserId,
 };
 use ddk_runner::Runner;
 use ddk_session::{CreateRequest, GetRequest, InMemorySessionService, SessionService};
@@ -75,19 +77,30 @@ async fn soon<T>(future: impl Future<Output = T>) -> T {
 #[derive(Clone)]
 enum Turn {
     Says(&'static str),
+    /// Thinks, and then says its answer.
+    Thinks(&'static str, &'static str),
     /// Calls tools, each with its call ID.
     Calls(Vec<(&'static str, &'static str)>),
     /// Says its answer in two pieces, and waits between them.
     Stalls(&'static str, Arc<Gate>, &'static str),
+    /// Its provider summarizes the conversation itself, and signs the summary.
+    Signs(&'static str),
 }
 
 struct Model {
     script: Mutex<VecDeque<Turn>>,
     requests: Mutex<Vec<Vec<Content>>>,
+    window: Option<u64>,
 }
 
 fn model(script: impl IntoIterator<Item = Turn>) -> Arc<Model> {
-    Arc::new(Model { script: Mutex::new(script.into_iter().collect()), requests: Mutex::default() })
+    model_with(None, script)
+}
+
+/// A model that takes in `window` tokens. Its agents summarize a conversation that nears them.
+fn model_with(window: Option<u64>, script: impl IntoIterator<Item = Turn>) -> Arc<Model> {
+    let script = Mutex::new(script.into_iter().collect());
+    Arc::new(Model { script, requests: Mutex::default(), window })
 }
 
 impl Model {
@@ -130,6 +143,15 @@ impl Llm for Model {
         "scripted"
     }
 
+    fn context_window(&self) -> Option<u64> {
+        self.window
+    }
+
+    fn native_compaction(&self) -> Option<NativeCompaction> {
+        let signs = matches!(self.script.lock().unwrap().front(), Some(Turn::Signs(_)));
+        signs.then(|| NativeCompaction::new("vendor").keeping_thinking())
+    }
+
     async fn generate_content(&self, req: LlmRequest, _stream: bool) -> Result<LlmResponseStream> {
         self.requests.lock().unwrap().push(req.contents);
         let turn = self.script.lock().unwrap().pop_front().expect("the script has an answer");
@@ -137,6 +159,12 @@ impl Llm for Model {
         Ok(Box::pin(async_stream::stream! {
             match turn {
                 Turn::Says(said) => yield Ok(response(text(said), false)),
+                Turn::Thinks(thought, said) => {
+                    let mut answer = text(said);
+                    let thinking = Part::Thinking { thinking: thought.into(), signature: None };
+                    answer.parts.insert(0, thinking);
+                    yield Ok(response(answer, false));
+                }
                 Turn::Calls(calls) => {
                     let calls = calls.into_iter().map(|(name, id)| Part::FunctionCall {
                         name: name.to_string(),
@@ -151,6 +179,18 @@ impl Llm for Model {
                     yield Ok(response(text(first), true));
                     gate.pass().await;
                     yield Ok(response(text(rest), false));
+                }
+                Turn::Signs(summary) => {
+                    let mut content = text(&compaction_summary_text(summary));
+                    content.parts.push(Part::ServerToolResponse {
+                        server_tool_response: json!({
+                            NATIVE_COMPACTION_KEY: true, REPLAY_ONLY_KEY: true, "signature": "sig",
+                        }),
+                    });
+                    let mut summary = response(content, false);
+                    let origin = ProviderOrigin::new("vendor", "scripted");
+                    origin.record(&mut summary.provider_metadata);
+                    yield Ok(summary);
                 }
             }
         }))
@@ -228,11 +268,29 @@ impl Host {
         input: State,
         answers: impl IntoIterator<Item = (String, Value)>,
     ) -> JoinHandle<data_graph::Result<State>> {
+        self.start_on("thread", input, answers)
+    }
+
+    /// Adds `said` to `messages`, and runs the graph on them in a thread of its own.
+    async fn turn(&self, messages: &mut Vec<Value>, said: &str) {
+        messages.push(json!(said));
+        let input = State::from([("messages".to_string(), json!(messages))]);
+        let thread = format!("turn of {} messages", messages.len());
+        let state = end(self.start_on(&thread, input, [])).await;
+        *messages = state["messages"].as_array().unwrap().clone();
+    }
+
+    fn start_on(
+        &self,
+        thread: &str,
+        input: State,
+        answers: impl IntoIterator<Item = (String, Value)>,
+    ) -> JoinHandle<data_graph::Result<State>> {
         let caller = GraphCaller::new(self.config.clone())
             .with_user("shop", "ana")
             .with_session("s1")
             .with_messages(self.inbox.clone());
-        let mut config = Arc::new(caller).configure(ExecutionConfig::new("thread"));
+        let mut config = Arc::new(caller).configure(ExecutionConfig::new(thread));
         for (question, answer) in answers {
             config = config.with_resume_value(question, answer);
         }
@@ -262,9 +320,9 @@ async fn question(run: JoinHandle<data_graph::Result<State>>) -> (String, String
 /// Who said what in the graph's messages.
 fn kept(state: &State) -> Vec<String> {
     let messages = state.get("messages").cloned().unwrap_or(json!([]));
-    let read = |message: Value| {
-        let content: Content = serde_json::from_value(message).unwrap();
-        lines(&content)
+    let read = |message: Value| match message {
+        Value::String(text) => lines(&said(&text)),
+        message => lines(&serde_json::from_value(message).unwrap()),
     };
     messages.as_array().unwrap().iter().cloned().flat_map(read).collect()
 }
@@ -518,32 +576,29 @@ async fn a_message_taken_before_a_pause_is_there_after_it() {
     );
 }
 
+/// An agent that hands each turn over to `expert`.
+fn desk(expert: Arc<dyn Agent>) -> Arc<dyn Agent> {
+    let target = expert.name().to_string();
+    let desk = ddk_agent::CustomAgent::builder("desk").sub_agent(expert).handler(move |ctx| {
+        let mut event = Event::new(ctx.invocation_id());
+        event.author = "desk".to_string();
+        event.actions.transfer_to_agent = Some(target.clone());
+        async { Ok(Box::pin(futures::stream::iter([Ok(event)])) as ddk_core::EventStream) }
+    });
+    Arc::new(desk.build().unwrap())
+}
+
 #[tokio::test]
 async fn the_agent_that_has_the_turn_goes_on_with_the_message() {
     let gate = Gate::new();
-    let desk = model([Turn::Calls(vec![("transfer_to_agent", "c1")])]);
     let expert = model([Turn::Stalls("Let me see. ", gate.clone(), "…"), Turn::Says("Refunded.")]);
-    // The desk names no target in its call, so the test hands over itself.
-    let handover: Arc<dyn Agent> = Arc::new(
-        ddk_agent::CustomAgent::builder("desk")
-            .sub_agent(build(agent("expert", &expert)))
-            .handler(|ctx| async move {
-                let mut event = Event::new(ctx.invocation_id());
-                event.author = "desk".to_string();
-                event.actions.transfer_to_agent = Some("expert".to_string());
-                Ok(Box::pin(futures::stream::iter([Ok(event)])) as ddk_core::EventStream)
-            })
-            .build()
-            .unwrap(),
-    );
-    let host = Host::new(single(handover));
+    let host = Host::new(single(desk(build(agent("expert", &expert)))));
 
     let run = host.prompt("My order is broken");
     gate.reached().await;
     push(&host.inbox, Now, "Just refund it");
     assert_eq!(end(run).await["reply"], "Refunded.");
     assert_eq!(expert.read(1).last().unwrap(), "user: Just refund it");
-    assert_eq!(desk.count(), 0);
 }
 
 #[tokio::test]
@@ -699,30 +754,6 @@ async fn agents_that_share_a_channel_know_whose_words_they_read() {
 }
 
 #[tokio::test]
-async fn a_long_conversation_is_summarized_for_the_agent_and_stays_in_the_channel() {
-    let line = |n: usize| json!(format!("message {n} {}", "word ".repeat(40)));
-    let said: Vec<Value> = (0..20).map(line).chain([json!("And now?")]).collect();
-    for (limit, requests) in
-        [(IntraCompactionConfig::at_tokens(500), 2), (IntraCompactionConfig::disabled(), 1)]
-    {
-        let model = model([Turn::Says("They counted."), Turn::Says("Fine.")]);
-        let node = AgentNode::chat("step", build(agent("clerk", &model)), "messages");
-        let graph = graph("talk").node(node).edge(START, "step").edge("step", END);
-        let mut host = Host::new(graph.build().unwrap());
-        host.config.intra_compaction = Some(limit);
-        let input = State::from([("messages".to_string(), json!(said))]);
-        let state = end(host.start(input, [])).await;
-
-        let kept = state["messages"].as_array().unwrap();
-        assert_eq!((model.count(), kept.len()), (requests, 22));
-        let read = model.read(requests - 1);
-        assert_eq!(read.last().unwrap(), "user: And now?");
-        let summarized = read[0].contains("Summary:") && read[0].contains("They counted.");
-        assert_eq!((summarized, read.len() < 10), (requests == 2, requests == 2), "{read:?}");
-    }
-}
-
-#[tokio::test]
 async fn a_channel_holds_messages_in_several_forms_and_nothing_else() {
     let read = async |messages: Value| {
         let model = model([Turn::Says("ok")]);
@@ -777,6 +808,417 @@ async fn an_answer_that_is_no_message_is_not_passed_on() {
     assert_eq!(asked, again);
     let error = soon(host.start(State::new(), [(again, json!(true))])).await.unwrap().unwrap_err();
     assert!(error.to_string().contains("true is not a message of the user"), "{error}");
+}
+
+// --- Conversations longer than a model takes in ---
+
+/// The window of a model whose agents summarize what is longer than 500 tokens.
+const SMALL: Option<u64> = Some(625);
+
+/// Twenty messages of about 50 tokens.
+fn long_talk() -> Vec<Value> {
+    (0..20).map(|n| json!(format!("message {n} {}", "word ".repeat(40)))).collect()
+}
+
+fn messages(said: Vec<Value>) -> State {
+    State::from([("messages".to_string(), json!(said))])
+}
+
+/// Whether a request begins with `summary`.
+fn summary_in(read: &[String], summary: &str) -> bool {
+    read[0].contains("Summary:") && read[0].contains(summary)
+}
+
+#[tokio::test]
+async fn a_long_conversation_is_summarized_once() {
+    let clerk = model_with(
+        SMALL,
+        [Turn::Says("They counted."), Turn::Says("Fine."), Turn::Says("Yes."), Turn::Says("No.")],
+    );
+    let host = Host::new(conversation(build(agent("clerk", &clerk))));
+    for (said, requests) in [("And now?", 2), ("Is it?", 3), ("Really?", 4)] {
+        push(&host.inbox, Next, said);
+        let input = if requests == 2 { messages(long_talk()) } else { State::new() };
+        question(host.start(input, [])).await;
+        assert_eq!(clerk.count(), requests, "{said}");
+    }
+    // Each request goes on from the one before it, word for word, as prompt caches need.
+    let read = [1, 2, 3].map(|request| clerk.read(request));
+    assert!(summary_in(&read[0], "They counted.") && read[0].len() < 10, "{read:?}");
+    assert_eq!(read[1][..read[0].len()], read[0]);
+    assert_eq!(read[1][read[0].len()..], ["model: Fine.", "user: Is it?"]);
+    assert_eq!(read[2][..read[1].len()], read[1]);
+    assert_eq!(read[2][read[1].len()..], ["model: Yes.", "user: Really?"]);
+
+    // The channel keeps all that was said and nothing else. The answer carries the summary.
+    push(&host.inbox, Next, "bye");
+    let state = end(host.start(State::new(), [])).await;
+    let said = kept(&state);
+    assert_eq!((said.len(), said[21].as_str()), (27, "model: Fine."));
+    let with_summary: Vec<_> = state["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.get("summary").is_some())
+        .collect();
+    let [(21, carrier)] = &with_summary[..] else { panic!("{with_summary:?}") };
+    assert_eq!(carrier["summary"]["author"], "clerk");
+}
+
+#[tokio::test]
+async fn a_summary_is_followed_by_another_when_the_rest_grows_too_long() {
+    let story: &str = Box::leak(format!("Once {}", "upon a time ".repeat(120)).into_boxed_str());
+    let clerk = model_with(
+        SMALL,
+        [
+            Turn::Says("They counted."),
+            Turn::Says(story),
+            Turn::Says("They counted and told a story."),
+            Turn::Says("The end."),
+            Turn::Says("Yes."),
+        ],
+    );
+    let host = Host::new(conversation(build(agent("clerk", &clerk))));
+    push(&host.inbox, Next, "Tell me a story");
+    question(host.start(messages(long_talk()), [])).await;
+    push(&host.inbox, Next, "And then?");
+    question(host.start(State::new(), [])).await;
+    assert_eq!(clerk.count(), 4);
+
+    // The second summary is of the first and of what came after it.
+    let asked = clerk.read(2).concat();
+    assert!(asked.contains("They counted.") && asked.contains("message 17"), "{asked}");
+    assert!(!asked.contains("message 3 "), "{asked}");
+    // The next turn starts from the second.
+    push(&host.inbox, Next, "Really?");
+    question(host.start(State::new(), [])).await;
+    assert_eq!(clerk.count(), 5);
+    let read = clerk.read(4);
+    assert!(summary_in(&read, "told a story."), "{read:?}");
+    assert_eq!(read[1..], ["user: And then?", "model: The end.", "user: Really?"]);
+}
+
+#[tokio::test]
+async fn an_agent_starts_from_a_summary_of_its_own_node_alone() {
+    let clerk = model_with(
+        SMALL,
+        [Turn::Says("They counted."), Turn::Says("Fine."), Turn::Says("Still fine.")],
+    );
+    let expert = model([Turn::Says("I agree."), Turn::Says("I still agree.")]);
+    let talk = graph("talk")
+        .node(AgentNode::chat("answer", build(agent("clerk", &clerk)), "messages"))
+        .node(AgentNode::chat("check", build(agent("expert", &expert)), "messages"))
+        .edge(START, "answer")
+        .edge("answer", "check")
+        .edge("check", END)
+        .build()
+        .unwrap();
+    let (host, mut messages) = (Host::new(talk), long_talk());
+    host.turn(&mut messages, "And now?").await;
+    host.turn(&mut messages, "And then?").await;
+
+    // The expert's model takes in all of it.
+    assert_eq!((clerk.count(), expert.count()), (3, 2));
+    let read = expert.read(1);
+    assert!(read.len() > 21 && !read.concat().contains("They counted."), "{read:?}");
+    assert!(summary_in(&clerk.read(2), "They counted."));
+    assert_eq!(messages.len(), 26);
+}
+
+/// A graph with one node, whose agent goes on with the graph's messages.
+fn answering(agent: Arc<dyn Agent>) -> Host {
+    let node = AgentNode::chat("answer", agent, "messages");
+    let talk = graph("talk").node(node).edge(START, "answer").edge("answer", END);
+    Host::new(talk.build().unwrap())
+}
+
+#[tokio::test]
+async fn a_summary_counts_only_for_the_messages_it_is_of() {
+    let clerk = model_with(
+        SMALL,
+        [
+            Turn::Says("They counted."),
+            Turn::Says("Fine."),
+            Turn::Says("One said nothing."),
+            Turn::Says("Yes."),
+        ],
+    );
+    let (host, mut messages) = (answering(build(agent("clerk", &clerk))), long_talk());
+    host.turn(&mut messages, "And now?").await;
+    messages[3] = json!("I said nothing");
+    host.turn(&mut messages, "And then?").await;
+    assert!(clerk.read(2).concat().contains("I said nothing"));
+    assert!(summary_in(&clerk.read(3), "One said nothing."));
+}
+
+#[tokio::test]
+async fn an_agent_goes_on_from_its_summary_after_a_pause() {
+    let clerk = model_with(
+        SMALL,
+        [
+            Turn::Says("They counted."),
+            Turn::Calls(vec![("pay", "c1")]),
+            Turn::Says("Paid."),
+            Turn::Says("Yes."),
+        ],
+    );
+    let (gate, store) = (Gate::new(), Arc::new(InMemoryApprovalStore::new()));
+    let payer = agent("clerk", &clerk)
+        .tool(Arc::new(Work("pay", gate.clone())))
+        .require_tool_confirmation("pay");
+    let mut host = Host::new(conversation(build(payer)));
+    host.config.approval_store = Some(store.clone());
+    push(&host.inbox, Next, "Pay them");
+    question(host.start(messages(long_talk()), [])).await;
+    assert_eq!(clerk.count(), 2);
+
+    let scope = ApprovalScope::new("shop", "ana", "s1");
+    let call = store.pending(&scope).await.unwrap().remove(0);
+    store.decide(&scope, &call.fingerprint, ToolApproval::approve()).await.unwrap();
+    gate.open();
+    question(host.start(State::new(), [])).await;
+    let read = [clerk.read(1), clerk.read(2)];
+    assert!(summary_in(&read[0], "They counted."));
+    assert_eq!(read[1][..read[0].len()], read[0]);
+    assert_eq!(read[1][read[0].len()..], ["call: pay", "result: \"done\""]);
+    // The message after the summary is the call, from before the pause.
+    push(&host.inbox, Next, "Thanks");
+    question(host.start(State::new(), [])).await;
+    assert_eq!(clerk.count(), 4);
+    assert_eq!(clerk.read(3)[..read[1].len()], read[1]);
+}
+
+#[tokio::test]
+async fn a_broken_off_agent_goes_on_from_its_summary() {
+    let gate = Gate::new();
+    let clerk = model_with(
+        SMALL,
+        [
+            Turn::Says("They counted."),
+            Turn::Stalls("Let me ", gate.clone(), "think."),
+            Turn::Says("Four."),
+            Turn::Says("Yes."),
+        ],
+    );
+    let host = Host::new(conversation(build(agent("clerk", &clerk))));
+    push(&host.inbox, Next, "How many?");
+    let run = host.start(messages(long_talk()), []);
+    gate.reached().await;
+    push(&host.inbox, Now, "Quickly!");
+    question(run).await;
+    let read = [clerk.read(1), clerk.read(2)];
+    assert!(summary_in(&read[0], "They counted."));
+    assert_eq!(read[1][..read[0].len()], read[0]);
+    assert_eq!(read[1][read[0].len()..], ["model: Let me ", "user: Quickly!"]);
+    push(&host.inbox, Next, "Really?");
+    question(host.start(State::new(), [])).await;
+    assert_eq!((clerk.count(), &clerk.read(3)[..read[1].len()]), (4, &read[1][..]));
+}
+
+/// Twenty long messages of `authors` in turn, after what the user asked them for.
+fn work_of(authors: &[&str]) -> Vec<Value> {
+    let line = |n: usize| {
+        let text = format!("draft {n} {}", "word ".repeat(40));
+        json!({ "role": "model", "author": authors[n % authors.len()], "parts": [{ "text": text }] })
+    };
+    std::iter::once(json!("Write a poem")).chain((0..20).map(line)).collect()
+}
+
+#[tokio::test]
+async fn a_request_that_a_summary_covers_is_not_made_again() {
+    let writer = model_with(
+        SMALL,
+        [Turn::Says("A poem and its reviews."), Turn::Says("Roses."), Turn::Says("Violets.")],
+    );
+    let critic = model([Turn::Says("Bluer.")]);
+    let write = |name: &str| AgentNode::chat(name, build(agent("writer", &writer)), "messages");
+    let work = graph("work")
+        .node(write("write"))
+        .node(AgentNode::chat("review", build(agent("critic", &critic)), "messages"))
+        .node(write("rewrite"))
+        .edge(START, "write")
+        .edge("write", "review")
+        .edge("review", "rewrite")
+        .edge("rewrite", END)
+        .build()
+        .unwrap();
+    end(Host::new(work).start(messages(work_of(&["writer", "critic"])), [])).await;
+
+    assert_eq!(writer.count(), 3);
+    for request in [1, 2] {
+        let read = writer.read(request);
+        assert!(summary_in(&read, "A poem and its reviews."), "{read:?}");
+        assert!(!read.contains(&"user: Write a poem".to_string()), "{read:?}");
+    }
+    assert!(writer.read(2).last().unwrap().contains("Bluer."));
+}
+
+#[tokio::test]
+async fn an_agent_keeps_a_summary_of_what_others_said() {
+    let critic = model_with(
+        SMALL,
+        [Turn::Says("Many drafts."), Turn::Says("Shorter."), Turn::Says("Good.")],
+    );
+    let (host, mut messages) = (answering(build(agent("critic", &critic))), work_of(&["writer"]));
+    host.turn(&mut messages, "And now?").await;
+    host.turn(&mut messages, "And now?").await;
+    assert_eq!(critic.count(), 3);
+    assert!(summary_in(&critic.read(2), "Many drafts."));
+}
+
+#[tokio::test]
+async fn the_agents_of_a_node_share_their_summary() {
+    let expert = model_with(
+        SMALL,
+        [Turn::Says("They counted."), Turn::Says("Fine."), Turn::Says("Still fine.")],
+    );
+    let (host, mut messages) = (answering(desk(build(agent("expert", &expert)))), long_talk());
+    host.turn(&mut messages, "And now?").await;
+    host.turn(&mut messages, "And then?").await;
+    assert_eq!(expert.count(), 3);
+    assert!(summary_in(&expert.read(2), "They counted."));
+}
+
+#[tokio::test]
+async fn the_steps_of_a_workflow_in_a_node_go_on_from_one_summary() {
+    let clerk = model_with(
+        SMALL,
+        [
+            Turn::Says("They counted."),
+            Turn::Says("Fine."),
+            Turn::Says("I checked it."),
+            Turn::Says("Still fine."),
+            Turn::Says("I checked it again."),
+        ],
+    );
+    let steps = ["answer", "check"].map(|name| build(agent(name, &clerk)));
+    let both = SequentialAgent::new("both", steps.to_vec());
+    let (host, mut messages) = (answering(Arc::new(both)), long_talk());
+    host.turn(&mut messages, "And now?").await;
+    host.turn(&mut messages, "And then?").await;
+    assert_eq!(clerk.count(), 5);
+    for request in 1..5 {
+        assert!(summary_in(&clerk.read(request), "They counted."), "{:?}", clerk.read(request));
+    }
+}
+
+#[tokio::test]
+async fn thoughts_from_before_a_summary_are_not_sent_after_it() {
+    let own = |n: usize| {
+        let answer = format!("answer {n} {}", "word ".repeat(40));
+        json!({ "role": "model", "author": "clerk", "parts": [
+            { "thinking": format!("thought {n}") }, { "text": answer },
+        ] })
+    };
+    let said: Vec<_> = (0..20).flat_map(|n| [json!(format!("question {n}")), own(n)]).collect();
+    let clerk = model_with(
+        SMALL,
+        [Turn::Says("They counted."), Turn::Thinks("hm", "Fine."), Turn::Says("Yes.")],
+    );
+    let host = Host::new(conversation(build(agent("clerk", &clerk))));
+    push(&host.inbox, Next, "And now?");
+    question(host.start(messages(said), [])).await;
+    push(&host.inbox, Next, "Is it?");
+    question(host.start(State::new(), [])).await;
+
+    let read = [clerk.read(1), clerk.read(2)];
+    assert!(read[0].iter().any(|line| line.starts_with("model: answer 19")), "{read:?}");
+    assert!(!read[0].concat().contains("thought"), "{read:?}");
+    assert_eq!(read[1][..read[0].len()], read[0]);
+    let rest = &read[1][read[0].len()..];
+    assert!(rest[0].contains("Thinking") && rest[0].contains("hm"), "{rest:?}");
+    assert_eq!(rest[1..], ["model: Fine.", "user: Is it?"]);
+}
+
+#[tokio::test]
+async fn a_summary_its_provider_signed_goes_back_as_it_was() {
+    let clerk = model_with(
+        SMALL,
+        [Turn::Signs("They counted."), Turn::Says("Fine."), Turn::Says("Still fine.")],
+    );
+    let (host, mut messages) = (answering(build(agent("clerk", &clerk))), long_talk());
+    host.turn(&mut messages, "And now?").await;
+    host.turn(&mut messages, "And then?").await;
+    let read = [clerk.read(1), clerk.read(2)];
+    assert!(read[0][..3].concat().contains("signature"), "{read:?}");
+    assert_eq!(read[1][..read[0].len()], read[0]);
+    assert_eq!(read[1][read[0].len()..], ["model: Fine.", "user: And then?"]);
+}
+
+#[tokio::test]
+async fn agents_side_by_side_go_on_from_a_summary_each() {
+    let models = ["They counted.", "Many numbers."].map(|summary| {
+        model_with(SMALL, [Turn::Says(summary), Turn::Says("Fine."), Turn::Says("Still fine.")])
+    });
+    let node = |name: &str, index: usize| {
+        AgentNode::chat(name, build(agent(name, &models[index])), "messages")
+    };
+    let both = graph("both")
+        .node(node("left", 0))
+        .node(node("right", 1))
+        .edge(START, "left")
+        .edge(START, "right")
+        .edge("left", END)
+        .edge("right", END)
+        .build()
+        .unwrap();
+    let (host, mut messages) = (Host::new(both), long_talk());
+    host.turn(&mut messages, "And now?").await;
+    host.turn(&mut messages, "And then?").await;
+    for (model, summary) in models.iter().zip(["They counted.", "Many numbers."]) {
+        assert_eq!(model.count(), 3);
+        assert!(summary_in(&model.read(2), summary), "{:?}", model.read(2));
+    }
+}
+
+#[tokio::test]
+async fn a_summary_that_did_not_help_is_not_written_at_each_request() {
+    let useless: &str = Box::leak("They counted. ".repeat(400).into_boxed_str());
+    let clerk = model_with(
+        SMALL,
+        [
+            Turn::Says(useless),
+            Turn::Calls(vec![("search", "c1")]),
+            Turn::Calls(vec![("search", "c2")]),
+            Turn::Says("Fine."),
+        ],
+    );
+    let gate = Gate::new();
+    let searching = agent("clerk", &clerk).tool(Arc::new(Work("search", gate.clone())));
+    let host = Host::new(conversation(build(searching)));
+    push(&host.inbox, Next, "And now?");
+    let run = host.start(messages(long_talk()), []);
+    for _ in 0..2 {
+        gate.reached().await;
+        gate.open();
+    }
+    question(run).await;
+    assert_eq!(clerk.count(), 4);
+    assert_eq!(clerk.read(3).last().unwrap(), "result: \"done\"");
+}
+
+#[tokio::test]
+async fn a_long_conversation_is_summarized_for_the_agent_and_stays_in_the_channel() {
+    let said: Vec<Value> = long_talk().into_iter().chain([json!("And now?")]).collect();
+    for (limit, requests) in
+        [(IntraCompactionConfig::at_tokens(500), 2), (IntraCompactionConfig::disabled(), 1)]
+    {
+        let model = model([Turn::Says("They counted."), Turn::Says("Fine.")]);
+        let node = AgentNode::chat("step", build(agent("clerk", &model)), "messages");
+        let graph = graph("talk").node(node).edge(START, "step").edge("step", END);
+        let mut host = Host::new(graph.build().unwrap());
+        host.config.intra_compaction = Some(limit);
+        let input = State::from([("messages".to_string(), json!(said))]);
+        let state = end(host.start(input, [])).await;
+
+        let kept = state["messages"].as_array().unwrap();
+        assert_eq!((model.count(), kept.len()), (requests, 22));
+        let read = model.read(requests - 1);
+        assert_eq!(read.last().unwrap(), "user: And now?");
+        let summarized = read[0].contains("Summary:") && read[0].contains("They counted.");
+        assert_eq!((summarized, read.len() < 10), (requests == 2, requests == 2), "{read:?}");
+    }
 }
 
 // --- Through the agent that called the graph ---
@@ -915,6 +1357,39 @@ async fn a_long_conversation_is_summarized_in_a_graph_that_an_agent_calls() {
     assert!(read[0].contains("They counted.") && read.len() < 10, "{read:?}");
     let last = session.model.read(1).pop();
     assert_eq!(last.as_deref(), Some("result: {\"reply\":\"The end.\"}"));
+}
+
+#[tokio::test]
+async fn a_summary_in_a_graph_does_not_stand_for_the_callers_conversation() {
+    let clerk = model_with(
+        SMALL,
+        [Turn::Says("They counted."), Turn::Says("Fine."), Turn::Says("Still fine.")],
+    );
+    let agent = build(agent("clerk", &clerk));
+    let talk = graph("talk")
+        .node_fn("begin", |_ctx| async {
+            Ok(data_graph::NodeOutput::new().with_update("messages", json!(long_talk())))
+        })
+        .node(AgentNode::chat("first", Arc::clone(&agent), "messages"))
+        .node(AgentNode::chat("second", agent, "messages"))
+        .edge(START, "begin")
+        .edge("begin", "first")
+        .edge("first", "second")
+        .edge("second", END)
+        .build()
+        .unwrap();
+    let session = Session::new(tool(talk, "messages")).await;
+    soon(session.say(said("Talk to the clerk"), RunConfig::default())).await.unwrap();
+    assert_eq!(clerk.count(), 3);
+    assert!(summary_in(&clerk.read(2), "They counted."));
+
+    // The orchestrator's next turn has all of its own.
+    assert!(session.stored().await.iter().all(|event| event.actions.compaction.is_none()));
+    session.model.script.lock().unwrap().push_back(Turn::Says("Bye."));
+    soon(session.say(said("Thanks"), RunConfig::default())).await.unwrap();
+    let read = session.model.read(2);
+    assert_eq!(read[..2], ["user: Talk to the clerk", "call: talk"]);
+    assert_eq!(read[3..], ["model: All set.", "user: Thanks"]);
 }
 
 #[tokio::test]
