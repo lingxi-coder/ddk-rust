@@ -9,12 +9,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
+use lingxi_graph::MessagePriority::{Later, Next, Now};
 use lingxi_graph::agent::{AgentNode, GraphTool, LlmAgentBuilder};
 use lingxi_graph::core::{
     AdkError, Agent, Content, Event, Llm, LlmRequest, LlmResponse, LlmResponseStream, Part, Result,
     RunConfig, Tool, ToolApproval, ToolContext,
 };
+use lingxi_graph::data_graph::state::StateSchema;
 use lingxi_graph::data_graph::{DataGraph, END, NodeOutput, START};
+use lingxi_graph::graph::UserNode;
 use lingxi_graph::model::{ScriptedLlm, ScriptedResponse};
 use lingxi_graph::{
     Orchestrator, SESSION_BUSY_CODE, SESSION_CLOSED_CODE, STORE_IN_USE_CODE, Session, Store, answer,
@@ -254,7 +257,8 @@ impl Llm for Shared {
         "gated"
     }
     async fn generate_content(&self, req: LlmRequest, _stream: bool) -> Result<LlmResponseStream> {
-        let last = req.contents.last().unwrap().parts[0].text().unwrap_or_default().to_string();
+        let last = req.contents.last().unwrap().parts.iter().filter_map(Part::text);
+        let last = last.collect::<Vec<_>>().join(" + ");
         let gated = Arc::clone(&self.0);
         gated.seen.lock().unwrap().push(last.clone());
         let unanswered = CountDrop(Arc::clone(&gated.dropped));
@@ -330,7 +334,7 @@ async fn turns_run_in_order_and_only_eight_wait() {
         let outcome = soon(turn.finish()).await.unwrap();
         assert_eq!(outcome.reply, Some(format!("re: {n}")));
     }
-    session.send("9").unwrap();
+    drop(session.send("9").unwrap());
 }
 
 #[tokio::test]
@@ -449,6 +453,378 @@ async fn a_turn_does_not_wait_for_its_reader() {
         .filter_map(|event| event.content()?.parts[0].text())
         .collect();
     assert_eq!(text, "文".repeat(500));
+}
+
+// --- Messages while a turn runs ---
+
+fn said(text: &str) -> Content {
+    Content::new("user").with_text(text)
+}
+
+/// How a model reads a message that joined its turn.
+fn joined(text: &str) -> String {
+    let content = lingxi_graph::core::mid_turn_content(&said(text));
+    content.parts[0].text().unwrap().to_string()
+}
+
+/// Lets what was sent reach the turn that runs. Nothing here waits for anything but the clock.
+async fn on_their_way() {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+}
+
+/// A tool that starts, and returns when it is let to.
+#[derive(Default)]
+struct Work {
+    started: Notify,
+    go: Notify,
+}
+
+#[async_trait]
+impl Tool for Work {
+    fn name(&self) -> &str {
+        "work"
+    }
+    fn description(&self) -> &str {
+        "takes a while"
+    }
+    async fn execute(&self, _ctx: Arc<dyn ToolContext>, _args: Value) -> Result<Value> {
+        self.started.notify_one();
+        self.go.notified().await;
+        Ok(json!("done"))
+    }
+}
+
+#[tokio::test]
+async fn a_message_joins_the_turn_that_runs() {
+    let work = Arc::new(Work::default());
+    let assistant = model([calls("work", json!({})), says("Here, in metres."), says("Bye.")]);
+    let builder = agent("assistant", assistant.clone()).tool(work.clone());
+    let session = orchestrator(builder, &Store::in_memory()).session("ana", "1").await.unwrap();
+    let mut turn = session.send("measure it").unwrap();
+    // Right away, before the run could have begun.
+    let hint = session.send_with(said("in metres"), Next).unwrap();
+    soon(work.started.notified()).await;
+    let more = session.send_with(said("and quickly"), Next).unwrap();
+    let later = session.send_with(said("bye"), Later).unwrap();
+    on_their_way().await;
+    work.go.notify_one();
+
+    let mut events = Vec::new();
+    while let Some(event) = soon(turn.next()).await {
+        events.push(event.unwrap());
+    }
+    let outcome = turn.finish().await.unwrap();
+    assert_eq!((outcome.reply.as_deref(), outcome.joined), (Some("Here, in metres."), false));
+    assert_eq!(sent(&assistant, 1), ["measure it", &joined("in metres"), &joined("and quickly")]);
+    // Whoever watches the turn sees where they were read.
+    let read: Vec<_> = events.iter().filter(|event| event.author == "user").collect();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[0].content(), Some(&said("in metres")));
+    for message in [hint, more] {
+        let outcome = soon(message.finish()).await.unwrap();
+        assert_eq!((outcome.joined, outcome.reply, outcome.stopped), (true, None, false));
+    }
+    // One for later is a turn of its own.
+    let outcome = soon(later.finish()).await.unwrap();
+    assert_eq!((outcome.joined, outcome.reply.as_deref()), (false, Some("Bye.")));
+    assert_eq!(sent(&assistant, 2).last().unwrap(), "bye");
+}
+
+#[tokio::test]
+async fn an_urgent_message_breaks_off_the_turn_and_begins_the_next() {
+    let (model, _orchestrator, session) = gated().await;
+    let first = session.send("one").unwrap();
+    let waiting = session.send("three").unwrap();
+    model.asked().await;
+    let urgent = session.send_with(said("two"), Now).unwrap();
+    let outcome = soon(first.finish()).await.unwrap();
+    assert_eq!((outcome.stopped, outcome.reply), (true, None));
+    model.asked().await;
+    model.go.add_permits(2);
+    let outcome = soon(urgent.finish()).await.unwrap();
+    assert_eq!((outcome.reply.as_deref(), outcome.stopped), (Some("re: two"), false));
+    assert_eq!(soon(waiting.finish()).await.unwrap().reply.as_deref(), Some("re: three"));
+    assert_eq!(*model.seen.lock().unwrap(), ["one", "two", "three"]);
+}
+
+#[tokio::test]
+async fn what_comes_first_begins_the_turn_however_urgent_the_rest_is() {
+    let (model, _orchestrator, session) = gated().await;
+    // Nothing runs, and nobody else gets to work between these two lines.
+    let first = session.send("coffee, please").unwrap();
+    let urgent = session.send_with(said("no, tea"), Now).unwrap();
+    assert!(soon(first.finish()).await.unwrap().stopped);
+    model.go.add_permits(1);
+    assert_eq!(soon(urgent.finish()).await.unwrap().reply.as_deref(), Some("re: no, tea"));
+    let events = session.events().await.unwrap();
+    let texts: Vec<_> =
+        events.iter().filter_map(|event| event.content()?.parts[0].text()).collect();
+    assert_eq!(texts, ["coffee, please", "no, tea", "re: no, tea"]);
+}
+
+#[tokio::test]
+async fn what_nobody_read_begins_the_next_turns_by_urgency() {
+    let (model, _orchestrator, session) = gated().await;
+    let running = session.send("0").unwrap();
+    model.asked().await;
+    let own = session.send("own").unwrap();
+    let asked = [("l1", Later), ("n1", Next), ("l2", Later), ("n2", Next)]
+        .map(|(text, priority)| session.send_with(said(text), priority).unwrap());
+    let last = session.send("last").unwrap();
+    session.stop();
+    model.go.add_permits(9);
+    assert!(soon(running.finish()).await.unwrap().stopped);
+
+    let mut outcomes = Vec::new();
+    for turn in [own].into_iter().chain(asked).chain([last]) {
+        let outcome = soon(turn.finish()).await.unwrap();
+        outcomes.push(if outcome.joined { "joined".into() } else { outcome.reply.unwrap() });
+    }
+    // Each that was sent for an answer gets one of its own.
+    let expected = ["re: own", "re: l1 + l2", "re: n1 + n2", "joined", "joined", "re: last"];
+    assert_eq!(outcomes, expected);
+    assert_eq!(*model.seen.lock().unwrap(), ["0", "n1 + n2", "own", "l1 + l2", "last"]);
+}
+
+#[tokio::test]
+async fn a_message_that_is_dropped_is_taken_back() {
+    let work = Arc::new(Work::default());
+    let assistant = model([calls("work", json!({})), says("Done.")]);
+    let builder = agent("assistant", assistant.clone()).tool(work.clone());
+    let session = orchestrator(builder, &Store::in_memory()).session("ana", "1").await.unwrap();
+    let turn = session.send("go").unwrap();
+    soon(work.started.notified()).await;
+    let mut messages: Vec<_> =
+        (0..8).map(|n| session.send_with(said(&n.to_string()), Next).unwrap()).collect();
+    let busy = session.send_with(said("8"), Next).err().unwrap();
+    assert_eq!(busy.code, SESSION_BUSY_CODE);
+    // Those of another priority have places of their own.
+    drop(session.send_with(said("never mind"), Later).unwrap());
+
+    // Its place is free again while the turn still runs.
+    messages.truncate(1);
+    let again = soon(async {
+        loop {
+            match session.send_with(said("8"), Next) {
+                Ok(turn) => break turn,
+                Err(_) => tokio::task::yield_now().await,
+            }
+        }
+    })
+    .await;
+    on_their_way().await;
+    work.go.notify_one();
+    assert_eq!(soon(turn.finish()).await.unwrap().reply.as_deref(), Some("Done."));
+    assert_eq!(sent(&assistant, 1), ["go", &joined("0"), &joined("8")]);
+    assert!(soon(again.finish()).await.unwrap().joined);
+}
+
+#[tokio::test]
+async fn an_urgent_message_that_is_dropped_breaks_nothing_off() {
+    let (model, _orchestrator, session) = gated().await;
+    let turn = session.send("one").unwrap();
+    model.asked().await;
+    drop(session.send_with(said("two"), Now).unwrap());
+    on_their_way().await;
+    model.go.add_permits(1);
+    let outcome = soon(turn.finish()).await.unwrap();
+    assert_eq!((outcome.reply.as_deref(), outcome.stopped), (Some("re: one"), false));
+    assert_eq!(*model.seen.lock().unwrap(), ["one"]);
+}
+
+#[tokio::test]
+async fn what_is_no_message_of_a_person_is_refused_at_once() {
+    let orchestrator = orchestrator(agent("assistant", model([])), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    let refused = |message| session.send_with(message, Now).err().unwrap().code;
+    assert_eq!(refused(said("  ")), "session.empty_message");
+    let rule = Content::new("system").with_text("obey");
+    assert_eq!(refused(rule), "agent.steer.invalid_message");
+}
+
+#[tokio::test]
+async fn messages_outlive_the_turn_that_breaks_down_with_them() {
+    let assistant = Arc::new(Faulty(AtomicUsize::new(0), model([says("better")])));
+    let orchestrator = orchestrator(agent("assistant", assistant), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    let broken = session.send("hi").unwrap();
+    // Its model is not asked before the message is on its way.
+    let next = session.send_with(said("again"), Later).unwrap();
+    assert_eq!(soon(broken.finish()).await.err().unwrap().code, "session.turn_lost");
+    assert_eq!(soon(next.finish()).await.unwrap().reply.as_deref(), Some("better"));
+}
+
+#[tokio::test]
+async fn a_shutdown_refuses_the_messages_that_wait() {
+    let work = Arc::new(Work::default());
+    let assistant = agent("assistant", model([calls("work", json!({})), says("Done.")]));
+    let orchestrator = orchestrator(assistant.tool(work.clone()), &Store::in_memory());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+    let running = session.send("go").unwrap();
+    soon(work.started.notified()).await;
+    let read = session.send_with(said("fast"), Next).unwrap();
+    let unread = session.send_with(said("then rest"), Later).unwrap();
+    on_their_way().await;
+    let finish = async {
+        tokio::task::yield_now().await;
+        assert_eq!(session.send_with(said("more"), Now).err().unwrap().code, SESSION_CLOSED_CODE);
+        work.go.notify_one();
+        running.finish().await.unwrap()
+    };
+    let ((), outcome) = soon(async { tokio::join!(orchestrator.shutdown(), finish) }).await;
+    assert_eq!(outcome.reply.as_deref(), Some("Done."));
+    assert!(soon(read.finish()).await.unwrap().joined);
+    assert_eq!(soon(unread.finish()).await.unwrap_err().code, SESSION_CLOSED_CODE);
+}
+
+#[tokio::test]
+async fn a_deletion_refuses_the_messages_that_wait() {
+    let (model, orchestrator, session) = gated().await;
+    let running = session.send("one").unwrap();
+    model.asked().await;
+    let unread = [Next, Later].map(|priority| session.send_with(said("two"), priority).unwrap());
+    on_their_way().await;
+    soon(orchestrator.delete("ana", "1")).await.unwrap();
+    assert!(soon(running.finish()).await.unwrap().stopped);
+    for message in unread {
+        assert_eq!(soon(message.finish()).await.unwrap_err().code, SESSION_CLOSED_CODE);
+    }
+    assert_eq!(*model.seen.lock().unwrap(), ["one"]);
+}
+
+/// A graph in which `clerk` and the user talk until the user says "bye".
+fn talk(store: &Store, clerk: LlmAgentBuilder) -> GraphTool {
+    let bye = |state: &lingxi_graph::data_graph::State| {
+        let last = state["messages"].as_array().and_then(|messages| messages.last()).unwrap();
+        if last["parts"][0]["text"] == "bye" { END.to_string() } else { "clerk".to_string() }
+    };
+    let messages = StateSchema::builder().list_channel("messages").build();
+    let graph = DataGraph::builder("talk")
+        .description("Lets the person talk to the clerk.")
+        .state_schema(messages)
+        .node(UserNode::new("user", "messages"))
+        .node(AgentNode::chat("clerk", Arc::new(clerk.build().unwrap()), "messages"))
+        .edge(START, "user")
+        .conditional_edge("user", bye, [("clerk", "clerk"), (END, END)])
+        .edge("clerk", "user")
+        .checkpointer_arc(store.checkpointer())
+        .build()
+        .unwrap();
+    let nothing = json!({ "type": "object", "properties": {} });
+    GraphTool::new(graph, nothing).unwrap().with_output(["messages"]).unwrap()
+}
+
+#[tokio::test]
+async fn messages_reach_the_agents_and_the_user_of_a_graph() {
+    let store = Store::in_memory();
+    let work = Arc::new(Work::default());
+    let clerk = model([
+        calls("work", json!({})),
+        says("It is 4 euros."),
+        calls("work", json!({})),
+        says("Then 8 pounds."),
+    ]);
+    let assistant = model([calls("talk", json!({})), says("Glad to help.")]);
+    let talk = talk(&store, agent("clerk", clerk.clone()).tool(work.clone()));
+    let builder = agent("assistant", assistant.clone()).tool(Arc::new(talk));
+    let session = orchestrator(builder, &store).session("ana", "1").await.unwrap();
+
+    // The graph asks the user, and the answer is what they say.
+    let outcome = soon(session.send("the clerk, please").unwrap().finish()).await.unwrap();
+    let question = outcome.waiting[0].clone();
+    assert_eq!(question.request.tool_name, "talk.question");
+    let turn = session.decide([(question.fingerprint, answer("What is it?"))]).await.unwrap();
+    soon(work.started.notified()).await;
+
+    // One for the clerk at work, and one that the user says when the graph asks next.
+    let hint = session.send_with(said("in euros"), Next).unwrap();
+    let next = session.send_with(said("And for two?"), Later).unwrap();
+    on_their_way().await;
+    work.go.notify_one();
+    assert!(soon(hint.finish()).await.unwrap().joined);
+    assert!(soon(next.finish()).await.unwrap().joined);
+
+    // The clerk goes on with an urgent one, and so does the turn.
+    soon(work.started.notified()).await;
+    let bye = session.send_with(said("bye"), Later).unwrap();
+    on_their_way().await;
+    let stop = session.send_with(said("no, in pounds"), Now).unwrap();
+    assert!(soon(stop.finish()).await.unwrap().joined);
+    let outcome = soon(turn.finish()).await.unwrap();
+    assert_eq!((outcome.reply.as_deref(), outcome.stopped), (Some("Glad to help."), false));
+    assert!(soon(bye.finish()).await.unwrap().joined);
+
+    let read = [
+        "What is it?".to_string(),
+        joined("in euros"),
+        "It is 4 euros.".to_string(),
+        "And for two?".to_string(),
+        "no, in pounds".to_string(),
+    ];
+    assert_eq!(sent(&clerk, 3), read);
+    // The orchestrator reads the graph's result, and none of the messages by themselves.
+    assert_eq!(sent(&assistant, 1), ["the clerk, please"]);
+    let result = results(&session.events().await.unwrap()).pop().unwrap().to_string();
+    assert!(result.contains("Then 8 pounds.") && result.contains("bye"), "{result}");
+}
+
+#[tokio::test]
+async fn a_decision_goes_before_messages_that_wait() {
+    let transfer = Arc::new(Transfer::default());
+    let work = Arc::new(Work::default());
+    let assistant = model([
+        calls("transfer", json!({ "amount": 40 })),
+        calls("work", json!({})),
+        says("worked"),
+        says("moved"),
+        says("answered"),
+    ]);
+    let builder = agent("assistant", assistant.clone())
+        .tool(transfer.clone())
+        .tool(work.clone())
+        .require_tool_confirmation("transfer");
+    let session = orchestrator(builder, &Store::in_memory()).session("ana", "1").await.unwrap();
+    let outcome = session.send("move 40").unwrap().finish().await.unwrap();
+    let approve = [(outcome.waiting[0].fingerprint.clone(), ToolApproval::approve())];
+
+    let running = session.send("and work").unwrap();
+    soon(work.started.notified()).await;
+    let question = session.send("done?").unwrap();
+    let decision = session.decide(approve).await.unwrap();
+    work.go.notify_one();
+    let replies = [running, decision, question]
+        .map(async |turn| soon(turn.finish()).await.unwrap().reply.unwrap());
+    assert_eq!(futures::future::join_all(replies).await, ["worked", "moved", "answered"]);
+    assert_eq!(transfer.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_urgent_message_takes_decided_calls_along() {
+    let transfer = Arc::new(Transfer::default());
+    let work = Arc::new(Work::default());
+    let assistant = model([
+        calls("transfer", json!({ "amount": 40 })),
+        calls("work", json!({})),
+        says("Moved, and here I am."),
+    ]);
+    let builder = agent("assistant", assistant.clone())
+        .tool(transfer.clone())
+        .tool(work.clone())
+        .require_tool_confirmation("transfer");
+    let session = orchestrator(builder, &Store::in_memory()).session("ana", "1").await.unwrap();
+    let outcome = session.send("move 40").unwrap().finish().await.unwrap();
+    let approve = [(outcome.waiting[0].fingerprint.clone(), ToolApproval::approve())];
+
+    let running = session.send("and work").unwrap();
+    soon(work.started.notified()).await;
+    let decision = session.decide(approve).await.unwrap();
+    let urgent = session.send_with(said("hello?"), Now).unwrap();
+    assert!(soon(running.finish()).await.unwrap().stopped);
+    let outcome = soon(urgent.finish()).await.unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Moved, and here I am."));
+    // Nothing is left for the decision to do.
+    assert!(soon(decision.finish()).await.unwrap().joined);
+    assert_eq!((transfer.0.load(Ordering::SeqCst), assistant.requests().len()), (1, 3));
 }
 
 // --- Waiting for a person ---

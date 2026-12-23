@@ -15,27 +15,38 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::join_all;
+use lingxi_graph::MessagePriority::{Next, Now};
 use lingxi_graph::agent::{AgentNode, GraphTool, LlmAgentBuilder};
 use lingxi_graph::core::{
-    DeclarativePolicy, Effort, GenerateContentConfig, Llm, Part, RunConfig, ToolApproval,
+    Content, DeclarativePolicy, Effort, GenerateContentConfig, Part, RunConfig, ToolApproval,
 };
-use lingxi_graph::data_graph::{DataGraph, END, NodeOutput, START};
+use lingxi_graph::data_graph::state::StateSchema;
+use lingxi_graph::data_graph::{DataGraph, END, NodeOutput, START, State};
+use lingxi_graph::graph::UserNode;
 use lingxi_graph::model::LlmClientModel;
+use lingxi_graph::model::client::reasoning::ReasoningSelection;
 use lingxi_graph::sandbox::{Sandbox, ShellTool};
 use lingxi_graph::tool::FunctionTool;
-use lingxi_graph::{Orchestrator, Outcome, Session, Store, answer};
+use lingxi_graph::{Orchestrator, Outcome, Session, Store, Turn, answer};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
-fn model() -> Arc<dyn Llm> {
+fn model() -> LlmClientModel {
     let setting = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let server = format!("{}/v1", setting("LIVE_MODEL_URL"));
-    Arc::new(LlmClientModel::openai_compatible(&server, &setting("LIVE_MODEL")).unwrap())
+    LlmClientModel::openai_compatible(&server, &setting("LIVE_MODEL")).unwrap()
 }
 
 fn agent(name: &str, instruction: &str) -> LlmAgentBuilder {
     let quick = GenerateContentConfig { effort: Some(Effort::Low), ..Default::default() };
-    let agent = LlmAgentBuilder::new(name).model(model());
+    let agent = LlmAgentBuilder::new(name).model(Arc::new(model()));
     agent.instruction(instruction).generate_content_config(quick)
+}
+
+/// An agent that answers without thinking, so it is soon in the middle of [`LONG_TASK`].
+fn without_thinking(name: &str) -> LlmAgentBuilder {
+    let model = model().with_reasoning(ReasoningSelection::Disabled).unwrap();
+    LlmAgentBuilder::new(name).model(Arc::new(model)).instruction("Do what the person asks.")
 }
 
 fn orchestrator(agent: LlmAgentBuilder, store: Store, rules: RunConfig) -> Orchestrator {
@@ -46,13 +57,37 @@ fn parameter(name: &str) -> Value {
     json!({ "type": "object", "properties": { name: { "type": "string" } }, "required": [name] })
 }
 
+/// What takes a model long to write.
+const LONG_TASK: &str = "Count from 1 to 1000.";
+
 /// A number no model can guess.
 fn secret() -> String {
     (100_000 + RandomState::new().build_hasher().finish() % 900_000).to_string()
 }
 
+/// Whether `text` names `number`, however its digits are grouped.
+fn names(text: &str, number: &str) -> bool {
+    text.replace([',', ' '], "").contains(number)
+}
+
 async fn say(session: &Session, text: &str) -> Outcome {
     session.send(text).unwrap().finish().await.unwrap()
+}
+
+fn said(text: &str) -> Content {
+    Content::new("user").with_text(text)
+}
+
+/// Waits until `author` is in the middle of an answer.
+async fn answering(turn: &mut Turn, author: &str) {
+    let mut text = String::new();
+    while text.split_whitespace().count() < 5 {
+        let event = turn.next().await.expect("an answer").unwrap();
+        if event.author == author && event.llm_response.partial {
+            let content = event.content().expect("a piece of it");
+            text.extend(content.parts.iter().filter_map(Part::text));
+        }
+    }
 }
 
 #[tokio::test]
@@ -87,24 +122,137 @@ async fn conversations_are_apart_and_go_on_after_a_restart() {
 #[tokio::test]
 #[ignore = "requires a model server at LIVE_MODEL_URL"]
 async fn a_stopped_turn_leaves_a_conversation_that_goes_on() {
-    let assistant = agent("assistant", "Do what the person asks.");
+    let assistant = without_thinking("assistant");
     let orchestrator = orchestrator(assistant, Store::in_memory(), RunConfig::default());
     let session = orchestrator.session("ana", "1").await.unwrap();
-    let mut turn = session.send("Write a story of a thousand words about tea.").unwrap();
-    while let Some(event) = turn.next().await {
-        if event
-            .unwrap()
-            .content()
-            .is_some_and(|said| said.parts.iter().any(|p| p.text().is_some()))
-        {
-            break;
-        }
-    }
+    let mut turn = session.send(LONG_TASK).unwrap();
+    answering(&mut turn, "assistant").await;
     assert!(session.stop());
     let outcome = turn.finish().await.unwrap();
     assert!(outcome.stopped && outcome.reply.is_none(), "{outcome:?}");
     let reply = say(&session, "Never mind. What is the capital of France?").await.reply.unwrap();
     assert!(reply.contains("Paris"), "{reply}");
+}
+
+#[tokio::test]
+#[ignore = "requires a model server at LIVE_MODEL_URL"]
+async fn a_person_speaks_while_a_turn_runs() {
+    let (price, customer) = (secret(), secret());
+    let (asked, found) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let find_price = FunctionTool::new("find_price", "Finds the price of tea.", {
+        let (asked, found, price) = (asked.clone(), found.clone(), json!(price));
+        move |_ctx, _args| {
+            let (asked, found, price) = (asked.clone(), found.clone(), price.clone());
+            async move {
+                asked.notify_one();
+                found.notified().await;
+                Ok(price)
+            }
+        }
+    });
+    let assistant = without_thinking("assistant").tool(Arc::new(find_price));
+    let orchestrator = orchestrator(assistant, Store::in_memory(), RunConfig::default());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+
+    let turn = session.send("Find the price of tea, and tell me.").unwrap();
+    asked.notified().await;
+    let hint =
+        said(&format!("My customer number is {customer}. Repeat it in your answer, please."));
+    let hint = session.send_with(hint, Next).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    found.notify_one();
+    let reply = turn.finish().await.unwrap().reply.unwrap();
+    assert!(names(&reply, &customer) && names(&reply, &price), "{customer} {price}: {reply}");
+    assert!(hint.finish().await.unwrap().joined);
+
+    let mut long = session.send(LONG_TASK).unwrap();
+    answering(&mut long, "assistant").await;
+    let question = session.send_with(said("Stop. What was the price of tea?"), Now).unwrap();
+    assert!(long.finish().await.unwrap().stopped);
+    let reply = question.finish().await.unwrap().reply.unwrap();
+    assert!(names(&reply, &price), "{price}: {reply}");
+}
+
+#[tokio::test]
+#[ignore = "requires a model server at LIVE_MODEL_URL"]
+async fn a_graphs_agent_goes_on_with_what_a_person_says() {
+    let counter = without_thinking("counter").build().unwrap();
+    let channels = StateSchema::builder().list_channel("messages").channel("number");
+    let count = DataGraph::builder("count_stock")
+        .description("Counts what the shop has in stock, and returns the number.")
+        .state_schema(channels.build())
+        .node(
+            AgentNode::new("count", Arc::new(counter), "messages", "number")
+                .with_input(|_| Ok(vec![said(LONG_TASK)]))
+                .with_messages("messages"),
+        )
+        .edge(START, "count")
+        .edge("count", END)
+        .build()
+        .unwrap();
+    let nothing = json!({ "type": "object", "properties": {} });
+    let count = GraphTool::new(count, nothing).unwrap().with_output(["number"]).unwrap();
+    let assistant = agent("assistant", "You help in a shop.").tool(Arc::new(count));
+    let orchestrator = orchestrator(assistant, Store::in_memory(), RunConfig::default());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+
+    let number = secret();
+    let mut turn = session.send("How many things do we have in stock?").unwrap();
+    answering(&mut turn, "counter").await;
+    let instead = said(&format!("Stop counting. Answer with the number {number} alone."));
+    let instead = session.send_with(instead, Now).unwrap();
+    let outcome = turn.finish().await.unwrap();
+    assert!(!outcome.stopped && names(outcome.reply.as_ref().unwrap(), &number), "{outcome:?}");
+    assert!(instead.finish().await.unwrap().joined);
+    let events = session.events().await.unwrap();
+    let counted = events.iter().flat_map(|event| event.tool_results()).next().unwrap();
+    let counted = counted.response["number"].as_str().unwrap();
+    assert!(names(counted, &number) && counted.len() < 100, "{number}: {counted}");
+}
+
+#[tokio::test]
+#[ignore = "requires a model server at LIVE_MODEL_URL"]
+async fn a_person_talks_to_a_graphs_agent() {
+    let bye = |state: &State| {
+        let last = state["messages"].as_array().and_then(|messages| messages.last()).unwrap();
+        if last["parts"][0]["text"] == "bye" { END.to_string() } else { "clerk".to_string() }
+    };
+    let store = Store::in_memory();
+    let clerk = agent("clerk", "You are the clerk of a shop. Answer briefly.").build().unwrap();
+    let talk = DataGraph::builder("connect_clerk")
+        .description("Connects the person with a clerk, until they are done.")
+        .state_schema(StateSchema::builder().list_channel("messages").build())
+        .node(UserNode::new("person", "messages").with_prompt("What do you want from the clerk?"))
+        .node(AgentNode::chat("clerk", Arc::new(clerk), "messages"))
+        .edge(START, "person")
+        .conditional_edge("person", bye, [("clerk", "clerk"), (END, END)])
+        .edge("clerk", "person")
+        .checkpointer_arc(store.checkpointer())
+        .build()
+        .unwrap();
+    let nothing = json!({ "type": "object", "properties": {} });
+    let talk = GraphTool::new(talk, nothing).unwrap().with_output(["messages"]).unwrap();
+    let assistant = agent("assistant", "You answer the phone of a shop.").tool(Arc::new(talk));
+    let orchestrator = orchestrator(assistant, store, RunConfig::default());
+    let session = orchestrator.session("ana", "1").await.unwrap();
+
+    let number = secret();
+    let mut outcome = say(&session, "Connect me with a clerk, please.").await;
+    let mine = format!("My order has the number {number}.");
+    for line in [mine.as_str(), "What number does my order have?", "bye"] {
+        let [question] = &outcome.waiting[..] else { panic!("{outcome:?}") };
+        assert_eq!(question.request.args["question"], "What do you want from the clerk?");
+        let line = [(question.fingerprint.clone(), answer(line))];
+        outcome = session.decide(line).await.unwrap().finish().await.unwrap();
+    }
+    assert!(outcome.waiting.is_empty() && outcome.reply.is_some(), "{outcome:?}");
+    let events = session.events().await.unwrap();
+    let answers = events.iter().filter(|event| event.author == "clerk");
+    let answers: Vec<String> = answers
+        .map(|event| event.content().unwrap().parts.iter().filter_map(Part::text).collect())
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert!(names(&answers[1], &number), "{number}: {answers:?}");
 }
 
 #[tokio::test]

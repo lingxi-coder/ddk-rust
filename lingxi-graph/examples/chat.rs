@@ -1,6 +1,9 @@
 //! A conversation in the terminal, with a graph, a sandboxed shell, and the skills of the
 //! current directory. It continues when it is started again: it is kept in `chat.db`.
 //!
+//! What is typed while the assistant works reaches it before its next step. `/now …` breaks off
+//! what is being done, and `/later …` waits until that is done.
+//!
 //! ```sh
 //! # A provider llm-client knows, with its API key in the environment
 //! ANTHROPIC_API_KEY=... cargo run --example chat -- anthropic claude-sonnet-5-6
@@ -14,17 +17,18 @@ use std::io::Write;
 use std::sync::Arc;
 
 use futures::StreamExt;
+use futures::stream::SelectAll;
 use lingxi_graph::agent::{AgentNode, GraphTool, LlmAgentBuilder};
 use lingxi_graph::core::{
-    Agent, DeclarativePolicy, Llm, Part, PendingApproval, RunConfig, ToolApproval,
+    Agent, Content, DeclarativePolicy, Event, Llm, Part, RunConfig, ToolApproval,
 };
 use lingxi_graph::data_graph::{DataGraph, END, START};
 use lingxi_graph::model::LlmClientModel;
 use lingxi_graph::model::client::{LlmClientBuilder, builtin_providers};
 use lingxi_graph::sandbox::{Sandbox, ShellTool};
-use lingxi_graph::{Orchestrator, Store, Turn, answer};
+use lingxi_graph::{MessagePriority, Orchestrator, Session, Store, Turn, answer};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, BufReader, Lines, Stdin};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -85,34 +89,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let orchestrator = Orchestrator::new("chat", Arc::new(assistant), store, rules)?;
     let session = orchestrator.session("me", "terminal").await?;
 
-    let mut input = BufReader::new(tokio::io::stdin()).lines();
-    let mut waiting = session.waiting().await?;
-    loop {
-        if waiting.is_empty() {
-            let Some(message) = ask(&mut input, "\n> ").await? else { break };
-            if message.trim().is_empty() {
-                continue;
-            }
-            waiting = show(session.send(message)?).await;
-            continue;
-        }
-        let mut decisions = Vec::new();
-        for call in &waiting {
-            let request = &call.request;
-            let decision = match request.args.get("question") {
-                Some(question) => ask(&mut input, &format!("\n{question} ")).await?.map(answer),
-                None => {
-                    let call = format!("\nRun {} {}? [y/N] ", request.tool_name, request.args);
-                    ask(&mut input, &call).await?.map(|reply| match reply.trim() {
-                        "y" => ToolApproval::approve(),
-                        _ => ToolApproval::deny(),
-                    })
-                }
-            };
-            let Some(decision) = decision else { return Ok(()) };
-            decisions.push((call.fingerprint.clone(), decision));
-        }
-        waiting = show(session.decide(decisions).await?).await;
+    let mut lines = typed();
+    while let Some(turn) = next(&session, &mut lines).await? {
+        show(&session, turn, &mut lines).await;
     }
     orchestrator.shutdown().await;
     Ok(())
@@ -130,45 +109,111 @@ fn model(provider: &str, name: &str) -> Result<LlmClientModel, Box<dyn Error>> {
     Ok(LlmClientModel::new(client, name)?)
 }
 
-async fn ask(input: &mut Lines<BufReader<Stdin>>, prompt: &str) -> std::io::Result<Option<String>> {
-    print!("{prompt}");
-    std::io::stdout().flush()?;
-    input.next_line().await
+/// What is typed, line by line. A thread of its own reads it, so the program can end while that
+/// waits for a line.
+fn typed() -> UnboundedReceiver<String> {
+    let (lines, typed) = unbounded_channel();
+    std::thread::spawn(move || {
+        let mut read = std::io::stdin().lines().map_while(Result::ok);
+        read.try_for_each(|line| lines.send(line))
+    });
+    typed
 }
 
-/// Prints a turn as it goes, and returns what it waits for.
-async fn show(mut turn: Turn) -> Vec<PendingApproval> {
-    let mut speaker = String::new();
-    while let Some(event) = turn.next().await {
-        let event = match event {
-            Ok(event) => event,
-            Err(error) => {
-                println!("\n[{error}]");
-                return Vec::new();
+async fn ask(lines: &mut UnboundedReceiver<String>, prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    lines.recv().await
+}
+
+/// Asks what to do next: to decide what waits, or else for a message.
+async fn next(
+    session: &Session,
+    lines: &mut UnboundedReceiver<String>,
+) -> Result<Option<Turn>, Box<dyn Error>> {
+    let waiting = session.waiting().await?;
+    let mut decisions = Vec::new();
+    for call in &waiting {
+        let request = &call.request;
+        let decision = match request.args.get("question") {
+            Some(question) => ask(lines, &format!("\n{question} ")).await.map(answer),
+            None => {
+                let call = format!("\nRun {} {}? [y/N] ", request.tool_name, request.args);
+                ask(lines, &call).await.map(|reply| match reply.trim() {
+                    "y" => ToolApproval::approve(),
+                    _ => ToolApproval::deny(),
+                })
             }
         };
-        let author = &event.author;
-        for part in event.content().iter().flat_map(|content| &content.parts) {
-            let (who, text) = match part {
-                Part::Text { text } if event.llm_response.partial => (author.clone(), text),
-                Part::Thinking { thinking, .. } if event.llm_response.partial => {
-                    (format!("{author} thinks"), thinking)
-                }
-                Part::FunctionCall { name, args, .. } if !event.llm_response.partial => {
-                    speaker.clear();
-                    println!("\n[{author} calls {name} {args}]");
-                    continue;
-                }
-                _ => continue,
-            };
-            if speaker != who {
-                println!("\n{who}:");
-                speaker = who;
-            }
-            print!("{text}");
+        let Some(decision) = decision else { return Ok(None) };
+        decisions.push((call.fingerprint.clone(), decision));
+    }
+    if !decisions.is_empty() {
+        return Ok(Some(session.decide(decisions).await?));
+    }
+    while let Some(line) = ask(lines, "\n> ").await {
+        if let Some(turn) = send(session, &line) {
+            return Ok(Some(turn));
         }
-        let _ = std::io::stdout().flush();
+    }
+    Ok(None)
+}
+
+/// Sends what was typed, to be read when it says.
+fn send(session: &Session, line: &str) -> Option<Turn> {
+    let (text, priority) = match line.trim().split_once(' ') {
+        Some(("/now", text)) => (text, MessagePriority::Now),
+        Some(("/later", text)) => (text, MessagePriority::Later),
+        _ => (line, MessagePriority::Next),
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    let sent = session.send_with(Content::new("user").with_text(text), priority);
+    sent.inspect_err(|error| println!("\n[{error}]")).ok()
+}
+
+/// Prints what goes on until all is done, and sends what is typed meanwhile.
+async fn show(session: &Session, turn: Turn, lines: &mut UnboundedReceiver<String>) {
+    let mut turns = SelectAll::from_iter([turn]);
+    let mut speaker = String::new();
+    loop {
+        tokio::select! {
+            event = turns.next() => match event {
+                Some(Ok(event)) => print(&event, &mut speaker),
+                Some(Err(error)) => println!("\n[{error}]"),
+                None => break,
+            },
+            Some(line) = lines.recv() => turns.extend(send(session, &line)),
+        }
     }
     println!();
-    turn.finish().await.map(|outcome| outcome.waiting).unwrap_or_default()
+}
+
+/// Prints an event after what `speaker` said.
+fn print(event: &Event, speaker: &mut String) {
+    let (author, partial) = (&event.author, event.llm_response.partial);
+    for part in event.content().iter().flat_map(|content| &content.parts) {
+        let (who, text) = match part {
+            Part::Text { text } if partial => (author.clone(), text),
+            Part::Thinking { thinking, .. } if partial => (format!("{author} thinks"), thinking),
+            Part::Text { text } if author == "user" => {
+                speaker.clear();
+                println!("\n[read: {text}]");
+                continue;
+            }
+            Part::FunctionCall { name, args, .. } if !partial => {
+                speaker.clear();
+                println!("\n[{author} calls {name} {args}]");
+                continue;
+            }
+            _ => continue,
+        };
+        if *speaker != who {
+            println!("\n{who}:");
+            *speaker = who;
+        }
+        print!("{text}");
+    }
+    let _ = std::io::stdout().flush();
 }

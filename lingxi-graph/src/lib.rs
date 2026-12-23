@@ -4,10 +4,11 @@
 //! | Piece | What it does |
 //! |---|---|
 //! | [`Orchestrator`] | holds one agent, and the rules for it and every agent it uses |
-//! | [`Session`] | one conversation: its turns, what waits for a person, its history |
+//! | [`Session`] | one conversation: its turns, the messages that reach them, what waits for a person, its history |
 //! | [`Store`] | what lasts: conversations, approvals, tool-call records, graph checkpoints |
 //! | [`graph::GraphTool`] | a data graph the orchestrator calls |
 //! | [`graph::AgentNode`] | an agent as one step of such a graph |
+//! | [`graph::UserNode`] | the user as one: what they say next |
 //!
 //! An agent, in the orchestrator's place or inside a graph, is given what it may use:
 //!
@@ -23,6 +24,7 @@
 mod orchestrator;
 mod session;
 mod store;
+mod turns;
 
 pub use orchestrator::Orchestrator;
 pub use session::{Outcome, SESSION_BUSY_CODE, SESSION_CLOSED_CODE, Session, Turn};
@@ -32,6 +34,7 @@ pub use data_graph;
 pub use ddk_agent as agent;
 pub use ddk_agent::graph;
 pub use ddk_core as core;
+pub use ddk_core::MessagePriority;
 pub use ddk_model as model;
 #[cfg(feature = "sandbox")]
 pub use ddk_sandbox as sandbox;

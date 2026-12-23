@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use ddk_core::{Agent, ErrorCategory, Result, RunConfig};
+use ddk_core::{AdkIdentity, Agent, AppName, ErrorCategory, Result, RunConfig, SessionId, UserId};
 use ddk_runner::Runner;
 use ddk_session::CreateRequest;
 use tokio_util::sync::CancellationToken;
@@ -136,6 +136,8 @@ impl Orchestrator {
     /// [`shutdown`](Self::shutdown).
     pub async fn session(&self, user: &str, id: &str) -> Result<Session> {
         let _work = self.work.token();
+        let app = AppName::new(&*self.app.name)?;
+        let identity = AdkIdentity::new(app, UserId::new(user)?, SessionId::new(id)?);
         let slot = self.slot(user, id);
         let mut slot = slot.lock().await;
         if self.app.closing.is_cancelled() {
@@ -159,7 +161,7 @@ impl Orchestrator {
                 state: HashMap::new(),
             })
             .await;
-        let (conversation, turns) = Conversation::new(Arc::clone(&self.app), user, id);
+        let (conversation, turns) = Conversation::new(Arc::clone(&self.app), identity);
         match created {
             Ok(_) => {}
             Err(error) if error.category == ErrorCategory::Conflict => {
