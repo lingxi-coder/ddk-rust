@@ -70,4 +70,9 @@
 // deletable items — see docs/HANDOFF-dead-code-adjudication-2026-09-17.md,
 // which records two near-misses where it said "dead" about live code.
 #![allow(dead_code)]
+pub mod normalization;
+pub mod provenance;
 pub mod tool_identity;
+pub use provenance::McpServerProvenance;
+mod server_name;
+pub use server_name::McpServerName;

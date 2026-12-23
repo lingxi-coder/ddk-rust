@@ -658,9 +658,7 @@ mod tests {
     #[test]
     fn nested_claude_inside_worktree_is_dangerous() {
         // A nested `.claude` NOT followed by `worktrees` is still blocked.
-        assert!(is_dangerous(
-            "/proj/.ddk/worktrees/x/.ddk/settings.json"
-        ));
+        assert!(is_dangerous("/proj/.ddk/worktrees/x/.ddk/settings.json"));
     }
 
     #[test]

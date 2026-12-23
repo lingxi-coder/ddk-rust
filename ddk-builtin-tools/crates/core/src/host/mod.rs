@@ -145,6 +145,7 @@ pub mod task_delivery;
 pub mod task_registry;
 pub mod team_registry;
 pub mod team_spawn;
+pub mod tool_hooks;
 pub mod tool_invoker;
 pub mod traffic_mode;
 pub mod workflow_output;

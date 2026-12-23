@@ -195,6 +195,11 @@ pub struct AgentSpawnProvenance {
     pub hook_caller: crate::host::task_registry::FieldPresence<Value>,
     /// Native `$At`'s `hookOrigin = r.origin`, preserving the source JSON.
     pub hook_origin: crate::host::task_registry::FieldPresence<Value>,
+    /// An `agent` hook started this agent, or started an agent above it. Such
+    /// an agent never fires `agent` hooks: its own tool calls would start the
+    /// same hook again, without end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spawned_by_agent_hook: bool,
 }
 
 /// Host-selected terminal hook scope. Scoped hook agents and named teammates

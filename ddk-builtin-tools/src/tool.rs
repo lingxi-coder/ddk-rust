@@ -279,5 +279,7 @@ fn invocation(
         mode_override: None,
         request_source: None,
         frozen_command_denies: Default::default(),
+        // The agent runs its own hooks around each call.
+        tool_hooks: None,
     }
 }

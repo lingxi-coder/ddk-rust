@@ -51,7 +51,7 @@ jiff = "1.0.1"
 json-projection = { path = "crates/json-projection" }
 lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "7cc9835df1d9af4967d4a3e54f17e936dfc15bab", default-features = false }
 mcp-wire = { path = "crates/mcp-wire" }
-mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "5fbadf4a26a7f4e1212dd4508b7bfadf8e36fd7f" }
+mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "313f696f7b1376a9280973ea3456beaf3547abbb" }
 rooted-fs = { path = "crates/rooted-fs" }
 rustix = "1.1.6"
 serde = { version = "1", features = ["derive"] }

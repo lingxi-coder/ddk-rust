@@ -110,10 +110,10 @@ runner.run(user, session_id, Content::new("user").with_text(news.join("\n"))).aw
 
 ## 引擎的来源
 
-`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `5e93dc9bf48d9b760a0c03b14f1eba5db39875d6`。`crates/SOURCES` 列出每个文件和它的校验值：
+`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `ce82fc4ed853434ff36a5aa5941eca9894b2d061`。`crates/SOURCES` 列出每个文件和它的校验值：
 
-- `=`：与来源逐字节相同，共 456 个。四个工具 crate（`tools/file`、`tools/shell`、`tools/web`、`tools/task`）全部在其中，只有测试 `web_fetch_test.rs` 换了目录名。
-- `-`：有改动，共 147 个，第一行写着改了什么。绝大多数是模块清单和公用文件，去掉了这些工具用不到的部分，留下的代码不变。其余是把产品目录 `.lingxi` 换成 `.ddk`，以及一处 TLS 设置：写明使用哪个加密库，否则宿主带来第二个时程序会崩溃。
+- `=`：与来源逐字节相同，共 458 个。四个工具 crate（`tools/file`、`tools/shell`、`tools/web`、`tools/task`）全部在其中，只有测试 `web_fetch_test.rs` 换了目录名。
+- `-`：有改动，共 150 个，第一行写着改了什么。绝大多数是模块清单和公用文件，去掉了这些工具用不到的部分，留下的代码不变。其余是把产品目录 `.lingxi` 换成 `.ddk`，以及一处 TLS 设置：写明使用哪个加密库，否则宿主带来第二个时程序会崩溃。
 
 `Grep` 用 `third_party/icu_collator` 给结果排序，这个库 LingXi 改过。它的 ICU 测试数据没有带过来，一共 47 万行，只有库自己的 3 个测试读取它们，这 3 个测试也去掉了。带着数据运行时，它们全部通过。
 

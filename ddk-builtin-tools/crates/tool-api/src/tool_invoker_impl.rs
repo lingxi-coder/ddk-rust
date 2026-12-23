@@ -10,6 +10,9 @@
 use crate::registry::ToolRegistry;
 use async_trait::async_trait;
 use lingxi_core::host::permission_gate::PermissionGate;
+use lingxi_core::host::tool_hooks::{
+    PreToolUseDecision, ToolHookCall, ToolHookMcpServer, ToolHookResult, ToolHooks,
+};
 use lingxi_core::host::tool_invoker::{
     SubagentInvocationContext, ToolInvocationContextModifier, ToolInvocationContextState,
     ToolInvoker, ToolInvokerError,
@@ -466,6 +469,46 @@ impl RegistryToolInvoker {
                 return Err(ToolInvokerError::Validation(message));
             }
         }
+
+        // `PreToolUse` runs on validated input and before every permission
+        // check, as in the main conversation. A supplied tool (a private MCP
+        // tool or the hand-back) takes the same path.
+        let hooks = ctx.tool_hooks.map(|hooks| {
+            let hook_call = ToolHookCall {
+                tool_name: name.to_owned(),
+                tool_use_id: ctx.tool_use_id.clone().unwrap_or_default(),
+                permission_mode: tool_use_ctx.trusted_effective_permission_mode.clone(),
+                history: Arc::clone(&tool_use_ctx.messages),
+                mcp_deny_aliases: tool.mcp_deny_aliases().to_vec(),
+                mcp_server: tool
+                    .mcp_server_provenance()
+                    .map(|server| ToolHookMcpServer {
+                        name: server.name.utf16_units().to_vec(),
+                        source: server.source.clone(),
+                    }),
+            };
+            (hooks, hook_call)
+        });
+        let mut hook_decision = PreToolUseDecision::None;
+        if let Some((hooks, hook_call)) = &hooks {
+            let outcome = hooks.pre_tool_use(hook_call, &input).await;
+            if let PreToolUseDecision::Block { message } = outcome.decision {
+                return Err(ToolInvokerError::Denied(message));
+            }
+            if let Some(updated) = outcome.updated_input {
+                input = updated;
+            }
+            hook_decision = outcome.decision;
+        }
+        // An interaction that the tool itself needs, and plan mode, keep their
+        // own checks whatever the hook approved.
+        let hook_allowed = hook_decision == PreToolUseDecision::Allow
+            && !tool.requires_user_interaction_for_context(&tool_use_ctx)
+            && tool_use_ctx.trusted_effective_permission_mode.as_deref() != Some("plan");
+        // The hand-back never opens a prompt, so a hook can only deny it.
+        let hook_asks = matches!(hook_decision, PreToolUseDecision::Ask { .. })
+            && tool.classifier_only().is_none();
+
         let tool_permission_result = tool.check_permissions(&input, &tool_use_ctx).await;
         let tool_ask_is_protected =
             tool_permission_ask_is_protected(tool.as_ref(), &tool_permission_result);
@@ -483,6 +526,12 @@ impl RegistryToolInvoker {
         // gate or a headless owner must fail closed rather than silently run
         // the tool-local operation.
         if tool_ask_is_protected && (self.gate.is_none() || ctx.is_non_interactive_session) {
+            return Err(ToolInvokerError::Internal(
+                format!("Permission to use {name} has been denied.").into(),
+            ));
+        }
+
+        if hook_asks && self.gate.is_none() {
             return Err(ToolInvokerError::Internal(
                 format!("Permission to use {name} has been denied.").into(),
             ));
@@ -606,6 +655,7 @@ impl RegistryToolInvoker {
                 // that serializes interactive prompts can tell a background
                 // run's ask apart from the interactive turn's own.
                 background_owned: self.background_owned,
+                hook_ask_floor: hook_asks,
                 ..Default::default()
             };
             if tool_ask_is_protected {
@@ -651,6 +701,31 @@ impl RegistryToolInvoker {
                     | lingxi_core::host::permission_gate::PermissionResolution::AskWithContext {
                         ..
                     } => gate.ask_via_transport(name, &input, &check_ctx).await,
+                }
+            } else if let PreToolUseDecision::Ask { reason } = hook_decision {
+                // A deny still wins. Whatever would allow the call does not
+                // skip the question that the hook asks for.
+                let resolution = gate
+                    .resolve_detailed_or_abort(name, &input, &check_ctx)
+                    .await
+                    .map_err(|abort| ToolInvokerError::Abort(abort.message))?;
+                if let lingxi_core::host::permission_gate::PermissionResolution::Deny {
+                    reason,
+                    ..
+                } = resolution
+                {
+                    return Err(ToolInvokerError::Internal(reason));
+                }
+                check_ctx.decision_reason_type = Some("hook".into());
+                check_ctx.decision_reason = reason;
+                gate.ask_via_transport(name, &input, &check_ctx).await
+            } else if hook_allowed
+                && hook_allow_stands(gate.as_ref(), name, &input, &check_ctx).await?
+            {
+                lingxi_core::host::permission_gate::PermissionOutcome::Allow {
+                    updated_input: None,
+                    permission_updates: Vec::new(),
+                    decision_classification: None,
                 }
             } else {
                 permission::policy::check_scoped_editor(
@@ -743,6 +818,8 @@ impl RegistryToolInvoker {
             .check_session_tool_access(tool.as_ref())
             .map_err(|error| ToolInvokerError::Internal(error.model_facing_message()))?;
         let normalized_input = memory_scope_source.as_ref().map(|_| input.clone());
+        let hook_input = hooks.as_ref().map(|_| input.clone());
+        let started = std::time::Instant::now();
         let call = async {
             // Literal memory pruning is a rooted host operation on every
             // shell backend. Permission and tool-local checks above still
@@ -804,7 +881,7 @@ impl RegistryToolInvoker {
                 }
             }
         };
-        let mut result = if let Some(original) = memory_scope_source.as_ref() {
+        let outcome = if let Some(original) = memory_scope_source.as_ref() {
             lingxi_core::host::memory_tool_scope::with_normalized_memory_tool_scope(
                 name,
                 original,
@@ -817,20 +894,53 @@ impl RegistryToolInvoker {
             })?
         } else {
             call.await
-        }
-        .map_err(|e| match e {
-            crate::tool_trait::ToolError::InvalidInput(s) => ToolInvokerError::InvalidInput(s),
-            other => ToolInvokerError::Internal(other.model_facing_message()),
-        })?;
+        };
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(((hooks, hook_call), hook_input)) = hooks.as_ref().zip(hook_input) {
+                    let failure = ToolHookResult::Failure {
+                        error: error.model_facing_message(),
+                        interrupted: matches!(error, crate::ToolError::Aborted),
+                    };
+                    hooks
+                        .post_tool_use(hook_call, &hook_input, failure, duration_ms)
+                        .await;
+                }
+                return Err(match error {
+                    crate::ToolError::InvalidInput(message) => {
+                        ToolInvokerError::InvalidInput(message)
+                    }
+                    other => ToolInvokerError::Internal(other.model_facing_message()),
+                });
+            }
+        };
 
         let turn_end = crate::tool_trait::tool_result_turn_end(
             tool.result_ends_turn(&result),
             result.is_error,
             result.mcp_meta.as_ref(),
         );
-        let tool_discovery = registered
+        let mut tool_discovery = registered
             .then(|| crate::tool_discovery::take_builtin_snapshot(tool.as_ref(), &mut result))
             .flatten();
+        if let Some(((hooks, hook_call), hook_input)) = hooks.as_ref().zip(hook_input) {
+            let rewritten = run_post_tool_hooks(
+                hooks,
+                hook_call,
+                &hook_input,
+                tool.as_ref(),
+                &mut result,
+                duration_ms,
+            )
+            .await;
+            if rewritten {
+                // The tool did not produce this output, so it proves nothing
+                // about the tools that a search has discovered.
+                tool_discovery = None;
+            }
+        }
         Ok(lingxi_core::host::tool_invoker::ToolInvocationResult {
             is_error: result.is_error,
             data: result.data,
@@ -846,4 +956,80 @@ impl RegistryToolInvoker {
             context_state: Some(context_state),
         })
     }
+}
+
+/// Whether a hook's `allow` can skip the prompt. Rules and safety checks that
+/// deny the call end it here; those that ask send it to the ordinary check.
+async fn hook_allow_stands(
+    gate: &dyn PermissionGate,
+    name: &str,
+    input: &Utf16JsonProjection,
+    context: &lingxi_core::host::permission_gate::PermissionCheckContext,
+) -> Result<bool, ToolInvokerError> {
+    use lingxi_core::host::permission_gate::PermissionResolution;
+    let core = gate
+        .resolve_after_hook_allow_mod_core(name, input, context)
+        .await
+        .map_err(|abort| ToolInvokerError::Abort(abort.message))?;
+    match core.resolution {
+        PermissionResolution::Allow { .. } => Ok(true),
+        PermissionResolution::Deny { reason, .. } => Err(ToolInvokerError::Internal(reason)),
+        PermissionResolution::Ask | PermissionResolution::AskWithContext { .. } => Ok(false),
+    }
+}
+
+/// Fire `PostToolUse` or `PostToolUseFailure` for a finished call and apply the
+/// output that a hook returned. Returns whether the output was replaced.
+async fn run_post_tool_hooks(
+    hooks: &ToolHooks,
+    call: &ToolHookCall,
+    input: &Utf16JsonProjection,
+    tool: &dyn crate::Tool,
+    result: &mut crate::ToolCallResult,
+    duration_ms: u64,
+) -> bool {
+    let outcome = if result.is_error {
+        ToolHookResult::Failure {
+            error: result
+                .data
+                .subprojection("/error")
+                .ok()
+                .or_else(|| result.model_content.clone())
+                .unwrap_or_else(|| result.data.clone()),
+            interrupted: false,
+        }
+    } else {
+        ToolHookResult::Success {
+            output: result.data.clone(),
+        }
+    };
+    let failed = result.is_error;
+    let rewrites = hooks.post_tool_use(call, input, outcome, duration_ms).await;
+    let mut rewritten = false;
+    for rewrite in rewrites {
+        if failed || (rewrite.mcp_only && !tool.is_mcp()) {
+            continue;
+        }
+        match crate::output_schema::check_hook_output(tool.output_schema(), &rewrite.output) {
+            Ok(()) => {
+                result.model_content = tool.map_result_text(&rewrite.output);
+                result.data = rewrite.output;
+                rewritten = true;
+            }
+            Err(detail) => {
+                let mut message = format!(
+                    "PostToolUse hook returned updatedToolOutput that does not match {}'s output shape; using original output. ",
+                    call.tool_name
+                )
+                .encode_utf16()
+                .collect::<Vec<_>>();
+                message.extend(detail.string_units("").unwrap_or_default());
+                hooks.rewrite_rejected(
+                    call,
+                    crate::tool_trait::source_text_projection_units(&message),
+                );
+            }
+        }
+    }
+    rewritten
 }

@@ -335,24 +335,45 @@ fn lock_for(dir: &Path) -> Arc<Mutex<()>> {
         .clone()
 }
 
-fn departure_temp_path(dir: &Path) -> PathBuf {
+fn task_temp_path(dir: &Path) -> PathBuf {
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     dir.join(format!(
-        ".departure-{}-{}",
+        ".task-write-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ))
 }
 
-fn write_departure_at(dir: &Path, task: &TodoTask) -> std::io::Result<()> {
+fn write_task_at(dir: &Path, task: &TodoTask) -> std::io::Result<()> {
     use std::io::Write;
     let bytes = serde_json::to_vec_pretty(task).map_err(std::io::Error::other)?;
-    let temporary = departure_temp_path(dir);
     let destination = dir.join(format!("{}.json", sanitize_path_component(&task.id)));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // Do not widen permissions when replacing a private task file.
+        match std::fs::metadata(&destination) {
+            Ok(meta) => {
+                if meta.permissions().readonly() {
+                    return Err(std::io::ErrorKind::PermissionDenied.into());
+                }
+                options.mode(meta.permissions().mode() & 0o666);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    // A crashed process can leave its staging file behind and its PID can recur.
+    let (temporary, mut file) = loop {
+        let path = task_temp_path(dir);
+        match options.open(&path) {
+            Ok(file) => break (path, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
     let result = file
         .write_all(&bytes)
         .and_then(|()| std::fs::rename(&temporary, destination));
@@ -362,10 +383,10 @@ fn write_departure_at(dir: &Path, task: &TodoTask) -> std::io::Result<()> {
     result
 }
 
-async fn write_departure_async(dir: &Path, task: &TodoTask) -> std::io::Result<()> {
+async fn write_task_async(dir: &Path, task: &TodoTask) -> std::io::Result<()> {
     let dir = dir.to_path_buf();
     let task = task.clone();
-    match tokio::task::spawn_blocking(move || write_departure_at(&dir, &task)).await {
+    match tokio::task::spawn_blocking(move || write_task_at(&dir, &task)).await {
         Ok(result) => result,
         Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
         Err(error) => Err(std::io::Error::other(error.to_string())),
@@ -496,10 +517,9 @@ impl TodoStore {
     }
 
     async fn write_task(&self, task: &TodoTask) -> std::io::Result<()> {
-        // TS `jsonStringify(task, null, 2)`.
-        let json = serde_json::to_string_pretty(task)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        tokio::fs::write(self.task_path(&task.id), json).await
+        // Pollers read without the writer lock. Publish one complete JSON
+        // snapshot so a concurrent claim cannot look like a missing task.
+        write_task_async(&self.dir, task).await
     }
 
     /// Create a new task with a unique decimal id. Port of `createTask`:
@@ -815,17 +835,17 @@ impl TodoStore {
         self.try_unassign_with_writer(agent_id, name, reason, move |task| {
             let dir = dir.clone();
             let task = task.clone();
-            async move { write_departure_async(&dir, &task).await }
+            async move { write_task_async(&dir, &task).await }
         })
         .await
     }
 
     // Atomic replacement leaves the original owner intact on failed writes so
     // a later Stop can retry, rather than finding a truncated task file.
-    // Tests call this directly; production goes through [`write_departure_async`].
+    // Tests call this directly; production goes through [`write_task_async`].
     #[cfg(test)]
     fn write_departure_task(&self, task: &TodoTask) -> std::io::Result<()> {
-        write_departure_at(&self.dir, task)
+        write_task_at(&self.dir, task)
     }
 
     async fn try_unassign_with_writer<W, F>(
@@ -1372,6 +1392,56 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(entries.as_slice(), std::slice::from_ref(&destination));
         assert!(destination.is_dir());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reader_open_before_claim_keeps_a_complete_task_snapshot() {
+        let (store, dir) = temp_store();
+        let id = seed(&store, "open", TodoState::Pending, None).await;
+        let before = store.get(&id).await.unwrap();
+        // Pause a reader between open and read so the claim races it deterministically.
+        let reader = std::fs::File::open(store.task_path(&id)).unwrap();
+        let claim = store
+            .claim_task(&id, "buddy", ClaimOptions::default())
+            .await;
+        assert!(matches!(claim, ClaimResult::Success { .. }));
+        assert_eq!(
+            serde_json::from_reader::<_, TodoTask>(reader).unwrap(),
+            before
+        );
+        assert_eq!(
+            store.get(&id).await.unwrap().owner.as_deref(),
+            Some("buddy")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn atomic_update_respects_private_and_read_only_tasks() {
+        use std::os::unix::fs::PermissionsExt;
+        let (store, dir) = temp_store();
+        let id = seed(&store, "private", TodoState::Pending, None).await;
+        let path = store.task_path(&id);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut task = store.get(&id).await.unwrap();
+        task.owner = Some("buddy".into());
+        store.write_task(&task).await.unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        task.owner = None;
+        assert_eq!(
+            store.write_task(&task).await.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            store.get(&id).await.unwrap().owner.as_deref(),
+            Some("buddy")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

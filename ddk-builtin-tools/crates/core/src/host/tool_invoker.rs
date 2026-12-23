@@ -262,6 +262,10 @@ pub struct SubagentInvocationContext {
     ///
     /// Empty ⇒ the gate receives no frozen command-deny prefix.
     pub frozen_command_denies: Vec<Utf16JsonProjection>,
+    /// Hooks to run around this tool call. Only the agent runner sets them, for
+    /// calls that the agent's model made. Calls that a tool makes on its own
+    /// behalf leave this empty, as they do in the main conversation.
+    pub tool_hooks: Option<crate::host::tool_hooks::ToolHooks>,
 }
 
 /// Opaque, host-owned context state carried through the provider-neutral Core

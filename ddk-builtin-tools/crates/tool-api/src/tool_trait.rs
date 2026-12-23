@@ -60,6 +60,12 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// Configured MCP server that owns this tool. Hook inputs use the raw
+    /// configuration key and source, independently of normalized tool aliases.
+    fn mcp_server_provenance(&self) -> Option<&mcp::McpServerProvenance> {
+        None
+    }
+
     /// Additional host-derived MCP names for deny/ask/hooks/disallowed checks.
     /// These names must never satisfy an allow rule or select an RPC target.
     fn mcp_deny_aliases(&self) -> &[String] {

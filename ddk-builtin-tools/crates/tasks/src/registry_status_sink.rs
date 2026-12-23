@@ -137,6 +137,12 @@ impl TaskStatusSink for RegistryStatusSink {
         }
     }
 
+    async fn restore_parked_agent(&self, task_id: &str) {
+        if let Some(registry) = self.registry() {
+            registry.restore_parked_agent(task_id).await;
+        }
+    }
+
     async fn notify_rest(
         &self,
         task_id: &str,

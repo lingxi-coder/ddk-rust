@@ -2427,7 +2427,9 @@ checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 name = "mcp"
 version = "0.12.0"
 dependencies = [
+ "core 0.12.0",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2514,7 +2516,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-api"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=5fbadf4a26a7f4e1212dd4508b7bfadf8e36fd7f#5fbadf4a26a7f4e1212dd4508b7bfadf8e36fd7f"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=313f696f7b1376a9280973ea3456beaf3547abbb#313f696f7b1376a9280973ea3456beaf3547abbb"
 dependencies = [
  "async-trait",
  "getrandom 0.2.17",

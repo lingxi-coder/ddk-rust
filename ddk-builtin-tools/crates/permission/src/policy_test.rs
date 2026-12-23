@@ -5160,10 +5160,7 @@ mod tests {
                 TOOL_RESULT_READ_ALLOW_REASON,
             ),
             ("/tmp/lingxi-scratch/notes.md", SCRATCHPAD_READ_ALLOW_REASON),
-            (
-                "/home/u/.ddk/jobs/j1/tmp/chunk",
-                JOB_TMP_READ_ALLOW_REASON,
-            ),
+            ("/home/u/.ddk/jobs/j1/tmp/chunk", JOB_TMP_READ_ALLOW_REASON),
             ("/tmp/lingxi-proj-temp/x", PROJECT_TEMP_READ_ALLOW_REASON),
         ] {
             let out = p.authorize("Read", &read(path));

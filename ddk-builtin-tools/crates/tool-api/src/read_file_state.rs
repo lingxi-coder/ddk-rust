@@ -729,7 +729,7 @@ impl ReadFileStateLru {
             .filter_map(|(k, n)| include(n).then_some((k, n.last_used)))
             .collect();
         // MRU first = highest `last_used` first.
-        nodes.sort_by(|a, b| b.1.cmp(&a.1));
+        nodes.sort_by_key(|item| std::cmp::Reverse(item.1));
         nodes.into_iter().map(|(k, _)| k.clone()).collect()
     }
 

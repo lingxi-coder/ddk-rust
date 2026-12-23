@@ -91,6 +91,9 @@ const HANDLER_NAME: &str = "local_bash";
 /// the handler usable standalone (and in unit tests).
 #[async_trait]
 pub trait TaskStatusSink: Send + Sync {
+    /// Restore a completed mailbox without publishing another completion.
+    async fn restore_parked_agent(&self, _task_id: &str) {}
+
     async fn set_agent_display(&self, _id: &str, _model: String, _effort: Option<String>) {}
 
     /// Bind a prepared task to the real pool identity before its first model call.

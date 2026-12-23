@@ -3240,6 +3240,27 @@ impl TaskRegistry {
         .await;
     }
 
+    pub(crate) async fn restore_parked_agent(&self, task_id: &str) {
+        let mut map = self.tasks.write().await;
+        let Some(TaskState::LocalAgent(agent)) = map.get_mut(task_id) else {
+            return;
+        };
+        if agent.base.status != TaskStatus::Running || agent.outcome.killed_by.is_some() {
+            return;
+        }
+        if let Some(token) = self.agent_spawn_token(task_id) {
+            token.completed();
+        }
+        agent.is_parked = true;
+        agent.base.status = TaskStatus::Completed;
+        agent.base.end_time = Some(SystemTime::now());
+        agent.base.evict_after = None;
+        // No new outcome, report, usage or pending_rest entry on cold startup.
+        agent.base.notified = true;
+        drop(map);
+        self.bump_notification_revision();
+    }
+
     /// Publish a persistent Agent rest and its Native completed/finalizing
     /// facts atomically. The notification drain clears `finalizing` after it
     /// builds the matching result notification. Observer rests suppress that
