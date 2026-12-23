@@ -1,7 +1,7 @@
 // Modified for Data Graph from ADK-Rust fa30cd6e. See README.md for attribution.
 //! Resuming a run that paused inside a subgraph.
 
-use data_graph::checkpoint::MemoryCheckpointer;
+use data_graph::checkpoint::{Checkpointer, MemoryCheckpointer};
 use data_graph::edge::{END, START};
 use data_graph::error::GraphError;
 use data_graph::graph::{CompiledGraph, StateGraph};
@@ -329,4 +329,42 @@ async fn a_nested_pause_survives_a_new_graph_instance() {
     assert_eq!(state.get("handled"), Some(&json!(true)));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn deleting_a_run_deletes_what_its_subgraphs_saved() {
+    let [outer_store, inner_store] = [(); 2].map(|()| Arc::new(MemoryCheckpointer::new()));
+    let inner = StateGraph::with_channels(&["ticket"])
+        .add_node_fn("act", |_ctx| async { Ok(NodeOutput::new()) })
+        .add_edge(START, "act")
+        .add_edge("act", END)
+        .compile()
+        .unwrap()
+        .with_checkpointer_arc(inner_store.clone())
+        .with_interrupt_before(&["act"]);
+    let outer = StateGraph::with_channels(&["ticket"])
+        .add_node(SubgraphNode::new("inner", Arc::new(inner)))
+        .add_edge(START, "inner")
+        .add_edge("inner", END)
+        .compile()
+        .unwrap()
+        .with_checkpointer_arc(outer_store.clone());
+    let saved = async |thread: &str| {
+        let inner_thread = format!("{thread}/inner@0");
+        [
+            !outer_store.list(thread).await.unwrap().is_empty(),
+            !inner_store.list(&inner_thread).await.unwrap().is_empty(),
+        ]
+    };
+    for thread in ["one", "other"] {
+        let paused = outer.invoke(State::new(), ExecutionConfig::new(thread)).await;
+        assert!(matches!(paused, Err(GraphError::Interrupted(_))));
+        assert_eq!(saved(thread).await, [true, true]);
+    }
+
+    outer.delete_thread("one").await.unwrap();
+
+    assert_eq!(saved("one").await, [false, false]);
+    assert_eq!(saved("other").await, [true, true]);
+    outer.invoke(State::new(), ExecutionConfig::new("other")).await.unwrap();
 }

@@ -826,6 +826,11 @@ impl<C: Checkpointer> Checkpointer for DeltaCheckpointer<C> {
         self.inner.delete(thread_id).await
     }
 
+    /// Deletes a thread and those below it from the inner checkpointer.
+    async fn delete_tree(&self, thread_id: &str) -> crate::error::Result<()> {
+        self.inner.delete_tree(thread_id).await
+    }
+
     /// Removes what the policy discards, except the checkpoints a retained delta
     /// is reconstructed from.
     ///

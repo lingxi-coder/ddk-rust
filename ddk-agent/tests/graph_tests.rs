@@ -3,18 +3,20 @@
 //! The tests drive real `LlmAgent`s with scripted models. A graph run on its own checks the
 //! node; a graph called by an agent in a `Runner` checks the tool.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use data_graph::checkpoint::RetentionPolicy;
+use data_graph::state::Checkpoint;
 use data_graph::subgraph::SubgraphNode;
 use data_graph::timeout::{OnTimeout, TimeoutPolicy};
 use data_graph::{
-    ApprovalDecision, ApprovalRequest, DataGraph, DataGraphBuilder, END, ExecutionConfig,
-    GovernedNode, GraphError, MemoryCheckpointer, NodeApproval, NodeOutput, START, State,
-    StateGraph, StreamEvent, StreamMode,
+    ApprovalDecision, ApprovalRequest, Checkpointer, DataGraph, DataGraphBuilder, END,
+    ExecutionConfig, GovernedNode, GraphError, MemoryCheckpointer, NodeApproval, NodeOutput, START,
+    State, StateGraph, StreamEvent, StreamMode,
 };
 use ddk_agent::{AgentNode, CustomAgent, GraphCaller, GraphTool, LlmAgentBuilder};
 use ddk_core::{
@@ -870,6 +872,156 @@ async fn a_declined_question_ends_the_call() {
         conversation.graph_result(),
         json!({ "status": "declined", "question": "How much?", "message": "ask the manager" })
     );
+}
+
+/// Knows which threads it holds checkpoints of.
+#[derive(Default)]
+struct Kept {
+    store: MemoryCheckpointer,
+    threads: Mutex<BTreeSet<String>>,
+}
+
+impl Kept {
+    fn threads(&self) -> usize {
+        self.threads.lock().unwrap().len()
+    }
+}
+
+#[async_trait]
+impl Checkpointer for Kept {
+    async fn save(&self, checkpoint: &Checkpoint) -> data_graph::Result<String> {
+        self.threads.lock().unwrap().insert(checkpoint.thread_id.clone());
+        self.store.save(checkpoint).await
+    }
+    async fn load(&self, thread: &str) -> data_graph::Result<Option<Checkpoint>> {
+        self.store.load(thread).await
+    }
+    async fn load_by_id(&self, id: &str) -> data_graph::Result<Option<Checkpoint>> {
+        self.store.load_by_id(id).await
+    }
+    async fn list(&self, thread: &str) -> data_graph::Result<Vec<Checkpoint>> {
+        self.store.list(thread).await
+    }
+    async fn delete(&self, thread: &str) -> data_graph::Result<()> {
+        self.threads.lock().unwrap().remove(thread);
+        self.store.delete(thread).await
+    }
+    async fn delete_tree(&self, thread: &str) -> data_graph::Result<()> {
+        self.threads.lock().unwrap().retain(|kept| !kept.starts_with(thread));
+        self.store.delete_tree(thread).await
+    }
+    async fn prune(&self, thread: &str, policy: &RetentionPolicy) -> data_graph::Result<usize> {
+        self.store.prune(thread, policy).await
+    }
+}
+
+#[tokio::test]
+async fn a_call_keeps_checkpoints_only_while_it_waits() {
+    let answer = ToolApproval::approve().with_edited_args(json!({ "answer": 30 }));
+    for (rounds, decision) in [(1, answer), (1, ToolApproval::deny())] {
+        let kept = Arc::new(Kept::default());
+        let conversation = Conversation::new(
+            tool_of(asking_graph(rounds).checkpointer_arc(kept.clone())),
+            [calls("refund", json!({ "prompt": "order 42" })), says("Done.")],
+        )
+        .await;
+        let asked = requests_of(&conversation.send("refund it", RunConfig::default()).await);
+        assert_eq!(kept.threads(), 1, "it continues from there");
+        let config = RunConfig::builder().tool_approval(asked[0].fingerprint(), decision).build();
+        assert_eq!(last_text(&conversation.send("", config).await), "Done.");
+        assert_eq!(kept.threads(), 0);
+    }
+
+    // Without a pause, and with an error, in a graph with a subgraph.
+    let refused = AdkError::new(ErrorComponent::Model, ErrorCategory::RateLimited, "busy", "later");
+    for reply in [says("moved"), ScriptedResponse::error(refused)] {
+        let kept = Arc::new(Kept::default());
+        let desk = StateGraph::with_channels(&["prompt", "reply"])
+            .add_node(AgentNode::new(
+                "step",
+                build(agent("teller", model([reply]))),
+                "prompt",
+                "reply",
+            ))
+            .add_edge(START, "step")
+            .add_edge("step", END)
+            .compile()
+            .unwrap()
+            .with_checkpointer_arc(kept.clone());
+        let office = DataGraph::builder("office")
+            .channels(&["prompt", "reply"])
+            .node_fn("open", {
+                let kept = Arc::clone(&kept);
+                move |_ctx| {
+                    let kept = Arc::clone(&kept);
+                    async move {
+                        assert_eq!(kept.threads(), 0);
+                        Ok(NodeOutput::new())
+                    }
+                }
+            })
+            .node(SubgraphNode::new("desk", Arc::new(desk)))
+            .checkpointer_arc(kept.clone())
+            .edge(START, "open")
+            .edge("open", "desk")
+            .edge("desk", END);
+        let ctx = Arc::new(SimpleToolContext::new("orchestrator"));
+        let _ = tool_of(office).execute(ctx, json!({ "prompt": "move" })).await;
+        assert_eq!(kept.threads(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_held_call_without_its_checkpoint_does_not_start_over() {
+    let kept = Arc::new(Kept::default());
+    let conversation = Conversation::new(
+        tool_of(asking_graph(1).checkpointer_arc(kept.clone())),
+        [calls("refund", json!({ "prompt": "order 42" })), says("I will look into it.")],
+    )
+    .await;
+    let asked = requests_of(&conversation.send("refund it", RunConfig::default()).await);
+    let thread = kept.threads.lock().unwrap().first().unwrap().clone();
+    kept.delete_tree(&thread).await.unwrap();
+
+    let config =
+        RunConfig::builder().tool_approval(asked[0].fingerprint(), ToolApproval::approve()).build();
+    let events = conversation.send("", config).await;
+    assert!(requests_of(&events).is_empty(), "it does not ask again");
+    assert_eq!(last_text(&events), "I will look into it.");
+    let result = conversation.graph_result().to_string();
+    assert!(result.contains("its checkpoint is gone"), "{result}");
+}
+
+#[tokio::test]
+async fn a_call_that_is_broken_off_keeps_no_checkpoints() {
+    let kept = Arc::new(Kept::default());
+    let (worker, _) = slow(0, Duration::ZERO);
+    let graph = DataGraph::builder("bank")
+        .channels(&["prompt", "reply"])
+        .node_fn("open", |_ctx| async { Ok(NodeOutput::new()) })
+        .node(AgentNode::new("step", worker, "prompt", "reply"))
+        .checkpointer_arc(kept.clone())
+        .edge(START, "open")
+        .edge("open", "step")
+        .edge("step", END);
+    let tool = tool_of(graph).with_timeout(Duration::from_millis(100));
+    let conversation =
+        Conversation::new(tool, [calls("bank", json!({ "prompt": "wait" })), says("Too slow.")])
+            .await;
+    let run = conversation.send("wait", RunConfig::default());
+    let saved = async {
+        while kept.threads() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (events, ()) = tokio::join!(run, saved);
+    assert_eq!(last_text(&events), "Too slow.");
+    let gone = async {
+        while kept.threads() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), gone).await.expect("they are deleted");
 }
 
 #[tokio::test]

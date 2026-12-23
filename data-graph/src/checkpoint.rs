@@ -370,6 +370,19 @@ pub trait Checkpointer: Send + Sync {
     /// Returns an error when the backend cannot be written.
     async fn delete(&self, thread_id: &str) -> Result<()>;
 
+    /// Deletes a thread as [`delete`](Self::delete) does, and every thread below it: those
+    /// whose ID continues with a `/`, as the threads of its subgraphs do.
+    ///
+    /// The default deletes the thread alone, which leaves those of its subgraphs. The memory
+    /// and SQLite checkpointers delete them all.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend cannot be written.
+    async fn delete_tree(&self, thread_id: &str) -> Result<()> {
+        self.delete(thread_id).await
+    }
+
     /// Removes the checkpoints a retention policy discards from one thread.
     ///
     /// Backends select with [`RetentionPolicy::expired`], so nothing a resume still
@@ -458,6 +471,14 @@ impl Checkpointer for MemoryCheckpointer {
                 store.ids.remove(&checkpoint.checkpoint_id);
             }
         }
+        Ok(())
+    }
+
+    async fn delete_tree(&self, thread_id: &str) -> Result<()> {
+        let below = |id: &str| id.strip_prefix(thread_id).is_some_and(|rest| rest.starts_with('/'));
+        let mut store = self.store.write().await;
+        store.threads.retain(|id, _| id != thread_id && !below(id));
+        store.ids.retain(|_, id| id != thread_id && !below(id));
         Ok(())
     }
 
@@ -745,6 +766,19 @@ impl Checkpointer for SqliteCheckpointer {
             .execute(&self.pool)
             .await
             .map_err(sqlite_error)?;
+        Ok(())
+    }
+
+    async fn delete_tree(&self, thread_id: &str) -> Result<()> {
+        // A range, which the thread index serves: `0` is the character after `/`.
+        sqlx::query(
+            "DELETE FROM graph_checkpoints \
+             WHERE thread_id = ?1 OR (thread_id > ?1 || '/' AND thread_id < ?1 || '0')",
+        )
+        .bind(thread_id)
+        .execute(&self.pool)
+        .await
+        .map_err(sqlite_error)?;
         Ok(())
     }
 

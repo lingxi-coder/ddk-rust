@@ -48,7 +48,8 @@ pub(super) const HELD_STATE_PREFIX: &str = "adk:graph_tool:held:";
 /// stopped. A denied question ends the call, and the model is told.
 ///
 /// A graph that can wait needs a [checkpointer](data_graph::Checkpointer) that lasts as long
-/// as the session.
+/// as the session. What a call has saved there is deleted when the call is over, unless it
+/// fails after a decision, so that a retry continues from there.
 ///
 /// # Example
 ///
@@ -70,7 +71,7 @@ pub(super) const HELD_STATE_PREFIX: &str = "adk:graph_tool:held:";
 /// # }
 /// ```
 pub struct GraphTool {
-    graph: DataGraph,
+    graph: Arc<DataGraph>,
     description: String,
     parameters: Value,
     output: Option<Vec<String>>,
@@ -99,6 +100,33 @@ struct Question {
     request: ToolConfirmationRequest,
 }
 
+/// What a call came to.
+enum Outcome {
+    Over(Value),
+    /// The call is held, and continues from the graph's checkpoints.
+    Waiting(Value),
+}
+
+/// Deletes what a new run has saved when the run is broken off, by a stop or a timeout.
+struct BrokenOff(Option<(Arc<DataGraph>, String)>);
+
+impl Drop for BrokenOff {
+    fn drop(&mut self) {
+        if let Some((graph, thread)) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move { delete_checkpoints(&graph, &thread).await });
+        }
+    }
+}
+
+/// Deletes what the run on `thread` has saved. What cannot be deleted does no harm.
+async fn delete_checkpoints(graph: &DataGraph, thread: &str) {
+    if let Err(error) = graph.graph().delete_thread(thread).await {
+        tracing::warn!(graph = graph.name(), %error, "a finished run's checkpoints stay");
+    }
+}
+
 /// How a graph's question was answered.
 enum Reply {
     Answer(Value),
@@ -125,7 +153,7 @@ impl GraphTool {
             output: None,
             forward_events: true,
             timeout: None,
-            graph,
+            graph: Arc::new(graph),
         };
         let Some(properties) = tool.parameters["properties"].as_object() else {
             return Err(tool.invalid("its parameters have no properties"));
@@ -291,7 +319,7 @@ impl GraphTool {
     }
 
     /// Holds this call for everything the graph waits for.
-    async fn hold(&self, ctx: &dyn ToolContext, key: String, held: HeldRun) -> Result<Value> {
+    async fn hold(&self, ctx: &dyn ToolContext, key: String, held: HeldRun) -> Result<Outcome> {
         let mut requests: Vec<_> = held
             .calls
             .iter()
@@ -324,7 +352,141 @@ impl GraphTool {
         actions.state_delta.insert(key, record);
         actions.tool_confirmation = last;
         ctx.set_actions(actions);
-        Ok(ddk_core::confirmation_pending_response(reason))
+        Ok(Outcome::Waiting(ddk_core::confirmation_pending_response(reason)))
+    }
+
+    /// Refuses to continue on a `thread` without a checkpoint, as a graph would start over
+    /// there, and without its input.
+    async fn check_checkpoint(&self, thread: &str) -> Result<()> {
+        let (category, reason) = match self.graph.graph().get_state(thread).await {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => (ErrorCategory::NotFound, "its checkpoint is gone".to_string()),
+            Err(error) => (ErrorCategory::Unavailable, error.to_string()),
+        };
+        Err(self.error(
+            category,
+            "graph.tool.no_checkpoint",
+            format!("graph '{}' cannot continue where it stopped: {reason}", self.graph.name()),
+        ))
+    }
+
+    /// Runs the graph from its start with `input`, or continues `held` without one.
+    async fn run(
+        &self,
+        ctx: &Arc<dyn ToolContext>,
+        key: String,
+        mut held: HeldRun,
+        input: Option<State>,
+    ) -> Result<Outcome> {
+        let call_id = ctx.function_call_id();
+        let mut config = ctx.run_config().cloned().unwrap_or_default();
+        // A call-ID decision is for what this call waited for, not for whatever the graph
+        // asks next.
+        let decision = config.tool_confirmation_decisions.remove(call_id);
+        let bound = config.tool_confirmation_fingerprints.remove(call_id);
+
+        if input.is_none() {
+            // Whatever this run ends with replaces the record.
+            let mut actions = ctx.actions();
+            actions.state_delta.insert(key.clone(), Value::Null);
+            ctx.set_actions(actions);
+            self.check_checkpoint(&held.thread).await?;
+
+            let single = held.calls.len() + held.questions.len() == 1;
+            let applies = |fingerprint: &str| match &bound {
+                Some(bound) => bound == fingerprint,
+                None => single,
+            };
+            for request in &held.calls {
+                let fingerprint = request.fingerprint();
+                if let (Some(decision), Some(id)) = (decision, &request.function_call_id)
+                    && applies(&fingerprint)
+                {
+                    config.tool_confirmation_decisions.insert(id.clone(), decision);
+                    config.tool_confirmation_fingerprints.insert(id.clone(), fingerprint);
+                }
+            }
+            for question in std::mem::take(&mut held.questions) {
+                let mut asked = config.clone();
+                if let Some(decision) = decision
+                    && applies(&question.request.fingerprint())
+                {
+                    asked.tool_confirmation_decisions.insert(call_id.to_string(), decision);
+                }
+                match self.ask(ctx.as_ref(), &asked, &question).await? {
+                    Reply::Answer(answer) => {
+                        held.answers.insert(question.id, answer);
+                    }
+                    Reply::Declined(message) => {
+                        return Ok(Outcome::Over(self.declined(&question, message)));
+                    }
+                    Reply::Waiting => held.questions.push(question),
+                }
+            }
+            // Only questions, and none of them answered: the graph has nothing to go on.
+            if held.calls.is_empty() && held.answers.is_empty() {
+                return self.hold(ctx.as_ref(), key, held).await;
+            }
+        }
+        let mut input = input.unwrap_or_default();
+
+        // What belongs to the calling agent alone.
+        config.runtime_toolsets = Vec::new();
+        config.cached_content = None;
+        config.transfer_target_descriptions.clear();
+        config.requested_call = None;
+
+        loop {
+            let branch = self
+                .forward_events
+                .then(|| ddk_core::history::tool_branch(ctx.branch(), self.name(), call_id));
+            let caller = Arc::new(GraphCaller::for_tool(Arc::clone(ctx), config.clone(), branch));
+            let mut run = caller.configure(ExecutionConfig::new(&held.thread));
+            for (id, answer) in std::mem::take(&mut held.answers) {
+                run = run.with_resume_value(id, answer);
+            }
+            let outcome = self.graph.invoke(std::mem::take(&mut input), run).await;
+
+            let (state_delta, artifact_delta) = caller.take_writes();
+            let mut actions = ctx.actions();
+            actions.state_delta.extend(state_delta);
+            actions.artifact_delta.extend(artifact_delta);
+            ctx.set_actions(actions);
+
+            let run = match outcome {
+                Ok(state) => return Ok(Outcome::Over(self.result(state))),
+                Err(GraphError::Interrupted(run)) => run,
+                Err(error) => return Err(self.failure(&caller, error)),
+            };
+            if run.checkpoint_id.is_empty() {
+                return Err(self.error(
+                    ErrorCategory::Unsupported,
+                    "graph.tool.no_checkpointer",
+                    format!(
+                        "graph '{}' has to wait for a person and has no checkpointer to wait in",
+                        self.graph.name()
+                    ),
+                ));
+            }
+            held.calls = caller.held_calls();
+            held.questions = Vec::new();
+            for interrupt in run.interrupts.iter().filter(|interrupt| !waits_for_a_call(interrupt))
+            {
+                let question = self.question(ctx.as_ref(), interrupt, &run);
+                match self.ask(ctx.as_ref(), &config, &question).await? {
+                    Reply::Answer(answer) => {
+                        held.answers.insert(question.id, answer);
+                    }
+                    Reply::Declined(message) => {
+                        return Ok(Outcome::Over(self.declined(&question, message)));
+                    }
+                    Reply::Waiting => held.questions.push(question),
+                }
+            }
+            if !held.calls.is_empty() || !held.questions.is_empty() {
+                return self.hold(ctx.as_ref(), key, held).await;
+            }
+        }
     }
 
     fn failure(&self, caller: &GraphCaller, error: GraphError) -> AdkError {
@@ -388,125 +550,43 @@ impl Tool for GraphTool {
             "{HELD_STATE_PREFIX}{}",
             ddk_core::json_digest(&json!([ctx.agent_name(), self.name(), call_id]))
         );
-        let mut input = self.input(args)?;
-        let mut config = ctx.run_config().cloned().unwrap_or_default();
-        // A call-ID decision is for what this call waited for, not for whatever the graph
-        // asks next.
-        let decision = config.tool_confirmation_decisions.remove(call_id);
-        let bound = config.tool_confirmation_fingerprints.remove(call_id);
-
-        let resumed = ctx
+        let input = self.input(args)?;
+        let held = ctx
             .session()
             .and_then(|session| session.state().get(&key))
             .and_then(|held| serde_json::from_value::<HeldRun>(held).ok())
             .filter(|held| held.call == call);
-        let mut held = match resumed {
-            None => HeldRun {
-                call,
-                // Some providers repeat their call IDs, so the key alone is not a new thread.
-                thread: format!("{}/{}", ctx.idempotency_key(), uuid::Uuid::new_v4()),
-                calls: Vec::new(),
-                questions: Vec::new(),
-                answers: BTreeMap::new(),
-            },
-            Some(mut held) => {
-                // Whatever this run ends with replaces the record.
-                let mut actions = ctx.actions();
-                actions.state_delta.insert(key.clone(), Value::Null);
-                ctx.set_actions(actions);
-
-                let single = held.calls.len() + held.questions.len() == 1;
-                let applies = |fingerprint: &str| match &bound {
-                    Some(bound) => bound == fingerprint,
-                    None => single,
+        let (held, input) = match held {
+            Some(held) => (held, None),
+            None => {
+                let new = HeldRun {
+                    call,
+                    // Some providers repeat their call IDs, so the key alone is not a new
+                    // thread.
+                    thread: format!("{}/{}", ctx.idempotency_key(), uuid::Uuid::new_v4()),
+                    calls: Vec::new(),
+                    questions: Vec::new(),
+                    answers: BTreeMap::new(),
                 };
-                for request in &held.calls {
-                    let fingerprint = request.fingerprint();
-                    if let (Some(decision), Some(id)) = (decision, &request.function_call_id)
-                        && applies(&fingerprint)
-                    {
-                        config.tool_confirmation_decisions.insert(id.clone(), decision);
-                        config.tool_confirmation_fingerprints.insert(id.clone(), fingerprint);
-                    }
-                }
-                for question in std::mem::take(&mut held.questions) {
-                    let mut asked = config.clone();
-                    if let Some(decision) = decision
-                        && applies(&question.request.fingerprint())
-                    {
-                        asked.tool_confirmation_decisions.insert(call_id.to_string(), decision);
-                    }
-                    match self.ask(ctx.as_ref(), &asked, &question).await? {
-                        Reply::Answer(answer) => {
-                            held.answers.insert(question.id, answer);
-                        }
-                        Reply::Declined(message) => return Ok(self.declined(&question, message)),
-                        Reply::Waiting => held.questions.push(question),
-                    }
-                }
-                // Only questions, and none of them answered: the graph has nothing to go on.
-                if held.calls.is_empty() && held.answers.is_empty() {
-                    return self.hold(ctx.as_ref(), key, held).await;
-                }
-                input = State::new();
-                held
+                (new, Some(input))
             }
         };
-
-        // What belongs to the calling agent alone.
-        config.runtime_toolsets = Vec::new();
-        config.cached_content = None;
-        config.transfer_target_descriptions.clear();
-        config.requested_call = None;
-
-        loop {
-            let branch = self
-                .forward_events
-                .then(|| ddk_core::history::tool_branch(ctx.branch(), self.name(), call_id));
-            let caller = Arc::new(GraphCaller::for_tool(Arc::clone(&ctx), config.clone(), branch));
-            let mut run = caller.configure(ExecutionConfig::new(&held.thread));
-            for (id, answer) in std::mem::take(&mut held.answers) {
-                run = run.with_resume_value(id, answer);
-            }
-            let outcome = self.graph.invoke(std::mem::take(&mut input), run).await;
-
-            let (state_delta, artifact_delta) = caller.take_writes();
-            let mut actions = ctx.actions();
-            actions.state_delta.extend(state_delta);
-            actions.artifact_delta.extend(artifact_delta);
-            ctx.set_actions(actions);
-
-            let run = match outcome {
-                Ok(state) => return Ok(self.result(state)),
-                Err(GraphError::Interrupted(run)) => run,
-                Err(error) => return Err(self.failure(&caller, error)),
-            };
-            if run.checkpoint_id.is_empty() {
-                return Err(self.error(
-                    ErrorCategory::Unsupported,
-                    "graph.tool.no_checkpointer",
-                    format!(
-                        "graph '{}' has to wait for a person and has no checkpointer to wait in",
-                        self.graph.name()
-                    ),
-                ));
-            }
-            held.calls = caller.held_calls();
-            held.questions = Vec::new();
-            for interrupt in run.interrupts.iter().filter(|interrupt| !waits_for_a_call(interrupt))
-            {
-                let question = self.question(ctx.as_ref(), interrupt, &run);
-                match self.ask(ctx.as_ref(), &config, &question).await? {
-                    Reply::Answer(answer) => {
-                        held.answers.insert(question.id, answer);
-                    }
-                    Reply::Declined(message) => return Ok(self.declined(&question, message)),
-                    Reply::Waiting => held.questions.push(question),
-                }
-            }
-            if !held.calls.is_empty() || !held.questions.is_empty() {
-                return self.hold(ctx.as_ref(), key, held).await;
-            }
+        let (thread, new) = (held.thread.clone(), input.is_some());
+        let mut broken_off = BrokenOff(new.then(|| (Arc::clone(&self.graph), thread.clone())));
+        let outcome = self.run(&ctx, key, held, input).await;
+        broken_off.0 = None;
+        let over = match &outcome {
+            Ok(Outcome::Over(_)) => true,
+            Ok(Outcome::Waiting(_)) => false,
+            // A retry of a call that was held continues it from there, and so does another
+            // decision after it was broken off. A new call starts over.
+            Err(_) => new,
+        };
+        if over {
+            delete_checkpoints(&self.graph, &thread).await;
+        }
+        match outcome? {
+            Outcome::Over(response) | Outcome::Waiting(response) => Ok(response),
         }
     }
 }

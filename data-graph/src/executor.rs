@@ -2554,6 +2554,31 @@ impl CompiledGraph {
         }
     }
 
+    /// Deletes what the run on `thread_id` and the subgraphs it ran have saved, each from its
+    /// own graph's checkpointer.
+    ///
+    /// A run that is over needs none of it, except to look back at it or to fork it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a checkpointer cannot be written.
+    pub async fn delete_thread(&self, thread_id: &str) -> Result<()> {
+        let mut checkpointers = Vec::<&Arc<dyn crate::checkpoint::Checkpointer>>::new();
+        let mut graphs = vec![self];
+        while let Some(graph) = graphs.pop() {
+            if let Some(checkpointer) = &graph.checkpointer
+                && !checkpointers.iter().any(|known| Arc::ptr_eq(known, checkpointer))
+            {
+                checkpointers.push(checkpointer);
+            }
+            graphs.extend(graph.nodes.values().filter_map(|node| node.subgraph()));
+        }
+        for checkpointer in checkpointers {
+            checkpointer.delete_tree(thread_id).await?;
+        }
+        Ok(())
+    }
+
     /// Update state for a thread (for human-in-the-loop)
     pub async fn update_state(
         &self,

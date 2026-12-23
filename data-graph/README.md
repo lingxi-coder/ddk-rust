@@ -292,6 +292,8 @@ A resumed node runs from its start again. A node with work it must not repeat, s
 
 `ExecutionConfig::with_caller` gives a run what it acts for, such as the conversation that started it. Every node reads it back with `ExecutionConfig::caller`, the nodes of a subgraph included. It is never saved, so a resumed run is given its caller again.
 
+A run's checkpoints stay after it is over, to look back at it or to fork it. `CompiledGraph::delete_thread` deletes them, together with those of the subgraphs it ran.
+
 [ddk-agent](../ddk-agent) builds on both to run agents as graph nodes and graphs as an agent's tools. [lingxi-graph](../lingxi-graph) adds conversations, queues and a shared store.
 
 ## Upstream source

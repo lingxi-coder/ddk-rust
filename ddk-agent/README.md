@@ -56,6 +56,7 @@ fn review_tool(reviewer: Arc<dyn Agent>) -> data_graph::Result<GraphTool> {
 
 - 图内 agent 沿用调用者的 `RunConfig`：钩子、工具策略、审批、预算和调用记录都一致。
 - 工具调用需要确认、受治理节点等待批准，或节点用 interrupt 提问时，图把状态存进检查点后停下，`GraphTool` 的这次调用随之挂起。得到决定后从停下的位置继续，执行过的工具调用不会重做。这样的图需要 checkpointer。
+- 一次调用结束后，它的检查点随即删除。挂起的调用保留检查点，直到得到决定并执行完。
 - 宿主也可以不经过 agent 直接运行图，用 `GraphCaller` 说明这次运行代表谁。
 - `AgentNode` 是有状态节点，超时或失败后不会自动重跑。每次执行都是一段独立的对话，要跨次记住的内容放在图的状态里。
 
