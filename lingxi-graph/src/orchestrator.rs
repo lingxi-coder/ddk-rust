@@ -34,6 +34,7 @@ use crate::store::Store;
 /// use serde_json::json;
 /// use std::sync::Arc;
 ///
+/// # #[cfg(feature = "sqlite")]
 /// # async fn run(model: Arc<dyn Llm>, writer: Arc<dyn Agent>, editor: Arc<dyn Agent>)
 /// #     -> Result<(), Box<dyn std::error::Error>> {
 /// let store = Store::open("conversations.db").await?;
