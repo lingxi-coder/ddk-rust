@@ -1154,15 +1154,41 @@ impl PolicyPermissionGate {
 
     /// Handle to the set-once cell of the shells' live cwd, which exists only after
     /// the gate (same pattern as [`Self::live_model_provider_handle`]). Until it is
-    /// filled, a PowerShell command counts as started in the original cwd.
+    /// filled, a shell command counts as started in the original cwd.
     #[must_use]
     pub fn shell_cwd_handle(&self) -> Arc<std::sync::OnceLock<Arc<std::sync::Mutex<PathBuf>>>> {
         Arc::clone(&self.shell_cwd)
     }
 
+    /// Where the next command of the shells starts, unless in the original cwd.
     fn shell_cwd(&self) -> Option<PathBuf> {
         let cell = self.shell_cwd.get()?;
-        Some(cell.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        let cwd = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // The shells leave a folder that is gone.
+        let cwd = cwd.is_dir().then_some(cwd)?;
+        // They know it without symbolic links, the rules begin at the cwd as given.
+        let original = &self.policy.roots.as_ref()?.cwd;
+        let real = std::fs::canonicalize(original).ok();
+        match real.and_then(|real| cwd.strip_prefix(real).ok()) {
+            Some(below) if below.as_os_str().is_empty() => None,
+            Some(below) => Some(original.join(below)),
+            None => Some(cwd),
+        }
+    }
+
+    /// Tell `policy` in which folder a command of the tool `name` starts.
+    fn with_command_cwd(
+        &self,
+        mut policy: PermissionPolicy,
+        name: &str,
+        folded: &FoldedPermissionContext,
+    ) -> PermissionPolicy {
+        policy.agent_cwd.clone_from(&folded.cwd);
+        // Not for a Monitor, which starts in the folder of the session.
+        if folded.cwd.is_none() && crate::shell_command::is_shell_tool(name) {
+            policy.shell_cwd = self.shell_cwd();
+        }
+        policy
     }
 
     /// Install the guest→host translator (mobile only). Without it the gate is
@@ -1843,6 +1869,7 @@ impl PolicyPermissionGate {
         };
         folded.frozen_command_denies = ctx.frozen_command_denies.clone();
         folded.mcp_deny_aliases = ctx.mcp_deny_aliases.clone();
+        folded.cwd = ctx.cwd.clone();
         folded
     }
 
@@ -1945,7 +1972,7 @@ impl PolicyPermissionGate {
         folded: &FoldedPermissionContext,
         phase: PermissionCheckPhase,
     ) -> PermissionResult {
-        let mut policy = self.live_policy_with_layers(folded);
+        let mut policy = self.live_policy_with_layers(name, folded);
         if mode == PermissionMode::Plan {
             // Availability is not authorization. Even Full access must pass
             // the plan-file and mutation checks while planning.
@@ -1994,9 +2021,13 @@ impl PolicyPermissionGate {
     /// `alwaysDenyRules.command`), `working_directory` appends one additional
     /// working dir, and `bash_command_clamp` groups are attached for
     /// [`PermissionPolicy::bash_command_clamps`].
-    fn live_policy_with_layers(&self, folded: &FoldedPermissionContext) -> PermissionPolicy {
+    fn live_policy_with_layers(
+        &self,
+        name: &str,
+        folded: &FoldedPermissionContext,
+    ) -> PermissionPolicy {
         if folded.is_empty() {
-            return self.live_policy();
+            return self.with_command_cwd(self.live_policy(), name, folded);
         }
         let live = self
             .live_state
@@ -2047,8 +2078,7 @@ impl PolicyPermissionGate {
         if let (Some(provider), Some(roots)) = (&self.cwd_provider, policy.roots.as_mut()) {
             roots.cwd = provider();
         }
-        policy.shell_cwd = self.shell_cwd();
-        policy
+        self.with_command_cwd(policy, name, folded)
     }
 
     /// `dKo`'s **acceptEdits simulation** — the fast path that answers an Auto
@@ -2094,7 +2124,7 @@ impl PolicyPermissionGate {
         folded: &FoldedPermissionContext,
     ) -> bool {
         let policy = self
-            .live_policy_with_layers(folded)
+            .live_policy_with_layers(name, folded)
             .with_apply_auto_mode_restrictions(true);
         matches!(
             policy.authorize_with_mode_and_phase(
@@ -2243,7 +2273,6 @@ impl PolicyPermissionGate {
         if let (Some(provider), Some(roots)) = (&self.cwd_provider, policy.roots.as_mut()) {
             roots.cwd = provider();
         }
-        policy.shell_cwd = self.shell_cwd();
         policy
     }
 
@@ -2389,7 +2418,7 @@ impl PolicyPermissionGate {
                 ..
             } => {
                 let protected = self.policy.restricted && {
-                    let policy = self.live_policy_with_layers(&self.fold_call_context(ctx));
+                    let policy = self.live_policy_with_layers(name, &self.fold_call_context(ctx));
                     policy.is_restricted_protected_mutation(name, input)
                         || self
                             .path_translator
@@ -3289,7 +3318,7 @@ impl PermissionGate for PolicyPermissionGate {
         ctx: &PermissionCheckContext,
         ask_message: Option<&Utf16JsonProjection>,
     ) -> Option<Utf16JsonProjection> {
-        let policy = self.live_policy_with_layers(&self.fold_call_context(ctx));
+        let policy = self.live_policy_with_layers(name, &self.fold_call_context(ctx));
         // Preserve a tool/hook's specific explanation. Only the policy's
         // generic fallback can be refined from its own redirect/path facts.
         let explicit_reason = ctx
@@ -3311,10 +3340,11 @@ impl PermissionGate for PolicyPermissionGate {
                 .and_then(|units| String::from_utf16(&units).ok())
                 .and_then(|command| {
                     policy.roots.as_ref().and_then(|roots| {
+                        let (start, additional) = policy.shell_roots(roots);
                         crate::path_constraints::native_redirect_approval_message(
                             &command,
-                            roots,
-                            &policy.additional_working_dirs.paths(),
+                            &start,
+                            &additional,
                         )
                     })
                 })
@@ -3354,7 +3384,7 @@ impl PermissionGate for PolicyPermissionGate {
                 "Only the auto-mode classifier can allow {name}: the session is not in auto mode"
             )));
         }
-        let mut policy = self.live_policy_with_layers(&folded);
+        let mut policy = self.live_policy_with_layers(name, &folded);
         // `Dz` exempts exactly these deny buckets for a flagging tool. Keep
         // original rules in the classifier prompt, as native `Dz` only changes
         // the explicit deny check and does not mutate the permission context.
@@ -3536,11 +3566,14 @@ impl PermissionGate for PolicyPermissionGate {
         use lingxi_core::host::permission_gate::NonInteractivePermissionDecision;
 
         let mode = self.effective_mode_for_tool(name);
+        let roots = self.policy.roots.as_ref();
         let folded = FoldedPermissionContext {
             allow_command_rules: transient_allow_rules
                 .iter()
                 .map(|spec| Utf16JsonProjection::from(spec.as_str()))
                 .collect(),
+            // The commands of a prompt do not start where the shells are.
+            cwd: roots.map(|roots| roots.cwd.clone()),
             ..Default::default()
         };
         let result =

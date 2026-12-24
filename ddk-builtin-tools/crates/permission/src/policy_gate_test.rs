@@ -2633,7 +2633,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         };
 
         let folded = gate.fold_call_context(&ctx);
-        let policy = gate.live_policy_with_layers(&folded);
+        let policy = gate.live_policy_with_layers("Bash", &folded);
         let command = policy
             .deny_rules
             .get(&PermissionRuleSource::Command)

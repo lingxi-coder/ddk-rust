@@ -50,11 +50,13 @@ fn build(model: Arc<dyn ddk_core::Llm>) -> ddk_core::Result<()> {
 | 模式 | 没有规则时 |
 |---|---|
 | `Default` | 问人 |
-| `AcceptEdits` | 目录内的文件可以改，其余问人 |
+| `AcceptEdits` | 目录内的文件可以改，但 `.git`、`.vscode`、`.bashrc` 这类受保护的文件和其余调用一样问人 |
 | `DontAsk` | 拒绝 |
 | `BypassPermissions` | 直接执行，只适合容器这类坏了也无妨的环境 |
 
 规则的写法与 LingXi 的设置相同，例如 `Bash(npm run test *)`、`Edit(src/**)`、`WebFetch(domain:docs.rs)`。`deny` 优先于其他规则和模式。`add_dir(...)` 再加一个目录，里面的文件按目录内处理。
+
+`Read(...)` 和 `Edit(...)` 的 `deny` 规则也管 Shell 命令里写明的文件，`cd` 之后同样有效。命令没有写明的文件不在此列：`grep -r key .` 仍会读到 `secrets` 里的内容。要连它们一起挡住，请打开[沙箱](#沙箱)，由操作系统拒绝读取。
 
 问人用 DDK 的工具确认：调用先挂起，带着决定再次运行后继续。人改过的参数会生效，拒绝时写的理由会告诉模型。
 
@@ -111,10 +113,10 @@ runner.run(user, session_id, Content::new("user").with_text(news.join("\n"))).aw
 
 ## 引擎的来源
 
-`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `3b85e29dc3b8da32281a880ce80cc6a2de47f14e`。`crates/SOURCES` 列出每个文件和它的校验值：
+`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `4d8f83063c1d91036b9d9d8afec812f7878bf647`。`crates/SOURCES` 列出每个文件和它的校验值：
 
 - `=`：与来源逐字节相同，共 458 个。四个工具 crate（`tools/file`、`tools/shell`、`tools/web`、`tools/task`）全部在其中，只有测试 `web_fetch_test.rs` 换了目录名。
-- `-`：有改动，共 150 个，第一行写着改了什么。绝大多数是模块清单和公用文件，去掉了这些工具用不到的部分，留下的代码不变。其余是把产品目录 `.lingxi` 换成 `.ddk`，以及一处 TLS 设置：写明使用哪个加密库，否则宿主带来第二个时程序会崩溃。
+- `-`：有改动，共 151 个，第一行写着改了什么。绝大多数是模块清单和公用文件，去掉了这些工具用不到的部分，留下的代码不变。其余是把产品目录 `.lingxi` 换成 `.ddk`，以及一处 TLS 设置：写明使用哪个加密库，否则宿主带来第二个时程序会崩溃。
 
 `Grep` 用 `third_party/icu_collator` 给结果排序，这个库 LingXi 改过。它的 ICU 测试数据没有带过来，一共 47 万行，只有库自己的 3 个测试读取它们，这 3 个测试也去掉了。带着数据运行时，它们全部通过。
 

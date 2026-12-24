@@ -316,6 +316,9 @@ async fn rules_decide_before_a_person_does() {
             call("Bash", json!({"command": "touch made.txt"})),
             call("Bash", json!({"command": "touch forbidden.txt"})),
             call("Read", json!({"file_path": secret})),
+            // The rule still holds when the shell is in the folder.
+            call("Bash", json!({"command": "cd secrets"})),
+            call("Bash", json!({"command": "cat key.txt"})),
             text("done"),
         ],
     )
@@ -325,8 +328,10 @@ async fn rules_decide_before_a_person_does() {
     assert!(desk.root.join("made.txt").exists() && !desk.root.join("forbidden.txt").exists());
     let answers = work.answers();
     assert!(words(&answers[1]).contains("has been denied"), "{}", answers[1]);
-    assert!(!words(&answers[2]).contains("s3cret"), "{}", answers[2]);
-    assert!(words(&answers[2]).contains("denied"), "{}", answers[2]);
+    for answer in [&answers[2], &answers[4]] {
+        assert!(!words(answer).contains("s3cret"), "{answer}");
+        assert!(words(answer).contains("denied"), "{answer}");
+    }
 }
 
 #[tokio::test]
@@ -668,9 +673,12 @@ async fn commands_run_in_the_sandbox_without_a_question() {
     let desk = Desk::new();
     let outside = tempfile::tempdir_in(std::env::home_dir().unwrap()).unwrap();
     let outside = outside.path().join("made.txt");
+    desk.write("secrets/key.txt", "s3cret");
+    desk.write("open.txt", "s3 is open");
     let settings =
         json!({"enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": true});
-    let Ok(tools) = desk.tools().sandbox(settings).build() else {
+    let tools = desk.tools().deny("Read(./secrets/**)").sandbox(settings);
+    let Ok(tools) = tools.build() else {
         eprintln!("no sandbox here");
         return;
     };
@@ -679,14 +687,19 @@ async fn commands_run_in_the_sandbox_without_a_question() {
         vec![
             call("Bash", json!({"command": "echo inside > made.txt"})),
             call("Bash", json!({"command": format!("echo outside > {}", outside.display())})),
+            // It names no denied file, so only the sandbox can stop it.
+            call("Bash", json!({"command": "grep -r s3 ."})),
             text("done"),
         ],
     )
     .await;
     let events = work.run("go").await;
     let asked = events.iter().filter(|event| event.actions.tool_confirmation.is_some()).count();
-    assert!(desk.root.join("made.txt").exists(), "{:?}", work.answers());
+    let answers = work.answers();
+    assert!(desk.root.join("made.txt").exists(), "{answers:?}");
     assert_eq!(desk.read("made.txt"), "inside\n");
     assert!(!outside.exists());
-    assert_eq!(asked, 0, "{:?}", work.answers());
+    assert_eq!(asked, 0, "{answers:?}");
+    let found = answers[2].to_string();
+    assert!(found.contains("s3 is open") && !found.contains("s3cret"), "{found}");
 }

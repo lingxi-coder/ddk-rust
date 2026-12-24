@@ -153,6 +153,9 @@ pub struct PermissionCheckContext {
     pub tool_check_ceiling: Option<McpPermissionCeiling>,
     /// Subagent/teammate worker attribution (as in [`PermissionGate::check_with_worker`]).
     pub worker: Option<PromptWorker>,
+    /// The folder of its own in which the calling agent runs commands, such as its
+    /// worktree. `None` is the folder of the session's shells.
+    pub cwd: Option<std::path::PathBuf>,
     /// The assistant message's `tool_use` block id this check is for — the REAL
     /// id a stdio `can_use_tool` request should carry (claude-code
     /// `createCanUseTool(toolUseID)`), so the host can correlate + dedup. `None`

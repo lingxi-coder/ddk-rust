@@ -336,11 +336,14 @@ pub struct FoldedPermissionContext {
     pub should_avoid_permission_prompts: bool,
     /// The LAST `working_directory` layer's directory (`n.findLast(...)`).
     pub additional_working_directory: Option<PathBuf>,
+    /// The calling agent's own folder, see
+    /// [`PermissionCheckContext::cwd`](lingxi_core::host::permission_gate::PermissionCheckContext::cwd).
+    pub cwd: Option<PathBuf>,
 }
 
 impl FoldedPermissionContext {
-    /// Does this fold change anything at all? (The gate skips the whole
-    /// policy-clone path when it does not.)
+    /// Does this fold change any rule, folder or mode? (The gate skips the whole
+    /// policy-clone path when it does not.) [`Self::cwd`] does not.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.mcp_deny_aliases.is_empty()

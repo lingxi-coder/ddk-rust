@@ -41,6 +41,11 @@ pub const MEMORY_LOCAL_FILE: &str = "DDK.local.md";
 /// Human-facing product name (banners, system-prompt identity, help text).
 pub const PRODUCT_NAME: &str = "DDK";
 
+/// Prefix for the product's own (non-protocol) environment variables, e.g.
+/// `LINGXI_ENABLE_TASKS`. Protocol env vars (`ANTHROPIC_*`, the kept
+/// `CLAUDE_CODE_*` SDK contract vars) are excluded from this prefix by design.
+pub const ENV_PREFIX: &str = "LINGXI_";
+
 /// Resolve the injected non-empty config-home, otherwise the brand default.
 /// Empty overrides mean unset on every host.
 #[must_use]

@@ -2202,3 +2202,89 @@ fn battery_shadow_ask_is_windows_only() {
         "no cwd-first shadowing off Windows: {elsewhere:?}"
     );
 }
+
+/// Every spelling of a file that a deny rule must catch.
+#[test]
+fn deny_targets_name_the_files_of_a_cmdlet() {
+    let targets = |statements: &[PsStatement]| -> Vec<(String, bool)> {
+        let targets = ps_deny_targets(statements, &ps_roots(), false).into_iter();
+        targets.map(|it| (it.resolved, it.is_write)).collect()
+    };
+    for (command, args, file, is_write) in [
+        ("gc", &["a.txt"][..], "/proj/work/a.txt", false),
+        ("gc", &["b.txt,'a.txt'"], "/proj/work/a.txt", false),
+        ("gc", &["FileSystem::a.txt"], "/proj/work/a.txt", false),
+        ("gc", &["a`.txt"], "/proj/work/a.txt", false),
+        ("gc", &["..\\a.txt"], "/proj/a.txt", false),
+        ("gc", &["~/a.txt"], "/home/u/a.txt", false),
+        (
+            "Set-Content",
+            &["-Path:a.txt", "x"],
+            "/proj/work/a.txt",
+            true,
+        ),
+        ("Copy-Item", &["b.txt", "a.txt"], "/proj/work/a.txt", true),
+    ] {
+        let found = targets(&[one_cmd_stmt(cmd(command, args))]);
+        assert!(
+            found.contains(&(file.to_owned(), is_write)),
+            "{command} {args:?}: {found:?}"
+        );
+    }
+
+    let a_file = [("/proj/work/a.txt".to_owned(), true)];
+    let to = |target: &str| PsRedirection {
+        target: target.to_owned(),
+        is_merging: false,
+    };
+    let redirecting = PsCommand {
+        redirections: vec![to("a.txt")],
+        ..cmd("Write-Output", &["x"])
+    };
+    let source = PsElement::Expression {
+        text: "'a.txt'".to_owned(),
+    };
+    for statement in [
+        one_cmd_stmt(redirecting.clone()),
+        PsStatement {
+            redirections: vec![to("$null"), to("a.txt")],
+            ..PsStatement::default()
+        },
+        PsStatement {
+            nested_commands: vec![redirecting],
+            ..PsStatement::default()
+        },
+        PsStatement {
+            commands: vec![source, PsElement::Command(cmd("Remove-Item", &[]))],
+            ..PsStatement::default()
+        },
+    ] {
+        assert_eq!(targets(&[statement]), a_file);
+    }
+}
+
+#[test]
+fn deny_targets_follow_a_change_of_the_folder() {
+    let targets = |folders: &[&str]| -> Vec<(String, bool)> {
+        let mut statements: Vec<_> = folders
+            .iter()
+            .map(|folder| one_cmd_stmt(cmd("cd", &[folder])))
+            .collect();
+        statements.push(one_cmd_stmt(cmd("gc", &["a.txt"])));
+        let targets = ps_deny_targets(&statements, &ps_roots(), false).into_iter();
+        targets.map(|it| (it.resolved, it.unresolved_cwd)).collect()
+    };
+    let file = |path: &str| (path.to_owned(), false);
+    assert_eq!(targets(&[]), [file("/proj/work/a.txt")]);
+    let found = targets(&["sub", "deep"]);
+    for path in [
+        "/proj/work/a.txt",
+        "/proj/work/sub/a.txt",
+        "/proj/work/sub/deep/a.txt",
+    ] {
+        assert!(found.contains(&file(path)), "{path}: {found:?}");
+    }
+    let anywhere = ("a.txt".to_owned(), true);
+    assert!(!found.contains(&anywhere), "{found:?}");
+    assert!(targets(&["$folder"]).contains(&anywhere));
+}

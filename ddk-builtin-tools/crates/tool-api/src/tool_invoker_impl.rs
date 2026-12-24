@@ -590,6 +590,7 @@ impl RegistryToolInvoker {
                 tool_check_ceiling,
                 pause_observer: ctx.permission_pause_observer.clone(),
                 worker,
+                cwd: tool_use_ctx.cwd.clone(),
                 tool_use_id: ctx.tool_use_id.clone(),
                 requires_user_interaction: tool
                     .requires_user_interaction_for_context(&tool_use_ctx),

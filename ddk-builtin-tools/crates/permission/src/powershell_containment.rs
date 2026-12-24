@@ -21,6 +21,8 @@
 //! config `FKn`). The `pwsh` subprocess + JSON-AST transform, the `X_u` path
 //! extractor, and the `xgg` validation land in follow-up units against this base.
 
+use crate::auto_edit_safety::{check_path_safety_for_auto_edit, AutoEditSafety};
+use crate::command_path_containment::CommandPathTarget;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -1584,11 +1586,8 @@ fn short_name_expand(i: &str, _is_windows: bool) -> String {
 ///
 /// NOTE: claude-code additionally pre-checks a deny RULE inside the backtick /
 /// `::` / traversal / glob branches (returning a `deny` instead of an ask when a
-/// rule matches). Those rule pre-checks are intentionally omitted here: the port
-/// runs its deny-rule walk UPSTREAM of containment (in `PermissionPolicy`), so a
-/// rule-matched command is already denied before this runs; the residual case
-/// (a rule targeting a transformed sub-path) degrades to ASK, which still blocks
-/// auto-execution.
+/// rule matches). The port does that before containment, for every path at once:
+/// see [`ps_deny_targets`].
 #[must_use]
 pub fn classify_ps_path(
     raw: &str,
@@ -1702,17 +1701,13 @@ pub enum PsPathOutcome {
 ///
 /// `additional` are the extra allowed working dirs (TS `additionalWorkingDirectories`);
 /// `is_windows` selects the Windows-specific guard variants (drive-relative,
-/// provider min length). Deny-RULE resolution is handled upstream in the policy
-/// gate (see [`classify_ps_path`]).
+/// provider min length). The deny rules come before it, see [`ps_deny_targets`].
 ///
 /// PERM-03 (2.1.238): `w$i`'s tail `if(i&&f.allowed)return s(d)` is ported — a
 /// path carrying quote characters can never auto-allow. Its sibling arm
 /// (`i && !f.allowed && decisionReason.type==="safetyCheck"` → the
-/// `"…resolves near a sensitive file under quote-stripping…"` reason) has no
-/// counterpart here because this port of `vRg`/`eme` performs only working-dir
-/// containment — the `_lt` sensitive-file safety walk that mints the
-/// `safetyCheck` reason is a pre-existing, separately deferred scope omission,
-/// so the arm could only ever be dead code.
+/// `"…resolves near a sensitive file under quote-stripping…"` reason) is not:
+/// such a path gives the reason of the `_lt` sensitive-file safety walk itself.
 ///
 /// PERM-PS-VRG-01: `mode` carries claude-code `vRg`'s in-working-dir auto-allow
 /// gate (`if(s){{if(r==="read"||t.mode==="acceptEdits")return{{allowed:!0}}}}`): an
@@ -1764,9 +1759,22 @@ pub fn check_ps_path(
                 // the same mode/op). (The genuinely main-pipeline-only construct is
                 // the SEPARATE `Remove-Item -Recurse` "would delete the working
                 // directory" ask, handled elsewhere via the `!nested` gate.) The
-                // deferred `$wt`/`Ott`/`Ltt` allow-rule + safety walks CC evaluates
-                // before its final `allowed:false` are out of scope — the port goes
-                // straight to the ask.
+                // deferred `$wt`/`Ott`/`Ltt` allow-rule walk CC evaluates before its
+                // final `allowed:false` is out of scope — the port goes straight to
+                // the ask. The safety walk is needed only before the allow: like an
+                // editor tool, `acceptEdits` must ask about `.git`, `.bashrc`, ….
+                if !matches!(op, PsOperation::Read)
+                    && matches!(mode, crate::mode::PermissionMode::AcceptEdits)
+                {
+                    if let AutoEditSafety::Unsafe { message, .. } =
+                        check_path_safety_for_auto_edit(&resolved.to_string_lossy(), roots)
+                    {
+                        return PsPathOutcome::AskReason {
+                            resolved: resolved.to_string_lossy().into_owned(),
+                            reason: message,
+                        };
+                    }
+                }
                 if matches!(op, PsOperation::Read)
                     || matches!(mode, crate::mode::PermissionMode::AcceptEdits)
                 {
@@ -1990,6 +1998,102 @@ fn ps_working_dir_list(
         }
     }
     out
+}
+
+/// The files a command names, for the `Read(...)` and `Edit(...)` deny rules: the
+/// paths of its cmdlets and its redirections, also those about which
+/// [`classify_ps_path`] asks. As with a `cd` in Bash, each path is taken from every
+/// folder in which the command may be.
+#[must_use]
+pub fn ps_deny_targets(
+    statements: &[PsStatement],
+    roots: &crate::filesystem::FsRoots,
+    is_windows: bool,
+) -> Vec<CommandPathTarget> {
+    let home = roots.home.as_deref().map(|path| path.to_string_lossy());
+    let resolve = |path: &str, cwd: &std::path::Path| {
+        let from = crate::filesystem::FsRoots {
+            cwd: cwd.to_path_buf(),
+            ..roots.clone()
+        };
+        crate::filesystem::expand_path(path, &from)
+    };
+    let mut named: Vec<(String, bool)> = Vec::new();
+    let mut cwd = roots.cwd.clone();
+    let mut folders = vec![cwd.clone()];
+    let mut unresolved_cwd = false;
+    for statement in statements {
+        let mut commands = Vec::new();
+        let mut source = None;
+        for element in &statement.commands {
+            match element {
+                PsElement::Command(command) => commands.push((command, source)),
+                PsElement::Expression { text } => source = Some(text),
+            }
+        }
+        commands.extend(statement.nested_commands.iter().map(|l| (l, None)));
+        let mut redirections: Vec<_> = statement.redirections.iter().collect();
+        for (command, source) in commands {
+            let found = extract_paths(command);
+            if gsn_is_dir_changing(&command.name) {
+                let to = match found.paths.as_slice() {
+                    [to] if !found.has_unvalidatable_path_arg => {
+                        Some(classify_ps_path(to, Read, is_windows, home.as_deref()))
+                    }
+                    _ => None,
+                };
+                if let Some(PsPathClass::Proceed { normalized }) = to {
+                    cwd = resolve(&normalized, &cwd);
+                    folders.extend([resolve(&normalized, &roots.cwd), cwd.clone()]);
+                } else {
+                    unresolved_cwd = true;
+                }
+            }
+            let is_write = found.operation_type != Read;
+            let paths = found.paths.into_iter().chain(source.cloned());
+            named.extend(paths.map(|path| (path, is_write)));
+            redirections.extend(&command.redirections);
+        }
+        let files = redirections
+            .into_iter()
+            .filter(|to| !to.is_merging && !is_null_redirect(&to.target));
+        named.extend(files.map(|to| (to.target.clone(), true)));
+    }
+    folders.sort();
+    folders.dedup();
+    let target = |resolved, is_write, unresolved_cwd| CommandPathTarget {
+        resolved,
+        is_write,
+        unresolved_cwd,
+        blocked_message: String::new(),
+    };
+    let mut targets = Vec::new();
+    for (raw, is_write) in named {
+        for path in guess_ps_paths(&raw, home.as_deref()) {
+            for cwd in &folders {
+                let resolved = resolve(&path, cwd).to_string_lossy().into_owned();
+                targets.push(target(resolved, is_write, false));
+            }
+            if unresolved_cwd && !is_write {
+                targets.push(target(path, is_write, true));
+            }
+        }
+    }
+    targets
+}
+
+/// The files an argument may name: each one of an array, without quotes, escapes
+/// and the provider before `::`.
+fn guess_ps_paths(raw: &str, home: Option<&str>) -> Vec<String> {
+    raw.split(',')
+        .chain(raw.contains(',').then_some(raw))
+        .map(|part| {
+            let part = strip_quote_chars(part.trim()).replace('`', "");
+            let path = part.rsplit("::").next().unwrap_or(&part);
+            expand_tilde(path, home).replace('\\', "/")
+        })
+        .filter(|path| !path.is_empty())
+        .collect()
 }
 
 /// Context for [`validate_ps_statements`] — the roots + extra dirs + platform.
