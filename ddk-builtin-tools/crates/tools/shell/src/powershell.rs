@@ -90,9 +90,9 @@ fn source_u64_at(
 /// (claude-code `Wja`, `powershell_semantics.rs`): grep-family / `git diff` /
 /// `git grep` exit 1 = "no matches" / "differences found", NOT an error;
 /// robocopy grades 0-7 succeed. When the exit code carries a semantic
-/// meaning, `returnCodeInterpretation` is added (the binary's result data
-/// `returnCodeInterpretation: E.message`); it is omitted otherwise. A timeout
-/// is always an error.
+/// meaning or the command failed, `returnCodeInterpretation` is added (the
+/// binary's result data `returnCodeInterpretation: E.message`); it is omitted
+/// otherwise. A timeout is always an error.
 #[must_use]
 fn powershell_result_data(
     cmd_str: &str,
@@ -112,7 +112,7 @@ fn powershell_result_data(
         "timed_out": timed_out,
         "truncated": truncated,
     });
-    if let Some(msg) = interp.message {
+    if let Some(msg) = interp.into_return_code_interpretation(exit_code) {
         data["returnCodeInterpretation"] = json!(msg);
     }
     data
@@ -495,7 +495,7 @@ impl Tool for PowerShellTool {
                     model_content: None,
                     new_messages: vec![],
                     context_modifier: None,
-                    is_error: false,
+                    is_error: data["is_error"] == true,
                     mcp_meta: None,
                     subagent_hooks_fired: false,
                 })
@@ -722,6 +722,14 @@ echo stub
         assert_eq!(ok["is_error"], false);
         assert!(ok.get("returnCodeInterpretation").is_none());
 
+        // A failed search tells its exit code too.
+        let f = powershell_result_data("grep pat f", 2, false, "", "", false);
+        assert_eq!(f["is_error"], true);
+        assert_eq!(
+            f["returnCodeInterpretation"],
+            "Command failed with exit code 2"
+        );
+
         // A timeout is an error even when the exit code is benign.
         let t = powershell_result_data("grep pat f", 1, true, "", "", false);
         assert_eq!(t["is_error"], true);
@@ -848,6 +856,37 @@ echo stub
         let r = res.expect("ok");
         assert_eq!(data_value(&r.data)["exit_code"], 0);
         assert_eq!(data_value(&r.data)["stdout"], "ok\n");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_failed_command_is_an_error_with_its_result_data() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("pwsh");
+        std::fs::write(&fake, "#!/bin/sh\necho stub\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = PathOverride::set(dir.path());
+        for (command, exit_code, timed_out, failed) in [
+            ("git diff", 1, false, false),
+            ("Get-Item missing", 1, false, true),
+            ("Start-Sleep 9", -1, true, true),
+        ] {
+            let tool = PowerShellTool::new(shell_test_ctx(ProcessOutput {
+                stdout: "out\n".into(),
+                stderr: String::new(),
+                exit_code,
+                timed_out,
+            }));
+            let r = tool
+                .call(source_json!({"command": command}), fresh_ctx(), fresh_tx())
+                .await
+                .expect("a failure keeps its result data");
+            assert_eq!(r.is_error, failed, "{command}");
+            assert_eq!(data_value(&r.data)["exit_code"], exit_code);
+            assert_eq!(data_value(&r.data)["stdout"], "out\n");
+        }
     }
 
     /// Task 10 — assert the M2-04 locked sandbox-refusal literal is still in

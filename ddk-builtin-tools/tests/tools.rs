@@ -157,16 +157,19 @@ async fn a_failed_command_is_told_as_the_shell_says_it() {
             call("Bash", json!({"command": "echo broken >&2; exit 3"})),
             call("Bash", json!({"command": "false"})),
             call("Bash", json!({"command": "grep needle missing.txt"})),
+            call("Bash", json!({"command": "sleep 9", "timeout": 1000})),
             text("done"),
         ],
     )
     .await;
     let events = work.run("go").await;
     let missing = "Exit code 2\ngrep: missing.txt: No such file or directory";
-    assert_eq!(work.answers(), ["Exit code 3\nbroken", "Exit code 1", missing]);
+    let stopped =
+        "Command timed out after 1s\n<error>Command was aborted before completion</error>";
+    assert_eq!(work.answers(), ["Exit code 3\nbroken", "Exit code 1", missing, stopped]);
     let parts = events.iter().filter_map(|event| event.content()).flat_map(|c| &c.parts);
     let status: Vec<_> = parts.filter_map(Part::tool_result_status).collect();
-    assert_eq!(status, [ToolResultStatus::Failed; 3]);
+    assert_eq!(status, [ToolResultStatus::Failed; 4]);
 }
 
 #[tokio::test]

@@ -989,13 +989,17 @@ async fn run_post_tool_hooks(
     duration_ms: u64,
 ) -> bool {
     let outcome = if result.is_error {
+        let data = &result.data;
         ToolHookResult::Failure {
-            error: result
-                .data
+            error: data
                 .subprojection("/error")
                 .ok()
                 .or_else(|| result.model_content.clone())
-                .unwrap_or_else(|| result.data.clone()),
+                .unwrap_or_else(|| match (data.string_units(""), data.to_json_string()) {
+                    // The error is text, as the model reads it.
+                    (None, Ok(text)) => crate::tool_trait::source_text_projection(&text),
+                    _ => data.clone(),
+                }),
             interrupted: false,
         }
     } else {

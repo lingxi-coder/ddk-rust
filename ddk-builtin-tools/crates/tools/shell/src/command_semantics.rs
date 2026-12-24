@@ -9,7 +9,12 @@
 //! This maps the per-command semantics so exit 1 on those commands is a
 //! NON-error with a descriptive note, while exit ≥ 2 stays an error.
 
+use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 use permission::shell_command::split_command;
+use tool_api::tool_result_media::{failed_exit_code, COMMAND_FAILED};
+
+/// Exit code of a command that was stopped at its timeout (`128 + SIGTERM`).
+const TIMEOUT_EXIT_CODE: i32 = 143;
 
 /// Outcome of [`interpret_command_result`].
 pub struct CommandInterpretation {
@@ -18,6 +23,37 @@ pub struct CommandInterpretation {
     /// Optional descriptive note (claude-code `returnCodeInterpretation`),
     /// `None` when the default semantic produced no message.
     pub message: Option<String>,
+}
+
+impl CommandInterpretation {
+    /// `returnCodeInterpretation` of the finished command. claude-code throws for
+    /// a failed one and builds no result data, so `interpretCommandResult` has no
+    /// words for a failed `grep`, `find`, `diff` or `test`. Here the data exists,
+    /// and mods, clients and the image mapper learn of the failure from it.
+    pub(crate) fn into_return_code_interpretation(self, exit_code: i32) -> Option<String> {
+        self.message.or_else(|| {
+            self.is_error
+                .then(|| format!("{COMMAND_FAILED}{exit_code}"))
+        })
+    }
+}
+
+/// The exit code of a finished Bash command, read back from its result data,
+/// which has no field for it. Each command that gives an exit code words of its
+/// own does so for `1` alone, see [`interpret_command_result`].
+#[must_use]
+pub fn exit_code_of_result(data: &Utf16JsonProjection) -> i32 {
+    if let Some(exit_code) = failed_exit_code(data) {
+        return exit_code.parse().unwrap_or(1);
+    }
+    if data
+        .at_pointer("/interrupted")
+        .and_then(JsonValueView::as_bool)
+        == Some(true)
+    {
+        return TIMEOUT_EXIT_CODE;
+    }
+    i32::from(data.contains_property("returnCodeInterpretation"))
 }
 
 /// Interpret a finished command's exit code with command-specific semantics
@@ -30,6 +66,14 @@ pub struct CommandInterpretation {
 /// `-C`/`-c` consuming their value argument — `uLp`).
 #[must_use]
 pub fn interpret_command_result(command: &str, exit_code: i32) -> CommandInterpretation {
+    // A command that a signal ended has `-1` here. It failed, whatever it is;
+    // claude-code gives it a positive code, so its semantics never see this.
+    if exit_code < 0 {
+        return CommandInterpretation {
+            is_error: true,
+            message: Some(format!("{COMMAND_FAILED}{exit_code}")),
+        };
+    }
     let last = last_subcommand(command);
     // `cLp`: the git special case is checked BEFORE the per-command map; a git
     // subcommand other than diff/grep falls through to the default semantic
@@ -172,6 +216,61 @@ pub fn parsed_written_paths(command: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The result data has no exit code, so callers that need one read it back.
+    #[test]
+    fn the_exit_code_can_be_read_back_from_the_result_data() {
+        let commands = [
+            "make",
+            "grep a f",
+            "rg a",
+            "find .",
+            "diff a b",
+            "test -f x",
+            "[ -f x ]",
+            "git diff",
+            "git grep a",
+            "git status",
+        ];
+        for command in commands {
+            for exit_code in [-1, 0, 1, 2, 127, 137, 255] {
+                let interpretation = interpret_command_result(command, exit_code);
+                let failed = interpretation.is_error;
+                let mut data = serde_json::json!({"interrupted": false, "isImage": false});
+                if let Some(text) = interpretation.into_return_code_interpretation(exit_code) {
+                    data["returnCodeInterpretation"] = text.into();
+                }
+                let data = tool_api::tool_trait::generated_builtin_result(&data);
+                assert_eq!(
+                    exit_code_of_result(&data),
+                    exit_code,
+                    "{command} {exit_code}"
+                );
+                assert_eq!(
+                    tool_api::tool_result_media::shell_result_is_error(&data),
+                    failed,
+                    "{command} {exit_code}"
+                );
+            }
+        }
+        let stopped = serde_json::json!({"interrupted": true, "isImage": false});
+        let stopped = tool_api::tool_trait::generated_builtin_result(&stopped);
+        assert_eq!(exit_code_of_result(&stopped), 143);
+        assert!(tool_api::tool_result_media::shell_result_is_error(&stopped));
+    }
+
+    #[test]
+    fn a_command_that_a_signal_ended_failed() {
+        for command in ["grep a f", "find .", "diff a b", "test -f x", "git diff"] {
+            let r = interpret_command_result(command, -1);
+            assert!(r.is_error, "{command}");
+            assert_eq!(
+                r.message.as_deref(),
+                Some("Command failed with exit code -1"),
+                "{command}"
+            );
+        }
+    }
 
     #[test]
     fn grep_no_match_is_not_an_error() {

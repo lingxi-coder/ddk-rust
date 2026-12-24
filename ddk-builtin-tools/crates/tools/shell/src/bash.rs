@@ -14,11 +14,16 @@
 //! before the data URI reaches the model.
 //!
 //! Timeout/interrupt handling (claude-code `BashTool.tsx` ~602-605 / 720):
-//! a timed-out (or interrupted) command is surfaced as a SUCCESSFUL
+//! a timed-out (or interrupted) command is surfaced as an `Ok`
 //! `tool_result` carrying `interrupted: true`, `timed_out: true`, and
 //! whatever partial stdout/stderr was captured — NOT a hard error. The
 //! `<error>Command was aborted before completion</error>` marker is appended
 //! to stderr and `is_error` follows `interrupted`. See `interrupted_result`.
+//!
+//! A command that fails is an `Ok` result too, with its output as data, where
+//! claude-code throws a `ShellError`. `is_error` is set, so it is a failure to
+//! everyone who reads the result: `PostToolUseFailure` hooks run instead of
+//! `PostToolUse` ones, and the text starts with `Exit code N`.
 
 //! ## CLI-5 `bashEditDiffEnabled` — the contract, and what is built
 //!
@@ -663,6 +668,14 @@ fn bash_model_content(
     parts.join("\n")
 }
 
+/// Text of a result whose picture is a block of its own. Hooks and frames get no
+/// picture, so the text tells them of a failure.
+fn image_result_text(data: &Utf16JsonProjection) -> Utf16JsonProjection {
+    tool_api::tool_result_media::failed_picture_text(data)
+        .unwrap_or_else(|| "[Image content provided in tool result.]".into())
+        .into()
+}
+
 fn map_bash_mod_result_text(result: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
     // A replacement object has no core WeakMap state for background/spilled
     // output. Those branches need their own mapper before they can be exact.
@@ -672,7 +685,7 @@ fn map_bash_mod_result_text(result: &Utf16JsonProjection) -> Option<Utf16JsonPro
         == Some(true)
         && tool_api::tool_result_media::bash_image_content_blocks(result).is_some()
     {
-        return Some("[Image content provided in tool result.]".into());
+        return Some(image_result_text(result));
     }
     if result.contains_property("backgroundTaskId")
         || result.contains_property("persistedOutputPath")
@@ -795,21 +808,6 @@ fn bash_model_content_source(
         joined.extend(part);
     }
     tool_api::tool_trait::source_text_projection_units(&joined)
-}
-
-/// `returnCodeInterpretation` of a finished command. claude-code throws for a
-/// failed one and builds no result data, so `interpretCommandResult` has no words
-/// for a failed `grep`, `find`, `diff` or `test`. Here the data exists, and hooks,
-/// mods and the image mapper learn of the failure from this field alone.
-fn return_code_interpretation(
-    interp: crate::command_semantics::CommandInterpretation,
-    exit_code: i32,
-) -> Option<String> {
-    interp.message.or_else(|| {
-        interp
-            .is_error
-            .then(|| format!("Command failed with exit code {exit_code}"))
-    })
 }
 
 /// Build the BashTool result `data` — claude-code 2.1.263 `BashTool` outputSchema
@@ -999,7 +997,7 @@ fn background_ends_with_final_response(ctx: &ToolUseContext) -> bool {
     ctx.agent_id.is_some() && !ctx.options.is_non_interactive_session
 }
 
-/// Build the SUCCESSFUL `tool_result` for a timed-out / interrupted Bash run,
+/// Build the `Ok` `tool_result` for a timed-out / interrupted Bash run,
 /// mirroring claude-code's interrupted shape (`BashTool.tsx` ~602-605 / 720):
 /// `interrupted: true`, `timed_out: true`, partial stdout normalized + truncated
 /// through the same pipeline as the success arm, and the
@@ -1149,7 +1147,7 @@ fn build_interrupted_result(
         model_content: Some(model_content.into()),
         new_messages: vec![],
         context_modifier: None,
-        is_error: false,
+        is_error: true,
         mcp_meta: None,
         subagent_hooks_fired: false,
     }
@@ -2909,6 +2907,7 @@ impl Tool for BashTool {
         result
             .at_pointer("/interrupted")
             .and_then(|value| value.as_bool())
+            .map(|_| tool_api::tool_result_media::shell_result_is_error(result))
     }
 
     fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
@@ -4609,34 +4608,39 @@ impl Tool for BashTool {
                             &cmd_str,
                             out.exit_code,
                         );
+                        let is_error = interp.is_error;
+                        // Image output: the binary's result data is the main
+                        // shape with `isImage: true`. `isImage` flags that
+                        // `stdout` CONTAINS the image (the data-URI) — the
+                        // result mapper (`hKn`, ported as the dispatch loop's
+                        // `bash_image_tool_result_blocks`) builds the
+                        // tool_result image block FROM `stdout`, with the
+                        // media type SNIFFED from the decoded bytes. The
+                        // image therefore reaches the model INSIDE the
+                        // tool_result content array — no injected message.
+                        let data = bash_result_data(
+                            &image_uri,
+                            &stderr_clean,
+                            false,
+                            true,
+                            interp
+                                .into_return_code_interpretation(out.exit_code)
+                                .as_deref(),
+                            crate::silent::is_silent_bash_command(&cmd_str),
+                            None,
+                            None,
+                            None,
+                            false,
+                        );
                         return Ok(ToolCallResult {
-                            // Image output: the binary's result data is the main
-                            // shape with `isImage: true`. `isImage` flags that
-                            // `stdout` CONTAINS the image (the data-URI) — the
-                            // result mapper (`hKn`, ported as the dispatch loop's
-                            // `bash_image_tool_result_blocks`) builds the
-                            // tool_result image block FROM `stdout`, with the
-                            // media type SNIFFED from the decoded bytes. The
-                            // image therefore reaches the model INSIDE the
-                            // tool_result content array — no injected message.
-                            data: bash_result_data(
-                                &image_uri,
-                                &stderr_clean,
-                                false,
-                                true,
-                                return_code_interpretation(interp, out.exit_code).as_deref(),
-                                crate::silent::is_silent_bash_command(&cmd_str),
-                                None,
-                                None,
-                                None,
-                                false,
-                            ),
-                            // Display-only (egress ignores it when content_blocks
-                            // is Some); claude's wire form has no text.
-                            model_content: Some("[Image content provided in tool result.]".into()),
+                            // For hooks and frames (egress ignores it when
+                            // content_blocks is Some); claude's wire form has
+                            // no text.
+                            model_content: Some(image_result_text(&data)),
+                            data,
                             new_messages: vec![],
                             context_modifier: None,
-                            is_error: false,
+                            is_error,
                             mcp_meta: None,
                             subagent_hooks_fired: false,
                         });
@@ -4759,11 +4763,11 @@ impl Tool for BashTool {
                         TOOL_NAME, &input,
                     )
                     .is_some();
-                let is_error = memory_worker && interp.is_error;
+                let is_error = interp.is_error;
                 // Every caller reads the exit code of a failed command, as in
                 // claude-code. Otherwise a failure that prints nothing reads
                 // `(Bash completed with no output)`, like a success.
-                let model_content = if interp.is_error {
+                let model_content = if is_error {
                     format!("Exit code {}\n{model_content}", out.exit_code)
                         .trim_end()
                         .to_owned()
@@ -4789,7 +4793,9 @@ impl Tool for BashTool {
                         &stderr_clean,
                         false,
                         false,
-                        return_code_interpretation(interp, out.exit_code).as_deref(),
+                        interp
+                            .into_return_code_interpretation(out.exit_code)
+                            .as_deref(),
                         crate::silent::is_silent_bash_command(&cmd_str),
                         None,
                         output_file.as_ref(),
@@ -5823,9 +5829,9 @@ mod tests {
             .call(source_json!({"command": "exit 7"}), use_ctx(), fresh_tx())
             .await
             .expect("non-zero exit is data, not Err");
-        // A non-zero exit is a SUCCESSFUL result (Ok data), not a hard error.
-        // claude-code surfaces no `exit_code`/`is_error` in result data — the
-        // failure rides via stderr, the model render, and the non-zero default
+        // A non-zero exit keeps its result data (Ok), but the result is an error.
+        // claude-code surfaces no `exit_code`/`is_error` in result data — there
+        // the failure rides via stderr and the non-zero default
         // `returnCodeInterpretation` ("Command failed with exit code N").
         assert!(data_value(&res.data)["stderr"]
             .as_str()
@@ -5840,7 +5846,8 @@ mod tests {
         assert!(data_value(&res.data).get("is_error").is_none());
         // The model reads the exit code first, like claude-code's error text.
         assert_eq!(model_text(&res.model_content), Some("Exit code 7\nboom"));
-        assert!(!res.is_error);
+        assert!(res.is_error, "hooks and the model get a failure");
+        assert_eq!(tool.map_result_is_error(&res.data), Some(true));
     }
 
     #[tokio::test]
@@ -5862,13 +5869,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_search_differs_from_one_without_matches() {
-        for (exit_code, stderr, text, interpretation) in [
-            (1, "", "", "No matches found"),
+        for (exit_code, stderr, text, interpretation, failed) in [
+            (1, "", "", "No matches found", false),
             (
                 2,
                 "grep: missing: No such file or directory\n",
                 "Exit code 2\ngrep: missing: No such file or directory",
                 "Command failed with exit code 2",
+                true,
             ),
         ] {
             let tool = BashTool::new(shell_test_ctx(ProcessOutput {
@@ -5890,6 +5898,8 @@ mod tests {
                 data_value(&res.data)["returnCodeInterpretation"],
                 interpretation
             );
+            assert_eq!(res.is_error, failed);
+            assert_eq!(tool.map_result_is_error(&res.data), Some(failed));
         }
     }
 
@@ -5949,8 +5959,8 @@ mod tests {
 
     #[tokio::test]
     async fn foreground_timed_out_returns_ok_interrupted_with_partial() {
-        // claude-code parity: a timeout is a SUCCESSFUL result carrying the
-        // partial output + `interrupted: true`, NOT a hard error.
+        // A timeout keeps its result data (Ok) with the partial output +
+        // `interrupted: true`, but the result is an error, as in claude-code.
         let out = ProcessOutput {
             stdout: "partial-out\n".into(),
             stderr: String::new(),
@@ -5978,6 +5988,8 @@ mod tests {
             "expected abort marker in stderr, got: {:?}",
             data_value(&res.data)["stderr"]
         );
+        assert!(res.is_error);
+        assert_eq!(tool.map_result_is_error(&res.data), Some(true));
     }
 
     #[tokio::test]
@@ -9132,6 +9144,36 @@ mod tests {
         // NO injected message — the image reaches the model inside the
         // tool_result content array, byte-faithful to the binary's `hKn`.
         assert!(res.new_messages.is_empty());
+        assert!(!res.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_picture_of_a_failed_command_is_a_failure_with_its_exit_code() {
+        let uri = format!("data:image/png;base64,{TINY_PNG_B64}");
+        let tool = BashTool::new(shell_test_ctx(ProcessOutput {
+            stdout: format!("{uri}\n"),
+            stderr: "2 plots are missing\n".into(),
+            exit_code: 3,
+            timed_out: false,
+        }));
+        let res = tool
+            .call(
+                source_json!({"command": "python plot.py"}),
+                use_ctx(),
+                fresh_tx(),
+            )
+            .await
+            .expect("ok");
+        assert_eq!(data_value(&res.data)["isImage"], true);
+        let text = "Exit code 3\n2 plots are missing";
+        assert_eq!(model_text(&res.model_content), Some(text));
+        assert_eq!(
+            tool.map_result_text(&res.data),
+            Some(Utf16JsonProjection::from(text))
+        );
+        // Hooks get a failure, but the API takes only text in an error.
+        assert!(res.is_error);
+        assert_eq!(tool.map_result_is_error(&res.data), Some(false));
     }
 
     #[tokio::test]

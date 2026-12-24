@@ -103,14 +103,13 @@ runner.run(user, session_id, Content::new("user").with_text(news.join("\n"))).aw
 ## 与 LingXi 的差别
 
 - `WebFetch` 默认不询问 Anthropic 某个网站能不能访问。那项服务会得知每个网站的域名，连不上它时什么网页都打不开。`check_domains()` 恢复 LingXi 的做法。
-- 命令失败时，结果标为失败。LingXi 只在文字开头写 `Exit code N`。
 - 沙箱设置里有拼错的名称时报错。LingXi 会忽略它，命令就不受限制了。
 - 没有带过来的提醒：读过的文件被别人改了，任务列表很久没有更新。
 - 没有带过来的工具：计划、子 agent、技能、MCP、定时任务、LSP、worktree、多媒体和电脑操作。DDK 有自己的子 agent、技能和 MCP。
 
 ## 引擎的来源
 
-`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `58be325efde0d6038cf662f848e745e5b01f3afc`。`crates/SOURCES` 列出每个文件和它的校验值：
+`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `d75441d601d1d3deb627508300fa137f9e82682b`。`crates/SOURCES` 列出每个文件和它的校验值：
 
 - `=`：与来源逐字节相同，共 458 个。四个工具 crate（`tools/file`、`tools/shell`、`tools/web`、`tools/task`）全部在其中，只有测试 `web_fetch_test.rs` 换了目录名。
 - `-`：有改动，共 150 个，第一行写着改了什么。绝大多数是模块清单和公用文件，去掉了这些工具用不到的部分，留下的代码不变。其余是把产品目录 `.lingxi` 换成 `.ddk`，以及一处 TLS 设置：写明使用哪个加密库，否则宿主带来第二个时程序会崩溃。

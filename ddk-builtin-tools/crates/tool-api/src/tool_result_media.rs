@@ -353,19 +353,42 @@ fn media_block(
     ])
 }
 
+/// What `returnCodeInterpretation` says of a shell command that failed, up to its
+/// exit code.
+pub const COMMAND_FAILED: &str = "Command failed with exit code ";
+
 /// The exit code of a shell command that failed. A `grep` without a match did
 /// not fail: its `returnCodeInterpretation` says something else.
 #[must_use]
 pub fn failed_exit_code(data: &Utf16JsonProjection) -> Option<&str> {
     data.string_at("/returnCodeInterpretation")?
-        .strip_prefix("Command failed with exit code ")
+        .strip_prefix(COMMAND_FAILED)
+}
+
+/// Whether the `tool_result` of a shell command is an error: the command was
+/// stopped or it failed. The API takes only text in an error, so a picture stays
+/// unmarked and the text before it tells the exit code.
+#[must_use]
+pub fn shell_result_is_error(data: &Utf16JsonProjection) -> bool {
+    let is_true = |pointer| data.at_pointer(pointer).and_then(JsonValueView::as_bool) == Some(true);
+    is_true("/interrupted") || (failed_exit_code(data).is_some() && !is_true("/isImage"))
+}
+
+/// The text of a failed command that printed a picture: its exit code and its error
+/// output. Claude Code has no picture then, only the error text.
+#[must_use]
+pub fn failed_picture_text(data: &Utf16JsonProjection) -> Option<String> {
+    let exit_code = failed_exit_code(data)?;
+    let stderr = data.string_at("/stderr").unwrap_or_default().trim();
+    let text = format!("Exit code {exit_code}\n{stderr}");
+    Some(text.trim_end().to_owned())
 }
 
 /// Claude's Bash `isImage` mapper: require a base64 data URI and sniff the
 /// decoded payload instead of trusting the URI's claimed media type.
 ///
-/// A picture says nothing about a command that failed, so its exit code and its
-/// error output come first. Claude Code has no picture then, only the error text.
+/// A picture says nothing about a command that failed, so [`failed_picture_text`]
+/// comes first.
 #[must_use]
 pub fn bash_image_content_blocks(data: &Utf16JsonProjection) -> Option<Vec<Utf16JsonProjection>> {
     use base64::Engine as _;
@@ -392,10 +415,8 @@ pub fn bash_image_content_blocks(data: &Utf16JsonProjection) -> Option<Vec<Utf16
         .ok()?;
     let media_type = crate::util::image_sniff::sniff_image_media_type(&bytes)?;
     let mut blocks = Vec::new();
-    if let Some(exit_code) = failed_exit_code(data) {
-        let stderr = data.string_at("/stderr").unwrap_or_default().trim();
-        let text = format!("Exit code {exit_code}\n{stderr}");
-        blocks.push(text_block(source_text_projection(text.trim_end())));
+    if let Some(text) = failed_picture_text(data) {
+        blocks.push(text_block(source_text_projection(&text)));
     }
     // Native Bash's data-URI mapper orders source fields differently from
     // the generic Read/MCP media mapping: type, media_type, then data.
@@ -531,6 +552,27 @@ mod tests {
             blocks[0].string_units("/text"),
             data.string_units("/0/text")
         );
+    }
+
+    #[test]
+    fn a_shell_result_is_an_error_when_the_command_failed_or_was_stopped() {
+        for (interpretation, interrupted, is_image, is_error) in [
+            (None, false, false, false),
+            (Some("No matches found"), false, false, false),
+            (Some("Command failed with exit code 3"), false, false, true),
+            (Some("Command failed with exit code 3"), false, true, false),
+            (None, true, false, true),
+        ] {
+            let mut data = json!({"interrupted": interrupted, "isImage": is_image});
+            if let Some(text) = interpretation {
+                data["returnCodeInterpretation"] = json!(text);
+            }
+            assert_eq!(
+                shell_result_is_error(&source_json_fixture(data.clone())),
+                is_error,
+                "{data}"
+            );
+        }
     }
 
     #[test]
