@@ -266,6 +266,27 @@ pub(crate) fn pattern_with_root(
     }
 }
 
+/// Where a rule's pattern looks for files, in lower case and without its wildcards.
+/// `None` for a pattern such as `.env`, which finds them in every folder.
+pub(crate) fn pattern_place(
+    pattern: &str,
+    source: PermissionRuleSource,
+    roots: &FsRoots,
+) -> Option<PathBuf> {
+    let (pattern, root) = pattern_with_root(pattern, source, roots);
+    let pattern = pattern.strip_suffix("/**").unwrap_or(&pattern);
+    if !pattern.trim_end_matches('/').contains('/') {
+        return None;
+    }
+    let root = root.unwrap_or_else(|| roots.cwd.clone());
+    let place = root.to_string_lossy().to_lowercase();
+    let names = pattern.split('/').filter(|name| !name.is_empty());
+    let fixed = names.take_while(|name| !name.contains(['*', '?', '[']));
+    Some(fixed.fold(place.into(), |place: PathBuf, name| {
+        place.join(name.to_lowercase())
+    }))
+}
+
 /// Resolve a permission pattern that may contain an isolated UTF-16 code unit.
 /// Well-formed strings use [`pattern_with_root`] unchanged. For an unpaired
 /// unit, apply the same slash-prefix operations directly to code units so the

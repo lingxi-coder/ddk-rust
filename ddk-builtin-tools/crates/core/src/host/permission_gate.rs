@@ -1184,7 +1184,8 @@ pub trait PermissionGate: Send + Sync {
     /// transient allow rules such as a prompt command's frontmatter
     /// `allowed-tools`. This is the live-policy seam used by embedded `!cmd``
     /// expansion: an unresolved `Ask` is returned as `Deny`, exactly as Claude
-    /// Code's prompt-shell path rejects every non-allow decision.
+    /// Code's prompt-shell path rejects every non-allow decision. `cwd` is the
+    /// folder in which the command starts.
     ///
     /// The default returns `None`, preserving gates that are only prompt
     /// transports or no-ops; callers then evaluate their construction-time
@@ -1195,8 +1196,9 @@ pub trait PermissionGate: Send + Sync {
         name: &str,
         input: &Utf16JsonProjection,
         transient_allow_rules: &[String],
+        cwd: &std::path::Path,
     ) -> Option<NonInteractivePermissionDecision> {
-        let _ = (name, input, transient_allow_rules);
+        let _ = (name, input, transient_allow_rules, cwd);
         None
     }
 

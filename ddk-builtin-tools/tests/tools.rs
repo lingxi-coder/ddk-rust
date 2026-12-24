@@ -335,6 +335,34 @@ async fn rules_decide_before_a_person_does() {
 }
 
 #[tokio::test]
+async fn accepted_edits_copy_no_denied_file() {
+    let desk = Desk::new();
+    desk.write("secrets/key.txt", "s3cret");
+    let tools = desk
+        .tools()
+        .permission_mode(PermissionMode::AcceptEdits)
+        .deny("Read(./secrets/**)")
+        .build()
+        .unwrap();
+    let work = Work::new(
+        &tools,
+        vec![
+            call("Bash", json!({"command": "touch made.txt"})),
+            call("Bash", json!({"command": "cp made.txt copy.txt"})),
+            call("Bash", json!({"command": "cp secrets/key.txt key.txt"})),
+            text("done"),
+        ],
+    )
+    .await;
+    let events = work.run("go").await;
+    assert!(events.iter().all(|event| event.actions.tool_confirmation.is_none()));
+    let answers = work.answers();
+    assert!(desk.root.join("copy.txt").exists(), "{answers:?}");
+    assert!(!desk.root.join("key.txt").exists(), "{answers:?}");
+    assert!(words(&answers[2]).contains("denied"), "{}", answers[2]);
+}
+
+#[tokio::test]
 async fn nobody_is_asked_when_the_mode_says_so() {
     let desk = Desk::new();
     for (mode, runs) in

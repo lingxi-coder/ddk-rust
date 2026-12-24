@@ -22,7 +22,7 @@ use lingxi_core::host::task_registry::TaskRegistryHandle;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use permission::PermissionMode;
 use sandbox::runtime_config::{Platform, SandboxRuntimeConfig};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use telemetry::AnalyticsBus;
 
@@ -379,11 +379,40 @@ impl BuiltinToolContext {
         cfg
     }
 
+    /// The root of the sandbox for an agent that runs its commands in `dir`, and what
+    /// the agent may use of it. Only a worktree of its own takes the place of the
+    /// session workspace: the model may name any other folder, such as `.git/hooks`.
+    #[must_use]
+    pub fn agent_sandbox_root(&self, dir: &Path) -> (PathBuf, sandbox::root::SandboxRootScope) {
+        use sandbox::root::SandboxRootScope::{Agent, AgentIn, Session};
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let folder = real(dir);
+        let session = real(&self.cwd());
+        let project = self.session_cwd.project_root();
+        let worktrees = real(&project.join(branding::DOT_DIR).join("worktrees"));
+        // DDK has no hooks that make worktrees.
+        let worktree = folder
+            .ancestors()
+            .find(|path| path.parent() == Some(&worktrees));
+        let root = worktree
+            .map(real)
+            // The session itself may be in a worktree.
+            .filter(|own| folder.starts_with(own) && !session.starts_with(own))
+            .unwrap_or(session);
+        if folder == root {
+            (root, Agent)
+        } else if folder.starts_with(&root) {
+            (root, AgentIn(folder))
+        } else {
+            (root, Session)
+        }
+    }
+
     /// [`Self::effective_sandbox_runtime`] for a command whose sandbox is
-    /// rooted at `root` — the agent's own directory (`isolation: "worktree"`
-    /// or an explicit `cwd`) or else the session workspace, never the host
-    /// process's cwd or the shell's current `cd`. Relative entries such as the
-    /// `.` seed resolve against `root`; see [`sandbox::root::rooted_at`].
+    /// rooted at `root` — an agent's own worktree or else the session workspace
+    /// (see [`Self::agent_sandbox_root`]), never the host process's cwd or the
+    /// shell's current `cd`. Relative entries such as the `.` seed resolve
+    /// against `root`; see [`sandbox::root::rooted_at`].
     /// Pass the same `root` as the `cwd` of [`crate::SandboxRunner::wrap`].
     #[must_use]
     pub fn sandbox_runtime_at(

@@ -486,7 +486,8 @@ async fn transient_skill_checks_share_the_live_directory_and_coordinates() {
         gate.check_noninteractive_with_allow_rules(
             "Bash",
             &input(serde_json::json!({"command":"cat /new/secret.txt"})),
-            &["Bash".into()]
+            &["Bash".into()],
+            "/new".as_ref(),
         ),
         Some(lingxi_core::host::permission_gate::NonInteractivePermissionDecision::Deny { .. })
     ));

@@ -67,7 +67,7 @@ use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 #[cfg(test)]
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Live model/provider inputs read by the auto-mode permission gate.
@@ -1160,34 +1160,39 @@ impl PolicyPermissionGate {
         Arc::clone(&self.shell_cwd)
     }
 
-    /// Where the next command of the shells starts, unless in the original cwd.
+    /// Where the next command of the shells starts.
     fn shell_cwd(&self) -> Option<PathBuf> {
         let cell = self.shell_cwd.get()?;
         let cwd = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // The shells leave a folder that is gone.
-        let cwd = cwd.is_dir().then_some(cwd)?;
-        // They know it without symbolic links, the rules begin at the cwd as given.
-        let original = &self.policy.roots.as_ref()?.cwd;
-        let real = std::fs::canonicalize(original).ok();
-        match real.and_then(|real| cwd.strip_prefix(real).ok()) {
-            Some(below) if below.as_os_str().is_empty() => None,
-            Some(below) => Some(original.join(below)),
-            None => Some(cwd),
-        }
+        cwd.is_dir().then_some(cwd)
     }
 
-    /// Tell `policy` in which folder a command of the tool `name` starts.
+    /// Tell `policy` in which folder a command of the tool `name` starts, unless in the
+    /// original cwd.
     fn with_command_cwd(
         &self,
         mut policy: PermissionPolicy,
         name: &str,
         folded: &FoldedPermissionContext,
     ) -> PermissionPolicy {
-        policy.agent_cwd.clone_from(&folded.cwd);
-        // Not for a Monitor, which starts in the folder of the session.
-        if folded.cwd.is_none() && crate::shell_command::is_shell_tool(name) {
-            policy.shell_cwd = self.shell_cwd();
-        }
+        let cwd = match &folded.cwd {
+            Some(cwd) => Some(cwd.clone()),
+            // Not for a Monitor, which starts in the folder of the session.
+            None if crate::shell_command::is_shell_tool(name) => self.shell_cwd(),
+            None => None,
+        };
+        let (Some(cwd), Some(roots)) = (cwd, &policy.roots) else {
+            return policy;
+        };
+        // The rules begin at the cwd as given, whatever the way to the folder is.
+        let original = &roots.cwd;
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        policy.shell_cwd = match real(&cwd).strip_prefix(real(original)) {
+            Ok(below) if below.as_os_str().is_empty() => None,
+            Ok(below) => Some(original.join(below)),
+            Err(_) => Some(cwd),
+        };
         policy
     }
 
@@ -3562,18 +3567,17 @@ impl PermissionGate for PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         transient_allow_rules: &[String],
+        cwd: &std::path::Path,
     ) -> Option<lingxi_core::host::permission_gate::NonInteractivePermissionDecision> {
         use lingxi_core::host::permission_gate::NonInteractivePermissionDecision;
 
         let mode = self.effective_mode_for_tool(name);
-        let roots = self.policy.roots.as_ref();
         let folded = FoldedPermissionContext {
             allow_command_rules: transient_allow_rules
                 .iter()
                 .map(|spec| Utf16JsonProjection::from(spec.as_str()))
                 .collect(),
-            // The commands of a prompt do not start where the shells are.
-            cwd: roots.map(|roots| roots.cwd.clone()),
+            cwd: Some(cwd.to_path_buf()),
             ..Default::default()
         };
         let result =

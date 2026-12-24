@@ -649,13 +649,10 @@ pub struct PermissionPolicy {
     /// matched by exact tool name); production sets this via [`Self::with_roots`]
     /// so `Edit(src/**)` / `Read(./secrets/**)` match the input path.
     pub roots: Option<FsRoots>,
-    /// Where the next command of the session's shells starts: a `cd` of an earlier
-    /// command lasts. The gate sets it for each check; `None` is the cwd of
-    /// [`Self::roots`].
+    /// Where a shell command starts: a `cd` of an earlier command lasts, and an agent
+    /// may have a folder of its own. The gate sets it for each check; `None` is the
+    /// cwd of [`Self::roots`].
     pub(crate) shell_cwd: Option<PathBuf>,
-    /// The folder of its own in which the calling agent runs commands. The gate
-    /// sets it for each check.
-    pub(crate) agent_cwd: Option<PathBuf>,
     /// Physical names already reached by non-allow rooted patterns. Native
     /// keeps these for the session, so retargeting a symlink cannot revoke a
     /// restriction on its previous landing. Live overlays share this cache.
@@ -907,7 +904,6 @@ impl PermissionPolicy {
             remote_mcp_server_policy_bypass_exempt: false,
             roots: None,
             shell_cwd: None,
-            agent_cwd: None,
             physical_permission_patterns: Default::default(),
             stripped_dangerous: Vec::new(),
             stripped_positions: Vec::new(),
@@ -1051,18 +1047,27 @@ impl PermissionPolicy {
             return parse.invalid_reason.map(ask_powershell_invalid_parse);
         }
         let is_windows = cfg!(target_os = "windows");
-        let targets = self.shell_deny_roots(roots).into_iter().flat_map(|start| {
-            crate::powershell_containment::ps_deny_targets(&parse.statements, &start, is_windows)
-        });
-        let sources = SOURCES_BY_PRIORITY;
-        let deny = self
-            .path_targets_deny(&sources, "PowerShell", command, roots, targets)
-            // The programs it starts, such as `grep`.
-            .or_else(|| self.command_path_deny(&sources, "PowerShell", command, roots));
+        let (start, additional) = self.shell_roots(roots);
+        // For the programs it starts, such as `grep`.
+        let bash = crate::powershell_containment::ps_as_bash(&parse.statements, is_windows);
+        let mut targets = Vec::new();
+        for start in self.shell_deny_roots(roots) {
+            targets.extend(crate::powershell_containment::ps_deny_targets(
+                &parse.statements,
+                &start,
+                is_windows,
+            ));
+            targets.extend(crate::command_path_containment::command_path_deny_targets(
+                &bash,
+                &start,
+                &additional,
+            ));
+        }
+        let deny =
+            self.path_targets_deny(&SOURCES_BY_PRIORITY, "PowerShell", command, roots, &targets);
         if deny.is_some() {
             return deny;
         }
-        let (start, additional) = self.shell_roots(roots);
         let ctx = crate::powershell_containment::PsCtx {
             roots: &start,
             additional: &additional,
@@ -1134,7 +1139,23 @@ impl PermissionPolicy {
             // Strictly gated on `mode == AcceptEdits`, so default/plan are
             // unaffected.
             crate::powershell_containment::PsContainmentResult::Passthrough => {
+                let ask =
+                    crate::command_path_containment::check_command_path_containment_with_read_denies(
+                        &bash,
+                        &start,
+                        &additional,
+                        self.block_reads_outside_working_directories
+                            .then(|| self.read_block_working_dirs(roots))
+                            .as_deref(),
+                        self.native_read_deny_rules_active(),
+                    );
+                if let Some(ask) = ask {
+                    return Some(ask_path_constraint("PowerShell", ask));
+                }
                 if mode == PermissionMode::AcceptEdits {
+                    if self.copies_denied_files(&targets, roots) {
+                        return Some(ask_with_mode(mode, "PowerShell", None));
+                    }
                     match crate::powershell_containment::ps_accept_edits_validate(
                         &parse.statements,
                         &parse.variables,
@@ -1224,8 +1245,7 @@ impl PermissionPolicy {
     /// claude-code takes a rule such as `Read(./secrets/**)` relative to the folder
     /// in which the command starts, and the port relative to the original one.
     fn shell_deny_roots(&self, roots: &FsRoots) -> Vec<FsRoots> {
-        let started = self.shell_cwd.as_ref().or(self.agent_cwd.as_ref());
-        let started = started.filter(|cwd| **cwd != roots.cwd);
+        let started = self.shell_cwd.as_ref().filter(|cwd| **cwd != roots.cwd);
         let mut all: Vec<_> = started
             .map(|cwd| FsRoots {
                 cwd: cwd.clone(),
@@ -2378,7 +2398,6 @@ impl PermissionPolicy {
             remote_mcp_server_policy_bypass_exempt: self.remote_mcp_server_policy_bypass_exempt,
             roots: self.roots.clone(),
             shell_cwd: self.shell_cwd.clone(),
-            agent_cwd: self.agent_cwd.clone(),
             physical_permission_patterns: self.physical_permission_patterns.clone(),
             stripped_dangerous: self.stripped_dangerous.clone(),
             stripped_positions: self.stripped_positions.clone(),
@@ -3996,7 +4015,7 @@ impl PermissionPolicy {
     /// - `Some(Allow(mode=AcceptEdits))` when EVERY subcommand's base command is
     ///   in [`ACCEPT_EDITS_ALLOWED_COMMANDS`], every `sed` subcommand is
     ///   [`crate::sed_validation::SedVerdict::Safe`] AND no protected file is
-    ///   written ([`Self::writes_no_protected_file`]);
+    ///   written ([`Self::touches_no_protected_file`]);
     /// - `Some(Ask(Other))` when a `sed` subcommand is otherwise on the
     ///   allowlist BUT its verdict is `Unsafe` (the byte-locked sed ask, 1:1 with
     ///   TS `checkSedConstraints` returning `behavior: 'ask'` ahead of the mode
@@ -4047,26 +4066,58 @@ impl PermissionPolicy {
         let all_allowed = subs.iter().all(|sub| {
             base_command(sub).is_some_and(|base| ACCEPT_EDITS_ALLOWED_COMMANDS.contains(&base))
         });
-        if all_allowed && self.writes_no_protected_file(command, roots) {
+        if all_allowed && self.touches_no_protected_file(command, roots) {
             Some(allow_with_mode(PermissionMode::AcceptEdits))
         } else {
             None
         }
     }
 
-    /// Whether `AcceptEdits` may allow the writes of a command: as for an editor tool,
-    /// it must ask about `.git`, `.bashrc` and other protected files (claude-code
+    /// Whether `AcceptEdits` may allow what a command does to files. As for an editor
+    /// tool, it must ask about `.git`, `.bashrc` and other protected files (claude-code
     /// checks them in `isPathAllowed`).
-    fn writes_no_protected_file(&self, command: &str, roots: &FsRoots) -> bool {
+    fn touches_no_protected_file(&self, command: &str, roots: &FsRoots) -> bool {
         let (start, additional) = self.shell_roots(roots);
-        crate::command_path_containment::command_path_deny_targets(command, &start, &additional)
-            .into_iter()
-            .filter(|target| target.is_write)
-            .map(|target| target.resolved)
-            .chain(crate::path_constraints::write_redirect_targets(
-                command, &start,
-            ))
-            .all(|path| check_path_safety_for_auto_edit(&path, roots) == AutoEditSafety::Safe)
+        let targets = crate::command_path_containment::command_path_deny_targets(
+            command,
+            &start,
+            &additional,
+        );
+        !self.copies_denied_files(&targets, roots)
+            && targets
+                .into_iter()
+                .filter(|target| target.is_write)
+                .map(|target| target.resolved)
+                .chain(crate::path_constraints::write_redirect_targets(
+                    command, &start,
+                ))
+                .all(|path| check_path_safety_for_auto_edit(&path, roots) == AutoEditSafety::Safe)
+    }
+
+    /// Whether a folder is copied or moved in which a rule denies reading a file. The
+    /// rule names the place of that file, so it would not hold where the file gets.
+    fn copies_denied_files(
+        &self,
+        targets: &[crate::command_path_containment::CommandPathTarget],
+        roots: &FsRoots,
+    ) -> bool {
+        let places: Vec<_> = self
+            .deny_rules
+            .values()
+            .flatten()
+            .filter(|rule| rule.value.tool_name == "Read")
+            .filter_map(|rule| {
+                let pattern = rule.value.rule_content_text()?;
+                crate::filesystem::pattern_place(pattern, rule.source, roots)
+            })
+            .collect();
+        targets
+            .iter()
+            .filter(|target| target.is_copied)
+            .any(|target| {
+                let folder = target.resolved.to_lowercase();
+                places.iter().any(|place| place.starts_with(&folder))
+            })
     }
 
     /// General sed-constraints ASK (claude-code `checkSedConstraints`, TS step
@@ -4351,7 +4402,8 @@ impl PermissionPolicy {
         let targets = self.shell_deny_roots(roots).into_iter().flat_map(|start| {
             crate::command_path_containment::command_path_deny_targets(command, &start, &additional)
         });
-        self.path_targets_deny(sources, tool_name, command, roots, targets)
+        let targets: Vec<_> = targets.collect();
+        self.path_targets_deny(sources, tool_name, command, roots, &targets)
     }
 
     /// The walk of the `Read` and `Edit` deny rules over the files of a shell command.
@@ -4361,14 +4413,14 @@ impl PermissionPolicy {
         tool_name: &str,
         command: &str,
         roots: &FsRoots,
-        targets: impl Iterator<Item = crate::command_path_containment::CommandPathTarget>,
+        targets: &[crate::command_path_containment::CommandPathTarget],
     ) -> Option<PermissionResult> {
         for target in targets {
             let rule_tool = if target.is_write { "Edit" } else { "Read" };
             let paths = if target.unresolved_cwd {
                 self.unknown_cwd_read_candidates(&target.resolved, sources, roots)
             } else {
-                vec![target.resolved]
+                vec![target.resolved.clone()]
             };
             for path in paths {
                 for src in sources {
@@ -4856,7 +4908,7 @@ impl PermissionPolicy {
                     && self
                         .roots
                         .as_ref()
-                        .is_none_or(|roots| self.writes_no_protected_file(sub, roots)))
+                        .is_none_or(|roots| self.touches_no_protected_file(sub, roots)))
         });
         if all_allowed {
             Some(allow_compound())

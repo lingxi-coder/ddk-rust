@@ -16,6 +16,7 @@ permission = { path = "../permission" }
 # introduces no dependency cycle.
 sandbox-runtime = { path = "../../../ddk-sandbox/crates/sandbox-runtime", default-features = false }
 branding.workspace = true
+regex = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

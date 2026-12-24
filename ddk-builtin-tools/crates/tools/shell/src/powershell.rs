@@ -450,10 +450,9 @@ impl Tool for PowerShellTool {
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
         let (workspace, cwd) = self.shell.command_cwd(&ctx, run_bg)?;
-        // A worktree-isolated or explicit-`cwd` agent runs in, and is
-        // sandboxed to, its own directory — the same contract as Bash.
+        // Rooted at the agent's own worktree or the session workspace, like Bash.
         let (sandbox_root, sandbox_scope) = match &ctx.cwd {
-            Some(dir) => (dir.clone(), sandbox::root::SandboxRootScope::Agent),
+            Some(dir) => self.ctx.agent_sandbox_root(dir),
             None => (workspace.clone(), sandbox::root::SandboxRootScope::Session),
         };
         let decision = should_use_sandbox(
@@ -502,7 +501,6 @@ impl Tool for PowerShellTool {
                     PWSH_FLAGS.join(" "),
                     quote(&script)
                 );
-                // Rooted at the session's or the agent's directory, like Bash.
                 let rooted_runtime = self.ctx.sandbox_runtime_at(&sandbox_root, sandbox_scope);
                 let command = match runner
                     .wrap(

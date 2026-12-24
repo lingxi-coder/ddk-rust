@@ -3964,6 +3964,7 @@ dependencies = [
  "core 0.12.0",
  "mobile-linux-api",
  "permission",
+ "regex",
  "sandbox-runtime",
  "serde",
  "serde_json",

@@ -1,4 +1,4 @@
-# LingXi harness-runtime 4d8f83063c1d91036b9d9d8afec812f7878bf647
+# LingXi harness-runtime e6c44cf7548cf6489a2dd1bf77891d24e67c86fb
 # `=` is byte for byte the same file, `-` is a reduced one, `+` is written for DDK. The sums are
 # SHA-256 of the files here.
 = 7268c57af07bdc1ec59869210a8156c04433f8fc4fc14d92a025f1dc1ee4506c crates/branding/Cargo.toml
@@ -78,13 +78,13 @@
 = 8a81aed7077d79f09bf096a38c2e7a4a07eb70d0235333939df472307d5daa8e crates/permission/src/bash_security.rs
 = 10fe0263c4004c77a9acf6e9da8ed4c3bef1deb9416e806803dff7ce8095e6c0 crates/permission/src/bash_tree_sitter.rs
 = 80eead16613ca86925f4d68b89d01dcb28b35cdf2e13d134f8e10cbbe009b2e7 crates/permission/src/cli_mode.rs
-= fbf6cbd11e8f4b125c4bd3d58bccbe187427e2cc4f497610d0565442338b749d crates/permission/src/command_path_containment.rs
+= 59a52d81d7f62dfcb4652e3471311809dd05fd70a9486370c515de72185f31ef crates/permission/src/command_path_containment.rs
 = ba5baa82b3353891393892d8beeaba9a8fa6c6af305316879a1fd842fad2d9b1 crates/permission/src/dangerous_patterns.rs
 = fa12cfe3acba2ef2ac1833136a4d756a9f51aadbefbce46f57a73fda58718914 crates/permission/src/dangerous_perms.rs
 = 2becb66f3cf94274b5545221f4d12b205c5d25147c3648e7b8bf489c15e9095e crates/permission/src/dangerous_removal.rs
 = 984e1477a6e918a8adbe04aa87c8ae368fa6c017d058ab12003544cb6351bb50 crates/permission/src/defaults_per_tool.rs
 = 61dbdc9d221b6ef65b341adf942da658582e3a5ce0a60ba9e951d4f36be7e0a9 crates/permission/src/denial_tracking.rs
-= 898cfbf7e9d23df344d77b0d25714850accdf0c67e7502850f536b569d55c05b crates/permission/src/filesystem.rs
+= 3df99b83218b88c458440c4f6eec24b1e920841bcda85861868084f46aa1dfc0 crates/permission/src/filesystem.rs
 = f3c49fc0e88cf1b10a84b403535718b838f6f503c3f6133afbab5355f6c9efa5 crates/permission/src/gate.rs
 = c5eec56c37015eac38481de50c55893b9efe5e821fec7657aafbee1c7fa791d4 crates/permission/src/git_bare_repo.rs
 = 8ba0a28a6d4b10e59b3fdd71db9c286052d5696a72fd66cd5353d77eea7a0d24 crates/permission/src/handback_review.rs
@@ -98,11 +98,11 @@
 = ef2f66069815da42d22127eb4da7fb57af62957900f1d12246da50964476202b crates/permission/src/model_path.rs
 = fa817e532e232282e08737987fe8d5ecb9f7487d9ba8ba24452bf9ce87d70c68 crates/permission/src/monitor_url.rs
 = 58d642ed0184b4ef4d2e695e20e079bbe3815f4608ea00bcd13605ccc565ac30 crates/permission/src/path_constraints.rs
-= 9f4d8880f2cf456cccd2efb1f5e37032c1e6c3caf39fffb187f1bab2b38fd8d3 crates/permission/src/policy.rs
-= 2d50ffc2292892994ba22e5ee4a55bead2f6daf2878e90acd4c1f16d769c07ad crates/permission/src/policy_gate.rs
+= 6603ca61a285103a8ae82b1bff6689923ea231953468a4787578302c2540068b crates/permission/src/policy.rs
+= 28126ddacdb38c2c749a489199e88d06d1b0613697ba97a071772bcaba688624 crates/permission/src/policy_gate.rs
 = 3726d9dd480ffa8ea23ebc178c586053294d1feec8c6e37c0b5b11a034c9d2db crates/permission/src/policy_subcommand_results_test.rs
-= 605f263dfbb38c0918682ba2c5e49bab48b1dde6b92c356f90d30f461b715c62 crates/permission/src/powershell_containment.rs
-= 5074cf7c9a8577e8bde0fe1b4a8e10778e14ac200dd92140552f9007bbcf4335 crates/permission/src/powershell_containment_test.rs
+= 66ee73e465a0562739fabe8717c9b46da84bb91aec79f56eb26f79d40c41ad1d crates/permission/src/powershell_containment.rs
+= f440aecede704ea28a616a5912605442d5738f107fc17de6e079c1162b98753d crates/permission/src/powershell_containment_test.rs
 = d8646150604d329eb75eb7814e2938b47c59b30e05fdcc9b5aee04c5e351edb2 crates/permission/src/powershell_parse.ps1
 = 12311466aba7a7666f7d5c7a35964cc5e3a7b5fd2391a31a8a1d0e8e9b42e91c crates/permission/src/powershell_parse.rs
 = bc66db994f46f01dba8568b9f671b5f614b49bd12bba1d1191b57155d668f967 crates/permission/src/powershell_parse_test.rs
@@ -133,7 +133,7 @@
 = 07063523ce4352df697cfa6decaebd90f0f30f03142f244277777fd370d97bd9 crates/permission/tests/prompting_gate_policy_seam_test.rs
 = 18103656144a9409751da0848075172eed97318529ce846df0c362d16a4743ce crates/permission/tests/prompting_gate_telemetry_test.rs
 = 382f34d022370ced6bd4911bffac9311055134bc580bddc0c908b485764ae22c crates/permission/tests/prompting_gate_upcast_test.rs
-= c9e422195c829cfd2e542ff58be2c28fbf8315136ce454e91b8bb56b55dbeb33 crates/permission/tests/shell_files.rs
+= b88a19a82e14a24b754766515755006273cb57372984a8bb1d4bd195527e9289 crates/permission/tests/shell_files.rs
 = a2d7439a42352f0f609189398c9315520bbb97fc4c57c72769358b0cd6b72cfe crates/permission/tests/fixtures/permission_ask_2_1_318.json
 = 714f83c370a3550edb2c67b9abb307a8461c7ffb364c3eb37db710f206574448 crates/permission/tests/fixtures/permission_classifier_2_1_318.json
 = 95ad83be3f7face9b337bd9d2afe43315d8d8e8405af0e82c11b6253ad42f1f2 crates/permission/tests/fixtures/permission_guards_2_1_318.json
@@ -183,7 +183,7 @@
 = 345184449517bd13e9152b3eeaf3e8db1c5ed84487b56f7723fc78db0fb7eebc crates/sandbox/src/path_pattern.rs
 = e94f96a1d0d4ebf0bef3de9b7e565613cbb6deafe5c44e2a9e8598f60ae10b5d crates/sandbox/src/policy.rs
 = fea163a7d281bc6e580fbc0765e0c65cd0bf61c87af03d0218ab01812e91ac69 crates/sandbox/src/policy_convert.rs
-= e9881097bb2f85a41598cf02c4ffc1eff6fa043cbb7b5d0af29f7357c3ddf94e crates/sandbox/src/root.rs
+= a4e2b8774346f6eea2f382f0f9143a9c6ad918a9b99365a80185d32bf5ad85af crates/sandbox/src/root.rs
 = 90ea097e9b535497cdc274af095aaf4eb267b9605e50c83008f130056e3554b0 crates/sandbox/src/runtime_config.rs
 = 0901796892504a7f0d4c4772467de20704a4178ba1007b695cb014b294d6620e crates/sandbox/src/violation_store.rs
 = b2f15c4031c0da106b8138ad86bb3c2613339bbabf22c5db723244840eb96365 crates/sandbox/src/wrap.rs
@@ -237,7 +237,7 @@
 = a234966e6df3dd6cd65e31cff7164164bfba5cd2b6810f37f7ed0f97e50a74ea crates/tool-api/src/progress.rs
 = 031473067dda8ac2b8256f393cf3976b5f62d4fc765b0e601aeca278f6155b69 crates/tool-api/src/read_context_room.rs
 = d3fcb39c9245ef644526ae0ad247fa13d6635ce047afbe8274f6e50161980b78 crates/tool-api/src/read_file_state.rs
-= c238d48b69348fbe3d7391a587204b8f341ba3979443f75886e505f2aeffe9b7 crates/tool-api/src/sandbox_runner.rs
+= 6b59679d9550eca9bb19a12c7181e4b1607b58d8fb938b05580546f2c85a1481 crates/tool-api/src/sandbox_runner.rs
 = d9e53814f7c3bb81cbe1c131f78513ab362f37e17cd3e36670be09ae47820d16 crates/tool-api/src/session_cwd.rs
 = b4796221d3da266febe40cbecf5885fd7304c04a39dd87e7d32db65817d65019 crates/tool-api/src/session_tool_policy.rs
 = 8a85007521e30bcdba089d2391b517a073fc534cc76d2620d31f421e47307663 crates/tool-api/src/todo_tools_gate.rs
@@ -320,10 +320,10 @@
 = af05d586509c17dfd7602404ba1970178f1df1a7e0921fc81d28e75e94f0a130 crates/tools/file/tests/filesystem_utf16_322.rs
 = b0e43730ca49da038176db253f624f046247e122bf7aead6ca055cd554516f3e crates/tools/file/tests/read_token_counter_322.rs
 = 4759141deb09152fc29f5cf830d87180125c8076d8d8322243e76280f35f8913 crates/tools/file/tests/tool_prompts_319.rs
-= b838d63ce457e68b83006feeb998bcd19ff14c9821fb126a22942a9f4a31ef1a crates/tools/shell/src/bash.rs
+= 0eb72b87821e56c34ab79576f3cbb653fd365f3fc77a52f7cbece250428f2ce9 crates/tools/shell/src/bash.rs
 = 878e9c3df5b179184c7fa4e9dad3bc9212acc05d39a6398120f5a3d884a4dc76 crates/tools/shell/src/bash_edit_diff.rs
 = e378f8ee14b00c960340906667b2518a28d32ca0bc3cc2fac7b4419310ba464d crates/tools/shell/src/lib.rs
-= 013aa127f29a2d03c24c5c6c565bbaeb5ebcb85b1f19f9b0949138505430b816 crates/tools/shell/src/powershell.rs
+= 44fc0c4da0952de720d4f2ccc5d3bc279173de2fa30c368d43c988e95f283d5e crates/tools/shell/src/powershell.rs
 = 673b0421688bdd73abbb16c5088c7a0ec83d43fffd7ebcbe1a099bd28a4a0e30 crates/tools/shell/src/powershell_semantics.rs
 = bc254b08296ec4cfb239061aa6066691f08533b1e2a5e06c1398b22f19d89603 crates/tools/shell/src/prompt.rs
 = 4f5c0d9d50ab498d3cdb28c3d9fba4ec1f83eac13265231ff15d026971d09957 crates/tools/shell/src/read_only.rs
@@ -340,7 +340,7 @@
 = 03a0ae6fc7d9cc2511f40ea159343ca85aeabdf22c202d27c455a992778abdea crates/tools/shell/tests/oracle/background-timeout-2.1.286.mjs
 = e04edd3d4e6ba7f38fccbb9314322814dfe5b99d09f5a1a20fe8daf0544156f7 crates/tools/task/Cargo.toml
 = 49e69fdc14d545afc607d4749e4d225f6cf5da0b0fc69a350e5fcd06f3e3e65e crates/tools/task/src/lib.rs
-= d5c9cadc27240e844df76cf839fa5d5ff3cb0613b5577d2416a63e0daae4e212 crates/tools/task/src/monitor.rs
+= 6ab0f149649b9836e68a958d449b35cdb92f012a5b2b09d8f0dcd065d12e6ca1 crates/tools/task/src/monitor.rs
 = 8bf85733f7bd4a95609f8bf9e37c83561e3784a7bbc4058f989414a6d0374485 crates/tools/task/src/monitor_schema.rs
 = f65b784aba2d30f6a1a771bee83a54261f53eef52efdefa82c1c95865e9bbfec crates/tools/task/src/reminder.rs
 = 73be246ac348e0e25adb38e74517d13c772e08c5d8c0cf9670ed82ad35c54f02 crates/tools/task/src/task.rs
@@ -483,7 +483,7 @@
 - 2aaa5ad2b41a223f51b2a608ae6f489eaa77d2b4d768e459358e1b1ca36c87e2 crates/core/src/host/model_capabilities.rs
 - e537f861f230b8341cec3140cc0ca157a516dfde4a27acb4819c7be97e58bfc2 crates/core/src/host/observer_pairing.rs
 - 7af923016107b825504b090fd38b5e2765834667cbdffd4d5f3e50969b5ca1c6 crates/core/src/host/orchestrator.rs
-- 9eb71b6c903e6f76e167d77599e5431e894b71b6cc7881fcd2383c01bf9bc0ec crates/core/src/host/permission_gate.rs
+- 743456a1cb1db04fc03dedd11d761d06ac67a56699f466e036f61fe7394a1068 crates/core/src/host/permission_gate.rs
 - 8f35ab20f336fc2c386f2fc43cc89415e5ccd6f9d972d28c972492463404ae59 crates/core/src/host/prompt_policy.rs
 - abc68dd67897ec6e4778509cd06e24c2d14f5b82100b57c76347a9f9df8c291c crates/core/src/host/prompting_gate.rs
 - 7cc080dd84845089ab59a4064ed0aef7fd5b2eab72cfb37943366bf90f8497fa crates/core/src/host/session_context.rs
@@ -542,9 +542,9 @@
 - be691568bb44837d135af87ddb58e25b5b20d79d748c5c5ead575bf27c5a8e4f crates/permission/src/auto_edit_safety.rs
 - 9115617e8f8a502f07ca3add3ab339a0c6ca01f5aecc0029519cd01345da4548 crates/permission/src/classifier.rs
 - 0701abe7af2d413c61336427f8d95abc9b651bd258bc915b2b237c39c94cb621 crates/permission/src/lib.rs
-- 826eeead01be2487a02ffb0358778752a33825b919e7a04de6b17c00d05957ad crates/permission/src/policy_gate_test.rs
+- 9116b5997166818babb0a1b677c2a54a4f11fdd56bb7a4721b64ac14fef98115 crates/permission/src/policy_gate_test.rs
 - 10f8168889893a485bcb6e26a8e1c280b2a20c4758f8f3052e76ffa6b8fadb1a crates/permission/src/policy_test.rs
-- 9b015ca10fc5b199fea6204c2733ed5957976519907d995ceec8164a75b34bf8 crates/permission/tests/full_review_regressions.rs
+- 0086ee2a33a0bd89b3748a23b8ccdd8e3847b24b64148c8fd0d177679b3a02ba crates/permission/tests/full_review_regressions.rs
 - 2400a3b31f30fba6849aeec8e6d2aad4dfd0c7ee4541c6424d1854520c085eae crates/platforms/common/Cargo.toml
 - 0e6b6dc07bc3e1a67e6af1dc639c660ec39cbfc7c9d5577c42c7aaa2db6b7adb crates/platforms/common/src/lib.rs
 - acb9e00723a8faeedfb1ed00a475103844dc68617fbf670bf0257605a217eea8 crates/platforms/common/src/runtime.rs
@@ -554,7 +554,7 @@
 - f7052e7cb15432585ab81a9f016a2bae9b7b531d31554bdc7b6a135dc8d17aa8 crates/runtime/Cargo.toml
 - 3853f6e445ddd10f4c1aa25e55bb96e73e81b421f6c0deadc915cbaee0762f00 crates/runtime/src/lib.rs
 - df8d8a09c850e4ec92301d9fba98defb45d8497d3146c1d547e3e09c79ef6b81 crates/runtime/src/desktop/mod.rs
-- 74a1d15223b8ea1dd7c0b20e1dd3947f773e88302c831b5e7cd26b638514cd0c crates/sandbox/Cargo.toml
+- 1a1e4acc761a4c96dff0f350e4694ecd85274a80ab92f2ea7276f1231ba86888 crates/sandbox/Cargo.toml
 - 98a2646298c895f64b198b09b66674c6a03d28b707f3b7c3f60f85110f475c41 crates/sandbox/src/lib.rs
 - fe218cb638f9f2fb10a67edd94ebac9322089c60c9e20c2cf40732e112b5d11f crates/session/Cargo.toml
 - d9b2db1b2ab3066f4925d83e96f9bb163f63aceff6f60d9089418d33ab34f0fb crates/session/src/lib.rs
@@ -598,12 +598,12 @@
 - a4df8626be7b0ce638ac3200191b155e73560568ea22c7f27cfa0737fc8ed915 crates/test-harness/src/mocks/mock_http.rs
 - 7426b6f41cb0f1c715e371bc723d8d0c5f80a364d0cf790dc207107dc5c20714 crates/test-harness/src/mocks/mod.rs
 - ec07fb076fe973b346891076587d79ab8856909d8fddae053ed0c476b2d67b4c crates/tool-api/Cargo.toml
-- 7c1b50e96309f90d225f76922062499e0cd59904f513e41317a81be9df68715c crates/tool-api/src/builtin_context.rs
+- 6ea693eed7fb1d2e75092fae73f8f9dc5af354825a000daa050151f76b11b2bb crates/tool-api/src/builtin_context.rs
 - ac2334d595804832b2705f60fa9f3a36474f1f4c71d2c769203e9ec1546838ce crates/tool-api/src/context.rs
 - 9ffb9855f5e3b71bb7b97726a0544138d3c22c01c27071b79630d73539cbc2e2 crates/tool-api/src/defer.rs
 - 09e5c4cf47ee69567c7f929dfcacf5eae1fa1d0dfc6c47e71c812de9ab20eb46 crates/tool-api/src/lib.rs
 - 9339b526bd6a37c29e9d4df61a881cd64c1767a4e37c522b9934850474a92de0 crates/tool-api/src/registry.rs
-- a476c3af990dbffda0acf7ea9d4b804d57eaad5e8b37a7c4376f67dbd0960f2e crates/tool-api/src/test_support.rs
+- 3b82c57460f5175dd1b7be20d9c157c178e4ac10a7dec1abd849f58efcd26bbb crates/tool-api/src/test_support.rs
 - 0cc20cf640be447497c3e9f37665393183c3cd32db849f5f3294a15179dd56f9 crates/tool-api/src/tool_invoker_impl.rs
 - 76a04c5938927879a87e3a19055c17faecdb12f3c4bbc27ff268af2d80f05a7f crates/tool-api/src/tool_trait.rs
 - 8af90ba5984d5dd2423f677ea7bc8aab5c1703380d390e6588377ac4dd86da5b crates/tool-api/src/wire.rs

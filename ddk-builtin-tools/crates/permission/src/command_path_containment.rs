@@ -278,6 +278,22 @@ fn filter_out_flags(args: &[String]) -> Vec<String> {
     result
 }
 
+/// What `cp` and `mv` read: all but the last path, or every path if an option names
+/// the destination (`-t`).
+pub(crate) fn copied_paths(args: &[String]) -> Vec<String> {
+    let mut paths = filter_out_flags(args);
+    let mut options = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| arg.strip_prefix('-'));
+    let names_destination = options
+        .any(|name| name.starts_with("-t") || (!name.starts_with('-') && name.contains('t')));
+    if paths.len() > 1 && !names_destination {
+        paths.pop();
+    }
+    paths
+}
+
 /// TS `tAu(arg, prefixes)` (`pathValidation.ts`): extract the VALUE of an
 /// attached flag form — `--file=X` → `X` (when `--file` ∈ prefixes) or a 2-char
 /// short flag `-fX` → `X` (when `-f` ∈ prefixes). `None` for a bare/non-matching
@@ -1803,6 +1819,8 @@ pub struct CommandPathTarget {
     /// `true` for write/create-op commands (checked against Edit-deny rules);
     /// `false` for read-op commands (checked against Read-deny rules).
     pub is_write: bool,
+    /// `true` for what `cp` or `mv` takes from here to elsewhere.
+    pub is_copied: bool,
     /// Native unknown-cwd fallback: match this original read path under each
     /// deny pattern directory, rather than pretending its initial cwd is final.
     pub unresolved_cwd: bool,
@@ -1821,12 +1839,16 @@ pub struct CommandPathTarget {
 /// Subcommands that would themselves ASK (mv/cp with flags, compound-cd-write,
 /// or a pre-guard ask like `..`-traversal / shell-expansion) contribute no deny
 /// targets — matching CC, where those asks preempt the `EUr`→`Ptt` deny walk.
+///
+/// Unlike CC, what `cp`, `mv` and `sed` read counts as read, beside what they write:
+/// else a copy in `acceptEdits` mode is a way around a `Read` rule.
 #[must_use]
 pub fn command_path_deny_targets(
     command: &str,
     roots: &FsRoots,
     additional: &[PathBuf],
 ) -> Vec<CommandPathTarget> {
+    use OperationType::Read;
     let subs = crate::shell_command::split_command_for_path_analysis(command);
     let compound_has_cd = compound_has_cd(&subs);
     let home = roots
@@ -1943,20 +1965,26 @@ pub fn command_path_deny_targets(
                 crate::sed_validation::SedVerdict::Safe
             )
         {
-            operation_type = OperationType::Read;
-        }
-        // mv/cp with flags and compound-cd-write are ASK cases → no deny target.
-        if matches!(base.as_str(), "mv" | "cp") && args.iter().any(|a| a.starts_with('-')) {
-            continue;
-        }
-        if compound_has_cd && operation_type != OperationType::Read {
-            continue;
+            operation_type = Read;
         }
         if base == "cd" {
             continue;
         }
         let paths = extract_paths(spec_name, args, home.as_deref());
-        for path in &paths {
+        let copies = matches!(spec_name, "mv" | "cp");
+        let read = match spec_name {
+            _ if copies => copied_paths(args),
+            "sed" if operation_type != Read => paths.clone(),
+            _ => Vec::new(),
+        };
+        let mut uses: Vec<_> = read.into_iter().map(|path| (path, Read)).collect();
+        // mv/cp with flags and compound-cd-write are ASK cases → no deny target.
+        let asks = copies && args.iter().any(|a| a.starts_with('-'))
+            || compound_has_cd && operation_type != Read;
+        if !asks {
+            uses.extend(paths.into_iter().map(|path| (path, operation_type)));
+        }
+        for (ref path, operation_type) in uses {
             for cwd in &candidates {
                 let command_roots = FsRoots {
                     cwd: cwd.clone(),
@@ -1971,15 +1999,17 @@ pub fn command_path_deny_targets(
                     targets.push(CommandPathTarget {
                         blocked_message: format!("{spec_name} in '{resolved_str}' was blocked. For security, LingXi may only {action_verb} the allowed working directories for this session: {dir_list}."),
                         resolved: resolved_str,
-                        is_write: operation_type != OperationType::Read,
+                        is_write: operation_type != Read,
+                        is_copied: copies && operation_type == Read,
                         unresolved_cwd: false,
                     });
                 }
             }
-            if unresolved_cwd && operation_type == OperationType::Read {
+            if unresolved_cwd && operation_type == Read {
                 targets.push(CommandPathTarget {
                     resolved: path.clone(),
                     is_write: false,
+                    is_copied: copies,
                     unresolved_cwd: true,
                     blocked_message: String::new(),
                 });

@@ -4417,18 +4417,19 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         let gate =
             PolicyPermissionGate::new(policy, RecordingInner::new(PermissionDecision::Allow));
         let input = json!({"command":"git push origin main"});
+        let cwd = std::path::Path::new("/proj");
 
         assert!(matches!(
-            gate.check_noninteractive_with_allow_rules("Bash", &input, &[]),
+            gate.check_noninteractive_with_allow_rules("Bash", &input, &[], cwd),
             Some(NonInteractivePermissionDecision::Deny { .. })
         ));
         assert_eq!(
-            gate.check_noninteractive_with_allow_rules("Bash", &input, &["Bash".into()]),
+            gate.check_noninteractive_with_allow_rules("Bash", &input, &["Bash".into()], cwd),
             Some(NonInteractivePermissionDecision::Allow),
             "frontmatter allow rules are scoped to this check"
         );
         assert!(matches!(
-            gate.check_noninteractive_with_allow_rules("Bash", &input, &[]),
+            gate.check_noninteractive_with_allow_rules("Bash", &input, &[], cwd),
             Some(NonInteractivePermissionDecision::Deny { .. })
         ));
 
@@ -4439,7 +4440,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             "destination": "session"
         }));
         assert_eq!(
-            gate.check_noninteractive_with_allow_rules("Bash", &input, &[]),
+            gate.check_noninteractive_with_allow_rules("Bash", &input, &[], cwd),
             Some(NonInteractivePermissionDecision::Allow),
             "live updatedPermissions rules must reach prompt-shell expansion"
         );
@@ -4455,7 +4456,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             "mode": "bypassPermissions"
         }));
         assert_eq!(
-            gate.check_noninteractive_with_allow_rules("Bash", &input, &[]),
+            gate.check_noninteractive_with_allow_rules("Bash", &input, &[], cwd),
             Some(NonInteractivePermissionDecision::Allow),
             "live mode changes must reach prompt-shell expansion"
         );

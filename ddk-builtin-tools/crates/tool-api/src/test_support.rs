@@ -520,6 +520,29 @@ impl lingxi_core::host::http::HttpTransport for PanickingHttp {
 pub fn make_stub_http() -> Arc<dyn lingxi_core::host::http::HttpTransport> {
     Arc::new(PanickingHttp)
 }
+use std::path::PathBuf;
+
+/// A sandbox that lets every command through and records its root and the folders in
+/// which the command may write.
+#[derive(Default)]
+pub struct SandboxRootRecorder(pub std::sync::Mutex<Vec<(PathBuf, Vec<String>)>>);
+
+#[async_trait]
+impl crate::SandboxRunner for SandboxRootRecorder {
+    async fn wrap(
+        &self,
+        command: &str,
+        cfg: &sandbox::runtime_config::SandboxRuntimeConfig,
+        _: sandbox::runtime_config::Platform,
+        _: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<String, sandbox::wrap::SandboxWrapError> {
+        let root = cwd.expect("a sandbox has a root").to_path_buf();
+        let writable = cfg.filesystem.allow_write.clone();
+        self.0.lock().unwrap().push((root, writable));
+        Ok(command.to_owned())
+    }
+}
 
 /// Build a [`super::BuiltinToolContext`] for M4-01 file-tool unit tests
 /// (process/sandbox/clock get stubbed defaults so the M4-02 fields satisfy

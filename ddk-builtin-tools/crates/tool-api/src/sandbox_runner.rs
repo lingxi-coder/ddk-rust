@@ -52,7 +52,7 @@ pub trait SandboxRunner: Send + Sync {
     /// `platform`.
     ///
     /// `bin_shell` is the shell binary the command runs under (e.g. `/bin/bash`).
-    /// `cwd` is the command's sandbox root — the agent's own directory or the
+    /// `cwd` is the command's sandbox root — the agent's own worktree or the
     /// session workspace, never the shell's current `cd` — and must be the
     /// root `cfg` was resolved against
     /// ([`crate::BuiltinToolContext::sandbox_runtime_at`]): backends anchor the

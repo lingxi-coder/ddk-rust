@@ -1275,10 +1275,11 @@ impl Tool for MonitorTool {
         // (cwd/argv redacted)" to the model would be byte-wrong.
         //
         // An explicit agent directory must never fall back to the session workspace.
-        let (cwd, scope) = match ctx.cwd {
-            Some(dir) => (dir, sandbox::root::SandboxRootScope::Agent),
+        let (root, scope) = match &ctx.cwd {
+            Some(dir) => self.ctx.agent_sandbox_root(dir),
             None => (self.ctx.cwd(), sandbox::root::SandboxRootScope::Session),
         };
+        let cwd = ctx.cwd.unwrap_or_else(|| root.clone());
         if !cwd.is_dir() {
             return Err(ToolError::Internal(format!(
                 "Working directory \"{}\" no longer exists. Please restart Claude from an existing directory.",
@@ -1325,14 +1326,14 @@ impl Tool for MonitorTool {
                     .execution()
                     .unwrap_or_else(|| self.ctx.sandbox_runner.clone());
                 execution.guard = Some(std::sync::Arc::new(runner.clone()));
-                let rooted = self.ctx.sandbox_runtime_at(&cwd, scope);
+                let rooted = self.ctx.sandbox_runtime_at(&root, scope);
                 match runner
                     .wrap(
                         &command,
                         &rooted,
                         self.ctx.platform,
                         Some(&shell),
-                        Some(cwd.as_path()),
+                        Some(root.as_path()),
                     )
                     .await
                 {
@@ -1801,6 +1802,37 @@ mod tests {
             confined.contains("tail -f app.log"),
             "the wrap carries the original command: {confined}"
         );
+    }
+
+    /// As for Bash: the model may have chosen the folder of the agent.
+    #[tokio::test]
+    async fn the_sandbox_of_a_monitor_is_not_rooted_at_any_folder_of_an_agent() {
+        let _g = guard();
+        let project =
+            std::env::temp_dir().join(format!("lingxi-monitor-root-{}", std::process::id()));
+        std::fs::create_dir_all(project.join(".git/hooks")).expect("create the agent's folder");
+        let project = project.canonicalize().expect("the folder exists");
+        let hooks = project.join(".git/hooks");
+        let registry = Arc::new(RecordingRegistry::default());
+        let roots = Arc::new(tool_api::test_support::SandboxRootRecorder::default());
+        let mut ctx = shell_test_ctx(dummy_out());
+        ctx.task_registry = Some(registry.clone());
+        ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
+        ctx.sandbox_runtime.filesystem.allow_write = vec![".".into()];
+        ctx.sandbox_runner = roots.clone();
+        ctx.session_cwd = tool_api::SessionCwd::new(project.clone(), vec![project.clone()]);
+        let mut call_ctx = fresh_ctx();
+        call_ctx.cwd = Some(hooks.clone());
+        let input = json!({ "command": "tail -f app.log", "description": "app log" });
+        let started = MonitorTool::new(ctx)
+            .call(input, call_ctx, fresh_tx())
+            .await;
+        started.expect("monitor should start");
+        let writable = vec![project.to_string_lossy().into_owned()];
+        assert_eq!(*roots.0.lock().unwrap(), [(project, writable)]);
+        let monitor = registry.monitor.lock().unwrap().clone().unwrap();
+        assert_eq!(monitor.cwd, Some(hooks.to_string_lossy().into_owned()));
     }
 
     #[tokio::test]

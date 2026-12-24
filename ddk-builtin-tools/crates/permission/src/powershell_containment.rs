@@ -22,7 +22,7 @@
 //! extractor, and the `xgg` validation land in follow-up units against this base.
 
 use crate::auto_edit_safety::{check_path_safety_for_auto_edit, AutoEditSafety};
-use crate::command_path_containment::CommandPathTarget;
+use crate::command_path_containment::{copied_paths, CommandPathTarget};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -1048,6 +1048,8 @@ pub struct PathExtraction {
     pub has_unvalidatable_path_arg: bool,
     /// True when the write target may legitimately be absent (e.g. `Invoke-WebRequest`).
     pub optional_write: bool,
+    /// Which of [`Self::paths`] is the value of `-Destination`.
+    pub destination: Option<usize>,
 }
 
 /// A quote character stripped by `L1`/tested by `eGi` (claude-code
@@ -1174,6 +1176,7 @@ pub fn extract_paths(cmd: &PsCommand) -> PathExtraction {
             operation_type: PsOperation::Read,
             has_unvalidatable_path_arg: false,
             optional_write: false,
+            destination: None,
         };
     };
     let switches: Vec<&str> = entry.known_switches.iter().chain(WWI).copied().collect();
@@ -1189,6 +1192,7 @@ pub fn extract_paths(cmd: &PsCommand) -> PathExtraction {
     let elem_type = |p: usize| -> Option<&str> { cmd.element_types.get(p + 1).map(String::as_str) };
 
     let mut paths: Vec<String> = Vec::new();
+    let mut destination = None;
     let mut unvalidatable = false;
     let mut positional = 0usize;
 
@@ -1237,6 +1241,9 @@ pub fn extract_paths(cmd: &PsCommand) -> PathExtraction {
                 }
                 if let Some(b) = b {
                     if !b.is_empty() {
+                        if param_in_list(&sname, &["-destination"]) {
+                            destination = Some(paths.len());
+                        }
                         paths.push(b);
                     }
                 }
@@ -1314,6 +1321,7 @@ pub fn extract_paths(cmd: &PsCommand) -> PathExtraction {
         operation_type: entry.operation_type,
         has_unvalidatable_path_arg: unvalidatable,
         optional_write: entry.optional_write,
+        destination,
     }
 }
 
@@ -2018,7 +2026,8 @@ pub fn ps_deny_targets(
         };
         crate::filesystem::expand_path(path, &from)
     };
-    let mut named: Vec<(String, bool)> = Vec::new();
+    // Each file with whether it is written and whether it is copied.
+    let mut named: Vec<(String, bool, bool)> = Vec::new();
     let mut cwd = roots.cwd.clone();
     let mut folders = vec![cwd.clone()];
     let mut unresolved_cwd = false;
@@ -2049,37 +2058,117 @@ pub fn ps_deny_targets(
                     unresolved_cwd = true;
                 }
             }
+            if let Some(copied) = ps_copied_paths(command, &found, is_windows) {
+                let copied = copied.into_iter().chain(source.cloned());
+                named.extend(copied.map(|path| (path, false, true)));
+            }
             let is_write = found.operation_type != Read;
             let paths = found.paths.into_iter().chain(source.cloned());
-            named.extend(paths.map(|path| (path, is_write)));
+            named.extend(paths.map(|path| (path, is_write, false)));
             redirections.extend(&command.redirections);
         }
         let files = redirections
             .into_iter()
             .filter(|to| !to.is_merging && !is_null_redirect(&to.target));
-        named.extend(files.map(|to| (to.target.clone(), true)));
+        named.extend(files.map(|to| (to.target.clone(), true, false)));
     }
     folders.sort();
     folders.dedup();
-    let target = |resolved, is_write, unresolved_cwd| CommandPathTarget {
-        resolved,
-        is_write,
-        unresolved_cwd,
-        blocked_message: String::new(),
-    };
     let mut targets = Vec::new();
-    for (raw, is_write) in named {
+    for (raw, is_write, is_copied) in named {
+        let target = |resolved, unresolved_cwd| CommandPathTarget {
+            resolved,
+            is_write,
+            is_copied,
+            unresolved_cwd,
+            blocked_message: String::new(),
+        };
         for path in guess_ps_paths(&raw, home.as_deref()) {
             for cwd in &folders {
                 let resolved = resolve(&path, cwd).to_string_lossy().into_owned();
-                targets.push(target(resolved, is_write, false));
+                targets.push(target(resolved, false));
             }
             if unresolved_cwd && !is_write {
-                targets.push(target(path, is_write, true));
+                targets.push(target(path, true));
             }
         }
     }
     targets
+}
+
+/// What a command copies or moves: all its paths but the destination.
+fn ps_copied_paths(
+    command: &PsCommand,
+    found: &PathExtraction,
+    is_windows: bool,
+) -> Option<Vec<String>> {
+    if !is_windows && matches!(command.name.as_str(), "cp" | "mv") {
+        // No aliases there, but the programs.
+        return Some(copied_paths(&command.args));
+    }
+    let cmdlet = normalize_cmdlet(&command.name);
+    if !matches!(cmdlet.as_str(), "copy-item" | "move-item" | "rename-item") {
+        return None;
+    }
+    let mut paths = found.paths.clone();
+    if let Some(at) = found.destination {
+        paths.remove(at);
+    } else if paths.len() > 1 {
+        paths.pop();
+    }
+    Some(paths)
+}
+
+/// The command as Bash would write it, for what Bash's checks know of the paths of a
+/// program such as `grep`. They ignore a cmdlet, and an alias is named as its cmdlet.
+#[must_use]
+pub fn ps_as_bash(statements: &[PsStatement], is_windows: bool) -> String {
+    let word = |word: &str| {
+        let plain = |c: char| c.is_alphanumeric() || "_-+./:=@%,".contains(c);
+        if !word.is_empty() && word.chars().all(plain) {
+            word.to_owned()
+        } else {
+            format!("'{}'", word.replace('\'', r"'\''"))
+        }
+    };
+    let mut bash = Vec::new();
+    for statement in statements {
+        let commands = statement
+            .commands
+            .iter()
+            .filter_map(|element| match element {
+                PsElement::Command(command) => Some(command),
+                PsElement::Expression { .. } => None,
+            });
+        for command in commands.chain(&statement.nested_commands) {
+            let name = normalize_cmdlet(&command.name);
+            let name = match name.as_str() {
+                "set-location" => "cd",
+                "push-location" => "pushd",
+                "pop-location" => "popd",
+                // Aliases there: `Sort-Object` and `Compare-Object`.
+                "sort" | "diff" if is_windows => continue,
+                name => name,
+            };
+            let mut words = vec![word(name)];
+            for (at, arg) in command.args.iter().enumerate() {
+                match command.element_types.get(at + 1).map(String::as_str) {
+                    None | Some("StringConstant" | "Parameter") => words.push(word(arg)),
+                    // Computed, thus unknown.
+                    Some(_) if arg.contains(['$', '@', '(', '{']) => {
+                        words.push(word(&format!("${arg}")));
+                    }
+                    // An array.
+                    Some(_) => {
+                        let items = arg.split(',').map(|item| strip_quote_chars(item.trim()));
+                        words.extend(items.map(|item| word(&item)));
+                    }
+                }
+            }
+            bash.push(words.join(" "));
+        }
+    }
+    bash.join("; ")
 }
 
 /// The files an argument may name: each one of an array, without quotes, escapes

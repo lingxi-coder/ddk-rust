@@ -1,6 +1,6 @@
 //! What the gate says about the files of a shell command: a deny rule holds in
-//! whichever folder the shell is, and `acceptEdits` asks about protected files as it
-//! does for an editor tool.
+//! whichever folder the shell or its agent is, also for a file that is copied, and
+//! `acceptEdits` asks about protected files as it does for an editor tool.
 
 use async_trait::async_trait;
 use lingxi_core::host::permission_gate::{
@@ -41,13 +41,20 @@ fn folders() -> (tempfile::TempDir, PathBuf) {
     let dir = temp.path().canonicalize().unwrap();
     for folder in [
         "proj/secrets",
+        "proj/private",
         "proj/sub/deep",
         "proj/.git/hooks",
         "worktree/secrets",
     ] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
     }
-    for file in ["secrets/token.txt", "denied.txt", "a.txt", "sub/a.txt"] {
+    for file in [
+        "secrets/token.txt",
+        "private/key.txt",
+        "denied.txt",
+        "a.txt",
+        "sub/a.txt",
+    ] {
         std::fs::write(dir.join("proj").join(file), "x\n").unwrap();
     }
     (temp, dir)
@@ -73,6 +80,8 @@ impl Call<'_> {
         use PermissionBehavior::{Allow as Allows, Deny as Denies};
         let rules = [
             ("Read(./secrets/**)", Denies),
+            ("Read(./private/**)", Denies),
+            ("Read(./sub/inner/key.txt)", Denies),
             ("Edit(./secrets/**)", Denies),
             ("Edit(./denied.txt)", Denies),
         ];
@@ -115,6 +124,7 @@ impl Call<'_> {
 async fn assert_answers(tool: &str, cases: &[(PermissionMode, &str, &str, Answer)]) {
     let (_temp, dir) = folders();
     let project = dir.join("proj");
+    let mut wrong = Vec::new();
     for (mode, shell, command, expected) in cases {
         let call = Call {
             project: &project,
@@ -124,8 +134,11 @@ async fn assert_answers(tool: &str, cases: &[(PermissionMode, &str, &str, Answer
             allow: None,
         };
         let answer = call.answer(tool, command).await;
-        assert_eq!(answer, *expected, "{mode:?} in {shell}: {command}");
+        if answer != *expected {
+            wrong.push(format!("{answer:?} for {mode:?} in {shell}: {command}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[tokio::test]
@@ -152,6 +165,38 @@ async fn a_deny_rule_holds_in_whichever_folder_the_shell_is() {
             (BypassPermissions, "sub", "echo x > ../denied.txt", Deny),
             // Another file of that name.
             (Default, "sub", "cat token.txt", Allow),
+        ],
+    )
+    .await;
+}
+
+/// Else `cp` or `mv` brings a file to where no rule denies it.
+#[tokio::test]
+async fn a_deny_rule_for_reading_holds_for_what_is_copied() {
+    assert_answers(
+        "Bash",
+        &[
+            (AcceptEdits, ".", "cp private/key.txt out.txt", Deny),
+            (AcceptEdits, ".", "mv private/key.txt out.txt", Deny),
+            (AcceptEdits, ".", "mv private out", Deny),
+            (AcceptEdits, ".", "cp a.txt private/key.txt sub", Deny),
+            (AcceptEdits, ".", "cp private/* sub", Deny),
+            (AcceptEdits, ".", "true && nice cp private/key.txt x", Deny),
+            (AcceptEdits, "private", "cp key.txt ../out.txt", Deny),
+            (AcceptEdits, "sub", "cp ../private/key.txt .", Deny),
+            (AcceptEdits, ".", "sed s/x/y/ private/key.txt", Deny),
+            (AcceptEdits, "private", "sed s/x/y/ key.txt > ../y", Deny),
+            // The other questions about a copy do not come before the rule.
+            (BypassPermissions, ".", "cp -R private out", Deny),
+            (BypassPermissions, ".", "cp -t sub private/key.txt", Deny),
+            (BypassPermissions, ".", "cd private && cp key.txt ..", Deny),
+            // The destination is not read.
+            (AcceptEdits, ".", "cp a.txt private/new.txt", Allow),
+            (BypassPermissions, ".", "cp -f a.txt private/new.txt", Allow),
+            // The rule would not name the files in the moved folder.
+            (AcceptEdits, ".", "mv sub/deep x", Allow),
+            (AcceptEdits, ".", "mv sub x", Ask),
+            (AcceptEdits, ".", "true && mv ./sub x", Ask),
         ],
     )
     .await;
@@ -236,6 +281,27 @@ async fn powershell_treats_files_as_bash_does() {
             (BypassPermissions, "sub", "gc ..\\secrets\\token.txt", Deny),
             (AcceptEdits, ".git", "Set-Content hooks/x y", Ask),
             (AcceptEdits, ".", "cp a.txt b.txt", Allow),
+            (AcceptEdits, ".", "cp private/key.txt out.txt", Deny),
+            (AcceptEdits, ".", "mv -dest out.txt private/key.txt", Deny),
+            (AcceptEdits, ".", "ren private/key.txt out.txt", Deny),
+            (AcceptEdits, ".", "mv sub/deep x", Allow),
+            (AcceptEdits, ".", "mv sub x", Ask),
+            (BypassPermissions, ".", "cpi -des x private/key.txt", Deny),
+            (BypassPermissions, "private", "'key.txt' | mi -dest x", Deny),
+            (BypassPermissions, ".", "cpi a.txt private/new.txt", Allow),
+            (BypassPermissions, ".", "cpi a.txt -dest private/new", Allow),
+            // A program, which is not a command of PowerShell.
+            (AcceptEdits, ".", "touch x", Allow),
+            (AcceptEdits, ".", "touch ../x", Ask),
+            (Default, ".", "head a.txt", Allow),
+            (Default, ".", "head ../a.txt", Ask),
+            (Default, ".", "head a.txt,/etc/hosts", Ask),
+            (Default, ".", "head @PROFILE", Ask),
+            (Default, ".", "wc a.txt | grep x - '/etc/hosts'", Ask),
+            (Default, "sub", "head ../a.txt", Allow),
+            (Default, "sub", "head ../../a.txt", Ask),
+            (Default, ".", "head secrets/tok`en.txt", Deny),
+            (Default, ".", "cd secrets; head token.txt", Deny),
         ],
     )
     .await;
@@ -256,7 +322,7 @@ async fn an_allow_rule_covers_protected_files() {
     assert_eq!(call.answer("Bash", copy).await, Allow);
 }
 
-/// A shell tells its folder without symbolic links.
+/// A shell tells its folder without symbolic links, and an agent has it so.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_project_may_be_given_through_a_symbolic_link() {
@@ -270,15 +336,21 @@ async fn the_project_may_be_given_through_a_symbolic_link() {
         ("sub", "cat ../../a.txt", Ask),
         (".", "cat a.txt", Allow),
     ] {
-        let call = Call {
-            project: &project,
-            mode: Default,
-            shell: dir.join("proj").join(shell).canonicalize().unwrap(),
-            agent: None,
-            allow: None,
-        };
-        let answer = call.answer("Bash", command).await;
-        assert_eq!(answer, expected, "in {shell}: {command}");
+        let folder = dir.join("proj").join(shell).canonicalize().unwrap();
+        for (shell, agent) in [
+            (folder.clone(), None),
+            (project.clone(), Some(folder.clone())),
+        ] {
+            let call = Call {
+                project: &project,
+                mode: Default,
+                shell,
+                agent,
+                allow: None,
+            };
+            let answer = call.answer("Bash", command).await;
+            assert_eq!(answer, expected, "in {folder:?}: {command}");
+        }
     }
 }
 
@@ -318,6 +390,7 @@ async fn an_agent_with_its_own_folder_does_not_follow_the_shell() {
         (Some("proj/secrets"), "Bash", ".", "cat token.txt", Deny),
         (Some("worktree"), "Bash", ".", "cat secrets/token.txt", Deny),
         (Some("worktree"), "Bash", "sub", "cat ../a.txt", Ask),
+        (Some("proj/sub"), "Monitor", ".", "cat ../a.txt", Allow),
         (None, "Monitor", "secrets", "cat token.txt", Allow),
         (None, "Monitor", ".", "cat secrets/token.txt", Deny),
     ] {
@@ -333,6 +406,40 @@ async fn an_agent_with_its_own_folder_does_not_follow_the_shell() {
     }
 }
 
+/// The paths of its commands begin there.
+#[tokio::test]
+async fn an_agent_is_judged_from_its_own_folder() {
+    let (_temp, dir) = folders();
+    let project = dir.join("proj");
+    let mut wrong = Vec::new();
+    for (agent, mode, command, expected) in [
+        ("proj/sub", Default, "cat ../a.txt", Allow),
+        ("proj/sub", Default, "cat ../../a.txt", Ask),
+        ("proj/sub", AcceptEdits, "cp a.txt ../b.txt", Allow),
+        ("proj/sub", AcceptEdits, "sed -i s/x/y/ ../a.txt", Allow),
+        ("proj/sub", BypassPermissions, "rm -rf ../old", Allow),
+        ("proj/sub", BypassPermissions, "rm -rf ..", Ask),
+        ("proj/.git", AcceptEdits, "touch hooks/x", Ask),
+        ("proj/private", AcceptEdits, "cp key.txt ..", Deny),
+        ("worktree", Default, "cat a.txt", Allow),
+        ("worktree", Default, "cat ../proj/a.txt", Allow),
+        ("worktree", BypassPermissions, "rm -rf .", Ask),
+    ] {
+        let call = Call {
+            project: &project,
+            mode,
+            shell: project.clone(),
+            agent: Some(dir.join(agent)),
+            allow: None,
+        };
+        let answer = call.answer("Bash", command).await;
+        if answer != expected {
+            wrong.push(format!("{answer:?} in {mode:?} of {agent}: {command}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The same for a command in a prompt, such as that of a skill.
 #[test]
 fn a_prompt_does_not_follow_the_shell() {
@@ -345,15 +452,23 @@ fn a_prompt_does_not_follow_the_shell() {
         agent: None,
         allow: None,
     };
-    for (command, allowed) in [
-        ("cat a.txt", true),
-        ("cat ../a.txt", false),
-        ("cat secrets/token.txt", false),
+    for (folder, command, allowed) in [
+        (".", "cat a.txt", true),
+        (".", "cat ../a.txt", false),
+        (".", "cat secrets/token.txt", false),
+        // The prompt is for an agent with its own folder.
+        ("sub/deep", "cat ../a.txt", true),
+        ("sub/deep", "cat ../../../a.txt", false),
+        ("secrets", "cat token.txt", false),
     ] {
-        let decision =
-            call.gate()
-                .check_noninteractive_with_allow_rules("Bash", &input(command), &[]);
+        let folder = project.join(folder).canonicalize().unwrap();
+        let decision = call.gate().check_noninteractive_with_allow_rules(
+            "Bash",
+            &input(command),
+            &[],
+            &folder,
+        );
         let allows = decision == Some(NonInteractivePermissionDecision::Allow);
-        assert_eq!(allows, allowed, "{command}");
+        assert_eq!(allows, allowed, "in {folder:?}: {command}");
     }
 }

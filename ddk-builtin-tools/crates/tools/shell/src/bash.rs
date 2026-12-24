@@ -3859,13 +3859,13 @@ impl Tool for BashTool {
                 spawn_cmd
             ),
             SandboxDecision::Sandbox { policy: _ } => {
-                // The sandbox is rooted at the agent's own directory (a
-                // worktree-isolated or explicit-`cwd` agent) or else the session
-                // workspace — never the shell's current `cd`, which the model
-                // controls, and never the host process's cwd. A confined agent
-                // can then write only inside its own directory.
+                // The sandbox is rooted at the agent's own worktree or else the
+                // session workspace — never the shell's current `cd` or another
+                // folder of an agent, which the model controls, and never the
+                // host process's cwd. A confined agent can then write only
+                // inside its own directory.
                 let (sandbox_root, scope) = match &agent_cwd {
-                    Some(dir) => (dir.clone(), sandbox::root::SandboxRootScope::Agent),
+                    Some(dir) => self.ctx.agent_sandbox_root(dir),
                     None => (workspace.clone(), sandbox::root::SandboxRootScope::Session),
                 };
                 let root = sandbox_root.clone();
@@ -9050,16 +9050,23 @@ mod tests {
         );
     }
 
-    /// The sandbox is rooted at the directory the command belongs to: the
-    /// session workspace for the main loop, the agent's own directory for a
-    /// worktree-isolated agent — never the host process's cwd.
+    /// The sandbox is rooted at the session workspace — never the host
+    /// process's cwd, nor a folder that the model may have chosen for an agent.
+    /// `BuiltinToolContext::agent_sandbox_root` knows an agent's own worktree.
     #[tokio::test]
-    async fn sandbox_is_rooted_at_the_agent_dir_or_the_session_workspace() {
-        let agent_dir = tempfile::tempdir().unwrap();
-        let agent_dir = std::fs::canonicalize(agent_dir.path()).unwrap();
-        for (agent_cwd, expected_root) in [
-            (None, std::path::PathBuf::from("/tmp")),
-            (Some(agent_dir.clone()), agent_dir.clone()),
+    async fn sandbox_is_rooted_at_the_session_workspace() {
+        let project = tempfile::tempdir().unwrap();
+        let project = std::fs::canonicalize(project.path()).unwrap();
+        let docs = project.join("docs");
+        let hooks = project.join(".git/hooks");
+        for folder in [&docs, &hooks] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for (agent_cwd, writable) in [
+            (None, &project),
+            (Some(&docs), &docs),
+            // Its place is denied, so nothing changes.
+            (Some(&hooks), &project),
         ] {
             let runner = Arc::new(RecordingSandboxRunner::default());
             let mut ctx = shell_test_ctx(ok_output());
@@ -9067,22 +9074,20 @@ mod tests {
             ctx.sandbox_runtime.enabled = true;
             ctx.sandbox_runtime.excluded_commands = vec![];
             ctx.sandbox_runtime.filesystem.allow_write = vec![".".into(), "./build".into()];
-            ctx.session_cwd
-                .swap(std::path::PathBuf::from("/tmp"), ctx.trusted_dirs());
+            ctx.session_cwd = tool_api::SessionCwd::new(project.clone(), vec![project.clone()]);
             ctx.sandbox_runner = runner.clone();
             let tool = BashTool::new(ctx);
             let mut call_ctx = use_ctx();
-            call_ctx.cwd = agent_cwd.clone();
+            call_ctx.cwd = agent_cwd.cloned();
             tool.call(source_json!({"command": "echo hi"}), call_ctx, fresh_tx())
                 .await
                 .expect("ok");
 
             let calls = runner.wrap_calls.lock().unwrap();
-            assert_eq!(calls[0].cwd.as_deref(), Some(expected_root.as_path()));
-            let root = expected_root.to_string_lossy().into_owned();
+            assert_eq!(calls[0].cwd.as_deref(), Some(project.as_path()));
             assert_eq!(
                 &calls[0].allow_write[..2],
-                &[root.clone(), format!("{root}/build")],
+                &[writable, &project.join("build")].map(|path| path.to_string_lossy()),
                 "agent_cwd={agent_cwd:?}"
             );
             assert!(!calls[0].allow_write.iter().any(|p| p == "."));

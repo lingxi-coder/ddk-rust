@@ -2288,3 +2288,97 @@ fn deny_targets_follow_a_change_of_the_folder() {
     assert!(!found.contains(&anywhere), "{found:?}");
     assert!(targets(&["$folder"]).contains(&anywhere));
 }
+
+/// A `Read` rule holds for what is copied, not for where it gets.
+#[test]
+fn deny_targets_tell_what_is_copied() {
+    let copied = |statement: PsStatement, is_windows: bool| -> Vec<String> {
+        let targets = ps_deny_targets(&[statement], &ps_roots(), is_windows).into_iter();
+        targets
+            .filter(|it| it.is_copied && !it.is_write)
+            .map(|it| it.resolved)
+            .collect()
+    };
+    for (command, args) in [
+        ("Copy-Item", &["a", "b"][..]),
+        ("Copy-Item", &["-Path", "a", "-Destination", "b"]),
+        ("cpi", &["-dest", "b", "a"]),
+        ("cpi", &["-Destination:b", "a"]),
+        ("mi", &["a", "b", "-Force"]),
+        ("ren", &["a", "b"]),
+        ("ren", &["a", "-NewName", "b"]),
+    ] {
+        let statement = one_cmd_stmt(cmd(command, args));
+        let found = copied(statement, false);
+        assert_eq!(found, ["/proj/work/a"], "{command} {args:?}");
+    }
+
+    // Aliases on Windows, programs elsewhere.
+    for (args, on_windows, elsewhere) in [
+        (&["a", "b"][..], &["a"][..], &["a"][..]),
+        (&["-r", "a", "c", "b"], &["a", "c"], &["a", "c"]),
+        (&["-t", "b", "a"], &["a"], &["b", "a"]),
+        (&["-dest", "b", "a"], &["a"], &["b", "a"]),
+    ] {
+        for (is_windows, expected) in [(true, on_windows), (false, elsewhere)] {
+            let found = copied(one_cmd_stmt(cmd("cp", args)), is_windows);
+            for name in expected {
+                let path = format!("/proj/work/{name}");
+                assert!(found.contains(&path), "{args:?}: {found:?}");
+            }
+        }
+    }
+
+    let source = PsElement::Expression {
+        text: "'a'".to_owned(),
+    };
+    let piped = PsStatement {
+        commands: vec![
+            source,
+            PsElement::Command(cmd("mi", &["-Destination", "b"])),
+        ],
+        ..PsStatement::default()
+    };
+    assert_eq!(copied(piped, false), ["/proj/work/a"]);
+    let read = one_cmd_stmt(cmd("Get-Content", &["a"]));
+    assert_eq!(copied(read, false), [""; 0]);
+}
+
+#[test]
+fn programs_are_written_as_in_bash() {
+    let bash = |command: PsCommand| ps_as_bash(&[one_cmd_stmt(command)], false);
+    for (name, args, expected) in [
+        ("head", &["-n", "1", "../a.txt"][..], "head -n 1 ../a.txt"),
+        ("grep", &["it's", "a b"], r"grep 'it'\''s' 'a b'"),
+        ("tail", &["", "$x;y"], "tail '' '$x;y'"),
+        ("cd", &["sub"], "cd sub"),
+        ("sl", &["sub"], "cd sub"),
+        // A cmdlet has its own check.
+        ("gc", &["a.txt"], "get-content a.txt"),
+        ("sort", &["a.txt"], "sort a.txt"),
+    ] {
+        assert_eq!(bash(cmd(name, args)), expected);
+    }
+    // Aliases of cmdlets there.
+    for name in ["sort", "diff"] {
+        let statement = one_cmd_stmt(cmd(name, &["a.txt"]));
+        assert_eq!(ps_as_bash(&[statement], true), "");
+    }
+
+    for (kind, arg, expected) in [
+        ("Variable", "$x", "head '$$x'"),
+        ("Other", "(gc a.txt)", "head '$(gc a.txt)'"),
+        ("Other", "a.txt, '/etc/hosts'", "head a.txt /etc/hosts"),
+        ("Other", "a.txt,$x", "head '$a.txt,$x'"),
+    ] {
+        let command = cmd_typed("head", &[arg], &["StringConstant", kind]);
+        assert_eq!(bash(command), expected);
+    }
+
+    let nested = PsStatement {
+        nested_commands: vec![cmd("wc", &["b"])],
+        ..one_cmd_stmt(cmd("head", &["a"]))
+    };
+    let statements = [nested, one_cmd_stmt(cmd("tail", &["c"]))];
+    assert_eq!(ps_as_bash(&statements, false), "head a; wc b; tail c");
+}

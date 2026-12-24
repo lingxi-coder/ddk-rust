@@ -11,22 +11,30 @@
 //! against an explicit root instead, so the backends only ever see absolute
 //! paths.
 
-use crate::runtime_config::SandboxRuntimeConfig;
+use crate::runtime_config::{FilesystemRestrictionConfig, SandboxRuntimeConfig};
+use sandbox_runtime::macos::mac_get_mandatory_deny_patterns_with;
+use sandbox_runtime::path_utils::{
+    glob_to_regex, normalize_path_for_sandbox_in, normalize_path_for_sandbox_with,
+    remove_trailing_glob_suffix,
+};
 use std::path::{Path, PathBuf};
 
 /// Whose directory a command's sandbox is rooted at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxRootScope {
     /// The session's own workspace (the main loop, prompt shells). When that
     /// workspace is a linked git worktree the main repository stays writable
     /// so git keeps working there (upstream `worktreeMainRepoPath`), with its
     /// hooks and config denied.
     Session,
-    /// An agent confined to its own directory (`isolation: "worktree"` or an
-    /// explicit `cwd`). Nothing outside the root is added: the main
-    /// repository, including its `.git`, stays read-only, so the agent cannot
-    /// commit from inside the sandbox; its changes are collected by the host.
+    /// An agent confined to the root (`isolation: "worktree"`). Nothing
+    /// outside the root is added: the main repository, including its `.git`,
+    /// stays read-only, so the agent cannot commit from inside the sandbox;
+    /// its changes are collected by the host.
     Agent,
+    /// An agent confined to this directory in the root (an explicit `cwd`).
+    /// The model may have chosen it, so the rules of the root hold there too.
+    AgentIn(PathBuf),
 }
 
 /// `cfg` with every relative filesystem entry resolved against `root`, plus
@@ -59,13 +67,18 @@ pub fn rooted_at(
             }
         }
     }
-    let dot_dir = root.join(branding::DOT_DIR);
-    for denied in [
-        dot_dir.join("settings.json"),
-        dot_dir.join("settings.local.json"),
-        dot_dir.join("skills"),
-    ] {
-        push_unique(&mut fs.deny_write, &denied);
+    let own = match &scope {
+        SandboxRootScope::AgentIn(dir) => Some(dir.as_path()),
+        _ => None,
+    };
+    for dir in std::iter::once(root).chain(own) {
+        let dot_dir = dir.join(branding::DOT_DIR);
+        for denied in ["settings.json", "settings.local.json", "skills"] {
+            push_unique(&mut fs.deny_write, &dot_dir.join(denied));
+        }
+    }
+    if let Some(dir) = own {
+        confine_to(dir, root, fs);
     }
     if scope == SandboxRootScope::Session {
         if let Some(main_repo) = linked_worktree_main_repo(root) {
@@ -79,6 +92,37 @@ pub fn rooted_at(
     cfg
 }
 
+/// Where a rule allows the `root`, or a part of it that contains `dir`, allow an agent
+/// only `dir`. If a rule denies the place of `dir`, leave all rules as they are:
+/// bubblewrap keeps only the denials inside a writable directory, so it would let the
+/// agent write there.
+fn confine_to(dir: &Path, root: &Path, fs: &mut FilesystemRestrictionConfig) {
+    let root_str = root.to_string_lossy();
+    let places = dir.ancestors().take_while(|place| *place != root);
+    let places: Vec<_> = places.map(Path::to_string_lossy).collect();
+    let is_place_of_dir = |entry: &String| {
+        let entry = remove_trailing_glob_suffix(entry);
+        let entry = normalize_path_for_sandbox_in(&entry, Some(&root_str));
+        let entry = match std::fs::canonicalize(&entry) {
+            Ok(real) => real.to_string_lossy().into_owned(),
+            Err(_) => entry,
+        };
+        regex::Regex::new(&glob_to_regex(&entry))
+            .is_ok_and(|entry| places.iter().any(|place| entry.is_match(place)))
+    };
+    let built_in = mac_get_mandatory_deny_patterns_with(fs.allow_git_config, &root_str);
+    let mut denied = fs.deny_write.iter().chain(&fs.deny_read).chain(&built_in);
+    if denied.any(is_place_of_dir) {
+        return;
+    }
+    for entry in fs.allow_write.iter_mut().chain(&mut fs.allow_read) {
+        let allowed = remove_trailing_glob_suffix(entry);
+        if Path::new(&allowed).starts_with(root) && dir.starts_with(&allowed) {
+            *entry = dir.to_string_lossy().into_owned();
+        }
+    }
+}
+
 /// `entry` resolved against `root` with the backends' own rules (`.`, `./x`,
 /// `../x` and bare relative paths or globs), or `None` when it is already
 /// absolute or home-relative.
@@ -88,7 +132,7 @@ fn resolve_relative(entry: &str, root: &str) -> Option<String> {
     }
     // Lexical only: symlinks are resolved later by the backend, exactly as it
     // would have for a path it anchored itself.
-    Some(sandbox_runtime::path_utils::normalize_path_for_sandbox_with(entry, "", root, |_| None))
+    Some(normalize_path_for_sandbox_with(entry, "", root, |_| None))
 }
 
 fn push_unique(list: &mut Vec<String>, path: &Path) {
@@ -229,6 +273,52 @@ mod tests {
         );
         let main = main.to_string_lossy().into_owned();
         assert!(!rooted.filesystem.allow_write.contains(&main));
+    }
+
+    /// The entries that allow something: to write, then to read.
+    fn allowed(root: &str, scope: SandboxRootScope) -> [Vec<String>; 2] {
+        let mut base = cfg(&[".", "./build", "/tmp/lingxi"], &["./infra"]);
+        base.filesystem.allow_read = vec!["./**".into()];
+        base.filesystem.deny_read = vec!["~".into(), "./private/**".into(), "**/secrets".into()];
+        let fs = rooted_at(&base, Path::new(root), scope).filesystem;
+        [fs.allow_write, fs.allow_read]
+    }
+
+    #[test]
+    fn an_agent_in_the_root_keeps_only_its_own_directory() {
+        for dir in ["/repo/docs", "/repo/infrastructure/a", "/repo/a/b"] {
+            assert_eq!(
+                allowed("/repo", SandboxRootScope::AgentIn(dir.into())),
+                [vec![dir, "/repo/build", "/tmp/lingxi"], vec![dir]]
+            );
+        }
+        // What the root denies stays denied, and so do its own settings.
+        let scope = SandboxRootScope::AgentIn("/repo/docs".into());
+        let denied = rooted_at(&cfg(&[], &["./docs/x"]), Path::new("/repo"), scope);
+        let skills = format!("{}/skills", branding::DOT_DIR);
+        for path in ["docs/x", &skills, &format!("docs/{skills}")] {
+            let path = format!("/repo/{path}");
+            assert!(denied.filesystem.deny_write.contains(&path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_denied_place_is_no_directory_for_an_agent() {
+        let session = allowed("/repo", SandboxRootScope::Session);
+        let commands = format!("{}/commands/a", branding::DOT_DIR);
+        for dir in [
+            ".git/hooks",
+            ".git/hooks/a",
+            "a/.vscode/b",
+            &commands,
+            "infra",
+            "infra/a",
+            "private/a",
+            "a/secrets/b",
+        ] {
+            let scope = SandboxRootScope::AgentIn(Path::new("/repo").join(dir));
+            assert_eq!(allowed("/repo", scope), session, "{dir}");
+        }
     }
 
     #[test]
