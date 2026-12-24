@@ -750,11 +750,16 @@ impl LivePermissionState {
     }
 }
 
+/// A folder that the host moves; it exists only after the gate.
+type HostCwdCell = Arc<std::sync::OnceLock<Arc<std::sync::Mutex<PathBuf>>>>;
+
 /// Enforcing gate over a [`PermissionPolicy`] (see module docs).
 pub struct PolicyPermissionGate {
     cwd_provider: Option<Arc<dyn Fn() -> PathBuf + Send + Sync>>,
     /// See [`Self::shell_cwd_handle`].
-    shell_cwd: Arc<std::sync::OnceLock<Arc<std::sync::Mutex<PathBuf>>>>,
+    shell_cwd: HostCwdCell,
+    /// See [`Self::session_cwd_handle`].
+    session_cwd: HostCwdCell,
     /// The loaded rule policy. `authorize` reads its allow/deny/ask buckets.
     policy: Arc<PermissionPolicy>,
     /// Prompt transport consulted only when `authorize` returns `Ask` for a
@@ -1054,7 +1059,8 @@ impl PolicyPermissionGate {
             policy.mode == PermissionMode::Auto && !auto_mode_disabled_from_settings;
         Self {
             cwd_provider: None,
-            shell_cwd: Arc::new(std::sync::OnceLock::new()),
+            shell_cwd: HostCwdCell::default(),
+            session_cwd: HostCwdCell::default(),
             live_state: std::sync::RwLock::new(LivePermissionState::from_policy(&policy)),
             bypass_permissions_confirmed: std::sync::atomic::AtomicBool::new(
                 policy.bypass_permissions_available,
@@ -1156,16 +1162,15 @@ impl PolicyPermissionGate {
     /// the gate (same pattern as [`Self::live_model_provider_handle`]). Until it is
     /// filled, a shell command counts as started in the original cwd.
     #[must_use]
-    pub fn shell_cwd_handle(&self) -> Arc<std::sync::OnceLock<Arc<std::sync::Mutex<PathBuf>>>> {
+    pub fn shell_cwd_handle(&self) -> HostCwdCell {
         Arc::clone(&self.shell_cwd)
     }
 
-    /// Where the next command of the shells starts.
-    fn shell_cwd(&self) -> Option<PathBuf> {
-        let cell = self.shell_cwd.get()?;
-        let cwd = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        // The shells leave a folder that is gone.
-        cwd.is_dir().then_some(cwd)
+    /// The same for the folder of the session, which `cd` in a shell does not move but
+    /// a worktree does. A `Monitor` starts there.
+    #[must_use]
+    pub fn session_cwd_handle(&self) -> HostCwdCell {
+        Arc::clone(&self.session_cwd)
     }
 
     /// Tell `policy` in which folder a command of the tool `name` starts, unless in the
@@ -1176,10 +1181,19 @@ impl PolicyPermissionGate {
         name: &str,
         folded: &FoldedPermissionContext,
     ) -> PermissionPolicy {
+        let live = |cell: &HostCwdCell| {
+            let cwd = cell
+                .get()?
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            // The shells leave a folder that is gone.
+            cwd.is_dir().then_some(cwd)
+        };
         let cwd = match &folded.cwd {
             Some(cwd) => Some(cwd.clone()),
-            // Not for a Monitor, which starts in the folder of the session.
-            None if crate::shell_command::is_shell_tool(name) => self.shell_cwd(),
+            None if crate::shell_command::is_shell_tool(name) => live(&self.shell_cwd),
+            None if name == "Monitor" => live(&self.session_cwd),
             None => None,
         };
         let (Some(cwd), Some(roots)) = (cwd, &policy.roots) else {

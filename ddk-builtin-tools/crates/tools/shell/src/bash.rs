@@ -3868,16 +3868,9 @@ impl Tool for BashTool {
                     Some(dir) => self.ctx.agent_sandbox_root(dir),
                     None => (workspace.clone(), sandbox::root::SandboxRootScope::Session),
                 };
-                let root = sandbox_root.clone();
-                let private = self.ctx.isolated_shell.is_some();
+                let (ctx, root) = (self.ctx.clone(), sandbox_root.clone());
                 let rooted_runtime = tokio::task::spawn_blocking(move || {
-                    let mut cfg = if private {
-                        sandbox_runtime
-                    } else {
-                        sandbox::root::rooted_at(&sandbox_runtime, &root, scope)
-                    };
-                    sandbox::policy_convert::reconcile_deny_write_symlinks(&mut cfg);
-                    cfg
+                    ctx.rooted_sandbox(sandbox_runtime, &root, scope)
                 })
                 .await
                 .map_err(|e| ToolError::Internal(e.to_string()))?;

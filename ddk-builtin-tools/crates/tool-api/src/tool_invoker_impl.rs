@@ -23,7 +23,8 @@ use std::sync::Arc;
 /// Identify a tool-owned ASK without guessing from a wire name.  MCP tools
 /// expose their clamp through `is_mcp`, while Workflow's nested Read check
 /// carries a structured blocked path. `PermissionPromptTool` is the explicit
-/// requires-user-interaction reason. Ordinary Bash sandbox asks intentionally
+/// requires-user-interaction reason, and a `SafetyCheck` is no question that a
+/// rule for the tool may answer. Ordinary Bash sandbox asks intentionally
 /// do not use this protected path and retain their existing carve-outs.
 fn tool_permission_ask_is_protected(
     tool: &dyn crate::tool_trait::Tool,
@@ -40,6 +41,7 @@ fn tool_permission_ask_is_protected(
         || matches!(
             reason,
             permission::PermissionDecisionReason::PermissionPromptTool { .. }
+                | permission::PermissionDecisionReason::SafetyCheck { .. }
         )
 }
 

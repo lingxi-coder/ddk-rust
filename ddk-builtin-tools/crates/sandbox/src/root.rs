@@ -92,6 +92,21 @@ pub fn rooted_at(
     cfg
 }
 
+/// Deny in `rooted`, whose root is another, also what the relative rules of `cfg` deny
+/// in `folder`.
+pub fn deny_also_in(rooted: &mut SandboxRuntimeConfig, cfg: &SandboxRuntimeConfig, folder: &Path) {
+    let folder = folder.to_string_lossy();
+    let (rules, fs) = (&cfg.filesystem, &mut rooted.filesystem);
+    for (rules, denied) in [
+        (&rules.deny_write, &mut fs.deny_write),
+        (&rules.deny_read, &mut fs.deny_read),
+    ] {
+        for path in rules.iter().filter_map(|it| resolve_relative(it, &folder)) {
+            push_unique(denied, Path::new(&path));
+        }
+    }
+}
+
 /// Where a rule allows the `root`, or a part of it that contains `dir`, allow an agent
 /// only `dir`. If a rule denies the place of `dir`, leave all rules as they are:
 /// bubblewrap keeps only the denials inside a writable directory, so it would let the
@@ -319,6 +334,31 @@ mod tests {
             let scope = SandboxRootScope::AgentIn(Path::new("/repo").join(dir));
             assert_eq!(allowed("/repo", scope), session, "{dir}");
         }
+    }
+
+    #[test]
+    fn the_denials_of_another_folder_are_added() {
+        let mut base = cfg(&["."], &["./infra", "/etc"]);
+        base.filesystem.deny_read = vec!["./.env".into(), "**/*.key".into(), "~/.ssh".into()];
+        let mut rooted = rooted_at(&base, Path::new("/repo/wt"), SandboxRootScope::Agent);
+        let writable = rooted.filesystem.allow_write.clone();
+        for folder in ["/repo", "/repo/wt"] {
+            deny_also_in(&mut rooted, &base, Path::new(folder));
+        }
+        let fs = rooted.filesystem;
+        assert_eq!(fs.allow_write, writable);
+        assert_eq!(fs.deny_write[..2], ["/repo/wt/infra", "/etc"]);
+        assert_eq!(fs.deny_write.last().unwrap(), "/repo/infra");
+        assert_eq!(
+            fs.deny_read,
+            [
+                "/repo/wt/.env",
+                "/repo/wt/**/*.key",
+                "~/.ssh",
+                "/repo/.env",
+                "/repo/**/*.key",
+            ]
+        );
     }
 
     #[test]

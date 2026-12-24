@@ -113,7 +113,7 @@ runner.run(user, session_id, Content::new("user").with_text(news.join("\n"))).aw
 
 ## 引擎的来源
 
-`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `e6c44cf7548cf6489a2dd1bf77891d24e67c86fb`。`crates/SOURCES` 列出每个文件和它的校验值：
+`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `84d237c668627bbdbef8e69e0c7d40c812db1b50`。`crates/SOURCES` 列出每个文件和它的校验值：
 
 - `=`：与来源逐字节相同，共 458 个。四个工具 crate（`tools/file`、`tools/shell`、`tools/web`、`tools/task`）全部在其中，只有测试 `web_fetch_test.rs` 换了目录名。
 - `-`：有改动，共 151 个，第一行写着改了什么。绝大多数是模块清单和公用文件，去掉了这些工具用不到的部分，留下的代码不变。其余是把产品目录 `.lingxi` 换成 `.ddk`，以及一处 TLS 设置：写明使用哪个加密库，否则宿主带来第二个时程序会崩溃。

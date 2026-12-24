@@ -107,16 +107,25 @@ impl Call<'_> {
     }
 
     async fn answer(&self, tool: &str, command: &str) -> Answer {
-        let context = PermissionCheckContext {
-            cwd: self.agent.clone(),
-            ..PermissionCheckContext::default()
-        };
-        let input = input(command);
-        match self.gate().check_with_context(tool, &input, &context).await {
-            PermissionOutcome::Deny { reason, .. } if reason.string_at("") == Some("asked") => Ask,
-            PermissionOutcome::Deny { .. } => Deny,
-            _ => Allow,
-        }
+        answer_of(&self.gate(), tool, command, self.agent.clone()).await
+    }
+}
+
+async fn answer_of(
+    gate: &PolicyPermissionGate,
+    tool: &str,
+    command: &str,
+    cwd: Option<PathBuf>,
+) -> Answer {
+    let context = PermissionCheckContext {
+        cwd,
+        ..PermissionCheckContext::default()
+    };
+    let input = input(command);
+    match gate.check_with_context(tool, &input, &context).await {
+        PermissionOutcome::Deny { reason, .. } if reason.string_at("") == Some("asked") => Ask,
+        PermissionOutcome::Deny { .. } => Deny,
+        _ => Allow,
     }
 }
 
@@ -403,6 +412,33 @@ async fn an_agent_with_its_own_folder_does_not_follow_the_shell() {
         };
         let answer = call.answer(tool, command).await;
         assert_eq!(answer, expected, "{tool} of {agent:?}: {command}");
+    }
+}
+
+/// The session may be in a worktree, wherever its shells are.
+#[tokio::test]
+async fn a_monitor_is_judged_from_the_folder_of_the_session() {
+    let (_temp, dir) = folders();
+    let project = dir.join("proj");
+    for (session, command, expected) in [
+        ("proj/sub", "tail -f ../secrets/token.txt", Deny),
+        ("proj/sub", "tail -f ../a.txt", Allow),
+        ("proj/sub", "tail -f ../../a.txt", Ask),
+        ("worktree", "tail -f ../proj/secrets/token.txt", Deny),
+        ("worktree", "tail -f ../a.txt", Ask),
+    ] {
+        let call = Call {
+            project: &project,
+            mode: Default,
+            shell: project.join("private"),
+            agent: None,
+            allow: None,
+        };
+        let gate = call.gate();
+        let session = Arc::new(Mutex::new(dir.join(session)));
+        gate.session_cwd_handle().set(session).unwrap();
+        let answer = answer_of(&gate, "Monitor", command, None).await;
+        assert_eq!(answer, expected, "{command}");
     }
 }
 
