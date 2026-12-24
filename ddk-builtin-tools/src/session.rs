@@ -111,7 +111,6 @@ pub(crate) struct Session {
     sandbox: SandboxRuntimeConfig,
     runner: Arc<dyn SandboxRunner>,
     policy: Arc<PermissionPolicy>,
-    gate: Arc<PolicyPermissionGate>,
     /// For the descriptions of the tools, which are the same for every agent.
     listed: OnceLock<Arc<AgentTools>>,
     state: Mutex<State>,
@@ -198,6 +197,7 @@ impl Session {
             ],
         ));
         let gate = Arc::new(PolicyPermissionGate::new(policy.clone(), Arc::new(AskThroughDdk)));
+        let runner = runtime::desktop::new_live_sandbox_runner_with_permission_gate(gate);
         Self {
             engine,
             id: SessionId::from_uuid(uuid),
@@ -206,9 +206,8 @@ impl Session {
             created: OnceLock::new(),
             tasks,
             sandbox,
-            runner: runtime::desktop::new_live_sandbox_runner_with_permission_gate(gate.clone()),
+            runner,
             policy,
-            gate,
             listed: OnceLock::new(),
             state: Mutex::new(State {
                 used: Instant::now(),
@@ -274,6 +273,9 @@ impl Session {
         let cwd = SessionCwd::new(root.clone(), trusted);
         let live = Arc::new(Mutex::new(folder.clone()));
         cwd.link_live_cwd(live.clone());
+        let gate = PolicyPermissionGate::new(self.policy.clone(), Arc::new(AskThroughDdk));
+        let _ = gate.shell_cwd_handle().set(live.clone());
+        let gate = Arc::new(gate);
         let ctx = BuiltinToolContext {
             tool_execution_policy: Default::default(),
             side_chat: false,
@@ -297,7 +299,7 @@ impl Session {
             agent_name_registry: None,
             task_registry: Some(self.tasks.clone()),
             mailbox_router: None,
-            permission_gate: Some(self.gate.clone()),
+            permission_gate: Some(gate.clone()),
             bash_edit_diff: None,
             read_file_state: reads.clone(),
             read_deny_exclude_globs: permission::read_deny_exclude_globs(&self.policy, &root),
@@ -322,7 +324,7 @@ impl Session {
         tool_task::register_all(&mut registry, ctx);
         let registry = Arc::new(registry);
         let invoker = RegistryToolInvoker::new(registry.clone())
-            .with_gate(self.gate.clone())
+            .with_gate(gate)
             .with_read_file_state(reads.clone());
         AgentTools { registry, invoker, reads, root, folder: live, noted: Mutex::new(folder) }
     }

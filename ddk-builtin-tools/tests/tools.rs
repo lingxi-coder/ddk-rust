@@ -147,6 +147,38 @@ async fn a_shell_stays_in_the_folder_it_went_to() {
     assert_eq!(words(&answers[1]), desk.path("inner"));
 }
 
+/// What a command may do is judged from the folder in which it starts.
+#[tokio::test]
+async fn powershell_goes_where_bash_went() {
+    if !powershell_is_installed() {
+        eprintln!("skipping: pwsh is not installed");
+        return;
+    }
+    let desk = Desk::new();
+    desk.write("inner/a.txt", "");
+    let tools = desk
+        .tools()
+        .permission_mode(PermissionMode::AcceptEdits)
+        .allow("PowerShell(Set-Location *)")
+        .build()
+        .unwrap();
+    let work = Work::new(
+        &tools,
+        vec![
+            call("Bash", json!({"command": "cd inner"})),
+            call("PowerShell", json!({"command": "Set-Content ../made.txt 'text'"})),
+            call("PowerShell", json!({"command": "Set-Location .."})),
+            call("Bash", json!({"command": "pwd"})),
+            text("done"),
+        ],
+    )
+    .await;
+    let events = work.run("go").await;
+    assert!(events.iter().all(|event| event.actions.tool_confirmation.is_none()));
+    assert_eq!(desk.read("made.txt"), "text\n");
+    assert_eq!(words(&work.answers()[3]), desk.root.to_str().unwrap());
+}
+
 /// The tool adds to a command to learn where the shell went.
 #[tokio::test]
 async fn a_command_may_end_with_anything() {
@@ -409,14 +441,9 @@ async fn a_cancelled_run_moves_its_command_to_the_background() {
             tokio::time::sleep(Duration::from_millis(500)).await;
             desk.read("ticks") != ticks
         };
-        if tool == "Bash" {
-            assert!(goes_on().await);
-            tools.close_session(&who()).await.unwrap();
-            assert!(!goes_on().await);
-        } else {
-            // There is no background for PowerShell. The command ends.
-            while goes_on().await {}
-        }
+        assert!(goes_on().await, "{tool}");
+        tools.close_session(&who()).await.unwrap();
+        assert!(!goes_on().await, "{tool}");
         assert!(desk.read("ticks").lines().count() < 200, "{tool}");
     }
 }

@@ -130,7 +130,7 @@ pub(crate) fn background_tasks_disabled() -> bool {
 
 /// Port of `getBackgroundUsageNote` (`prompt.ts:35`). Returns `None` when
 /// `LINGXI_DISABLE_BACKGROUND_TASKS` is truthy.
-fn background_usage_note(budget: u64) -> Option<String> {
+pub(crate) fn background_usage_note(budget: u64) -> Option<String> {
     if background_tasks_disabled() {
         return None;
     }

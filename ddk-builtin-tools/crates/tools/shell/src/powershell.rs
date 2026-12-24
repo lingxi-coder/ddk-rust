@@ -5,21 +5,33 @@
 //!
 //! See spec §7 wire identifiers (PowerShell row).
 
+use crate::bash::{
+    background_description_source, background_ends_with_final_response,
+    bash_background_max_timeout_ms, ephemeral_id, output_path, resolve_background_timeout_ms,
+    with_cwd_reset_warning, without_background, BackgroundRequestSettled, BackgroundedCommand,
+    BashTool, BASH_BACKGROUND_DEFAULT_TIMEOUT_MS,
+};
+use crate::prompt::{background_tasks_disabled, background_usage_note};
 use crate::shared::strip_ansi_count;
 use async_trait::async_trait;
+use lingxi_core::host::agent_processes::is_stop_pending;
 use lingxi_core::host::shell_support::format_duration_ms;
+use lingxi_core::host::task_registry::TaskBackgroundReason;
 use lingxi_core::host::ForegroundOutcome;
 use mobile_linux_api::{ProcessError, ProcessOutput};
 use once_cell::sync::Lazy;
+use permission::powershell_containment::normalize_cmdlet;
 use permission::result::PermissionMetadata;
 use permission::{PermissionDecisionReason, PermissionResult};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use telemetry::sink::{AnalyticsValue, LogEventMetadata};
 use telemetry::tengu::tool::{POWERSHELL_COMPLETED, POWERSHELL_FAILED, POWERSHELL_STARTED};
-use tool_api::context::ToolUseContext;
+use tool_api::context::{ToolCancellationScope, ToolUseContext};
 use tool_api::progress::ToolProgressSender;
 use tool_api::tool_trait::{
     DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolInputRepairMetadata,
@@ -41,11 +53,20 @@ pub const TOOL_NAME: &str = "PowerShell";
 
 /// What claude-code appends to every command: `pwsh -Command` alone turns each
 /// failure of a native program into exit code 1, and `grep` 2 or `robocopy` 8
-/// would read as success. `SetShouldExit` rather than `exit`, which drops
-/// output that is still being formatted.
+/// would read as success. In between, the command tells its folder. In strict
+/// mode it would be an error that no program has set `$LASTEXITCODE`.
+const TAKE_EXIT_CODE: &str = "\
+\n; $_ok = $?; Set-StrictMode -Off\
+; $_ec = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($_ok) { 0 } else { 1 }";
+/// `SetShouldExit` rather than `exit`, which drops output that is still being
+/// formatted.
 const KEEP_EXIT_CODE: &str = "\
-\n; $_ec = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($?) { 0 } else { 1 }\
 \n; if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { $host.SetShouldExit($_ec) } else { exit $_ec }";
+/// Tells the folder from inside a sandbox: as for Bash, the tracking file is
+/// opened outside, as descriptor 3. macOS denies `/dev/fd/3` there.
+const CWD_TO_DESCRIPTOR_3: &str = "\
+\n; try { $_f = [IO.FileStream]::new([Microsoft.Win32.SafeHandles.SafeFileHandle]::new([IntPtr]3, $false), [IO.FileAccess]::Write)\
+; $_b = [Text.Encoding]::UTF8.GetBytes((Get-Location -PSProvider FileSystem).ProviderPath); $_f.Write($_b, 0, $_b.Length); $_f.Dispose() } catch { }";
 /// Without a profile: the exit code of a program it runs would count as the
 /// command's.
 const PWSH_FLAGS: [&str; 3] = ["-NoProfile", "-NonInteractive", "-Command"];
@@ -98,6 +119,53 @@ fn source_u64_at(
         .then_some(value as u64)
 }
 
+/// Writes the folder in which the command ends to `file`, also after a failure.
+fn cwd_to_file(file: &std::path::Path) -> String {
+    format!(
+        "\n; try {{ (Get-Location -PSProvider FileSystem).ProviderPath | Out-File -LiteralPath '{}' -Encoding utf8 -NoNewline -ErrorAction Stop }} catch {{ }}",
+        file.display().to_string().replace('\'', "''")
+    )
+}
+
+/// The point of a sleep is to finish: claude-code does not move a command that
+/// starts with one to the background at its timeout.
+fn starts_with_sleep(command: &str) -> bool {
+    command
+        .split_whitespace()
+        .next()
+        .is_some_and(|word| normalize_cmdlet(word) == "start-sleep")
+}
+
+/// Whether the command contains something like `cd`.
+fn changes_cwd(command: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || ";|&(){}".contains(c))
+        .any(|word| {
+            matches!(
+                normalize_cmdlet(word).as_str(),
+                "set-location" | "push-location" | "pop-location"
+            )
+        })
+}
+
+/// The `timeout` of a call. In the background it limits how long the command may
+/// run, as for Bash.
+fn timeout_ms(
+    input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    run_bg: bool,
+) -> Result<u64, String> {
+    let timeout = source_u64_at(input, "/timeout").unwrap_or(POWERSHELL_DEFAULT_TIMEOUT_MS);
+    let limit = if run_bg {
+        bash_background_max_timeout_ms()
+    } else {
+        POWERSHELL_MAX_TIMEOUT_MS
+    };
+    if timeout > limit {
+        return Err(format!("timeout {timeout} exceeds limit {limit}"));
+    }
+    Ok(timeout)
+}
+
 /// Build the PowerShell tool-result `data` payload for a finished command.
 ///
 /// `is_error` runs through the 2.1.196 exit-code reinterpretation
@@ -137,13 +205,39 @@ fn powershell_result_data(
 #[derive(Clone)]
 pub struct PowerShellTool {
     ctx: BuiltinToolContext,
+    /// Keeps the working directory and the commands in the background, in the same
+    /// way for both shells.
+    shell: BashTool,
 }
 
 impl PowerShellTool {
     /// Construct a fresh tool bound to the given builtin context.
     #[must_use]
     pub fn new(ctx: BuiltinToolContext) -> Self {
-        Self { ctx }
+        let bash = BashTool::new(ctx.clone());
+        Self::beside(ctx, &bash)
+    }
+
+    /// The PowerShell of a session that has `bash` too: a `cd` in one of the two
+    /// shells moves both.
+    #[must_use]
+    pub fn beside(ctx: BuiltinToolContext, bash: &BashTool) -> Self {
+        Self {
+            ctx,
+            shell: bash.clone(),
+        }
+    }
+
+    fn has_background_mode(&self) -> bool {
+        !self.ctx.requires_inline_foreground()
+            && self.ctx.isolated_shell.is_none()
+            && !background_tasks_disabled()
+    }
+
+    /// The native sandbox of Windows gives a command none of the host's folders.
+    fn has_persistent_cwd(&self) -> bool {
+        self.ctx.isolated_shell.is_none()
+            && !(cfg!(windows) && self.ctx.effective_sandbox_runtime().enabled)
     }
 }
 
@@ -161,6 +255,8 @@ static INPUT_SCHEMA: Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
         "additionalProperties": false
     }))
 });
+static INPUT_SCHEMA_NO_BACKGROUND: Lazy<lingxi_core::types::utf16_json::Utf16JsonProjection> =
+    Lazy::new(|| without_background(&INPUT_SCHEMA));
 
 #[async_trait]
 impl Tool for PowerShellTool {
@@ -168,7 +264,11 @@ impl Tool for PowerShellTool {
         TOOL_NAME
     }
     fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
-        &INPUT_SCHEMA
+        if self.has_background_mode() {
+            &INPUT_SCHEMA
+        } else {
+            &INPUT_SCHEMA_NO_BACKGROUND
+        }
     }
     fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
         ToolInputRepairMetadata::Known {
@@ -229,7 +329,17 @@ impl Tool for PowerShellTool {
         &self,
         _: &PromptOptions,
     ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
-        lingxi_core::types::utf16_json::Utf16JsonProjection::from("Run a PowerShell command.")
+        let mut prompt = String::from("Run a PowerShell command.");
+        if self.has_persistent_cwd() {
+            prompt.push_str(" The working directory persists between commands; shell state (variables, functions) does not.");
+        }
+        if self.has_background_mode() {
+            if let Some(note) = background_usage_note(BASH_BACKGROUND_DEFAULT_TIMEOUT_MS) {
+                prompt.push(' ');
+                prompt.push_str(&note);
+            }
+        }
+        prompt.into()
     }
 
     async fn validate_input(
@@ -243,13 +353,9 @@ impl Tool for PowerShellTool {
         if cmd.is_empty() {
             return Err(ValidationError("`command` must not be empty".into()));
         }
-        if let Some(t) = source_u64_at(input, "/timeout") {
-            if t > POWERSHELL_MAX_TIMEOUT_MS {
-                return Err(ValidationError(
-                    format!("timeout {t} exceeds limit {POWERSHELL_MAX_TIMEOUT_MS}").into(),
-                ));
-            }
-        }
+        // `call` tells who may not use the background.
+        let run_bg = self.shell.runs_in_background(input).unwrap_or(false);
+        timeout_ms(input, run_bg).map_err(|error| ValidationError(error.into()))?;
         // Windows sandbox-policy refusal: PowerShell cannot be sandbox-wrapped on
         // Windows, so a sandbox-required policy means the command must not run.
         // (/sandbox) Use the effective config so a live toggle is respected.
@@ -271,21 +377,29 @@ impl Tool for PowerShellTool {
         &self,
         input: lingxi_core::types::utf16_json::Utf16JsonProjection,
         ctx: ToolUseContext,
-        _progress_tx: ToolProgressSender,
+        progress_tx: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
         use lingxi_core::host::sandbox::ProcessCommand as SbxCommand;
         use sandbox::decision::{should_use_sandbox, SandboxDecision};
 
+        let cwd_change_origin = self.shell.cwd_change_origin().await;
         let cmd_str = input
             .string_at("/command")
             .ok_or_else(|| ToolError::InvalidInput("missing command".into()))?
             .to_string();
-        let timeout_ms = source_u64_at(&input, "/timeout").unwrap_or(POWERSHELL_DEFAULT_TIMEOUT_MS);
-        if timeout_ms > POWERSHELL_MAX_TIMEOUT_MS {
-            return Err(ToolError::InvalidInput(
-                format!("timeout {timeout_ms} exceeds limit {POWERSHELL_MAX_TIMEOUT_MS}").into(),
-            ));
+        // Like Bash: an agent that is being stopped starts nothing more.
+        if ctx
+            .agent_id
+            .is_some_and(|agent_id| is_stop_pending(&agent_id.to_string()))
+        {
+            return Err(ToolError::Aborted);
         }
+        // The command of a host request ends with the request.
+        let may_leave_the_turn = self.has_background_mode()
+            && ctx.cancellation_scope == ToolCancellationScope::ModelTurn;
+        let run_bg = self.shell.runs_in_background(&input)? && may_leave_the_turn;
+        let timeout_ms =
+            timeout_ms(&input, run_bg).map_err(|error| ToolError::InvalidInput(error.into()))?;
 
         // (/sandbox) Effective sandbox config for this command: frozen config
         // with `enabled` overridden by the live `/sandbox` toggle when wired.
@@ -318,14 +432,7 @@ impl Tool for PowerShellTool {
         };
 
         let started_at = SystemTime::now();
-        let request_id = format!(
-            "pwsh-{:016x}",
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u64
-                ^ u64::from(std::process::id())
-        );
+        let request_id = ephemeral_id("pwsh");
 
         let mut meta_start: LogEventMetadata = HashMap::new();
         meta_start.insert(
@@ -342,13 +449,10 @@ impl Tool for PowerShellTool {
             .at_pointer("/dangerouslyDisableSandbox")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
-        // Resolve the session cwd ONCE for this command (worktree parity
-        // plan, Task 2) — reused below for the sandbox wrap and the spawned
-        // process's `cwd`, so both read the same swap generation.
-        let workspace = self.ctx.cwd();
+        let (workspace, cwd) = self.shell.command_cwd(&ctx, run_bg)?;
         // A worktree-isolated or explicit-`cwd` agent runs in, and is
         // sandboxed to, its own directory — the same contract as Bash.
-        let (run_dir, sandbox_scope) = match &ctx.cwd {
+        let (sandbox_root, sandbox_scope) = match &ctx.cwd {
             Some(dir) => (dir.clone(), sandbox::root::SandboxRootScope::Agent),
             None => (workspace.clone(), sandbox::root::SandboxRootScope::Session),
         };
@@ -361,13 +465,20 @@ impl Tool for PowerShellTool {
             workspace.clone(),
         );
         let wrapped = matches!(&decision, SandboxDecision::Sandbox { .. });
-        let runner = if wrapped {
-            self.ctx.sandbox_runner.execution()
-        } else {
-            None
+        let command_runner = wrapped.then(|| {
+            let runner = &self.ctx.sandbox_runner;
+            runner.execution().unwrap_or_else(|| runner.clone())
+        });
+        let runner = command_runner.as_ref().unwrap_or(&self.ctx.sandbox_runner);
+        // Like Bash, a command in the background never moves the session.
+        let tracks_cwd = !run_bg && self.has_persistent_cwd();
+        let cwd_file = std::env::temp_dir().join(format!("claude-{request_id}-cwd"));
+        let tell_cwd = match (tracks_cwd, wrapped) {
+            (false, _) => String::new(),
+            (true, true) => CWD_TO_DESCRIPTOR_3.to_owned(),
+            (true, false) => cwd_to_file(&cwd_file),
         };
-        let runner = runner.as_ref().unwrap_or(&self.ctx.sandbox_runner);
-        let script = format!("{cmd_str}{KEEP_EXIT_CODE}");
+        let script = format!("{cmd_str}{TAKE_EXIT_CODE}{tell_cwd}{KEEP_EXIT_CODE}");
         let final_cmd = match decision {
             // HP-6: `sandbox.credentials` holds on the unsandboxed path too —
             // see the same arm in `bash.rs` for why `excludedCommands` and
@@ -391,15 +502,15 @@ impl Tool for PowerShellTool {
                     PWSH_FLAGS.join(" "),
                     quote(&script)
                 );
-                // Rooted at the directory the command runs in, like Bash.
-                let rooted_runtime = self.ctx.sandbox_runtime_at(&run_dir, sandbox_scope);
-                match runner
+                // Rooted at the session's or the agent's directory, like Bash.
+                let rooted_runtime = self.ctx.sandbox_runtime_at(&sandbox_root, sandbox_scope);
+                let command = match runner
                     .wrap(
                         &command,
                         &rooted_runtime,
                         self.ctx.platform,
                         Some("/bin/sh"),
-                        Some(run_dir.as_path()),
+                        Some(sandbox_root.as_path()),
                     )
                     .await
                 {
@@ -410,6 +521,12 @@ impl Tool for PowerShellTool {
                     Err(sandbox::wrap::SandboxWrapError::SbplWrite(s)) => {
                         return Err(ToolError::Io(s.into()));
                     }
+                };
+                if tracks_cwd {
+                    let file = quote(&cwd_file.display().to_string());
+                    format!("{{ {command}; }} 3>| {file}")
+                } else {
+                    command
                 }
             }
         };
@@ -431,7 +548,7 @@ impl Tool for PowerShellTool {
                 bin.display().to_string()
             },
             args,
-            cwd: Some(run_dir.clone()),
+            cwd: Some(cwd.clone()),
             env: HashMap::new(),
             timeout: Some(Duration::from_millis(timeout_ms)),
             stdin: None,
@@ -465,25 +582,136 @@ impl Tool for PowerShellTool {
                 .bypass_with_audit(pcmd, "powershell_tool_call")
         };
 
-        // At its timeout the command is killed together with the programs it has
-        // started, like a Bash command that may not move to the background.
-        let sandboxed = sandboxed.with_auto_background_on_timeout(false);
-        let cancel = ctx.cancel.clone().unwrap_or_default();
-        let outcome = tokio::select! {
-            biased;
-            // Dropping the run kills the same programs.
-            () = cancel.cancelled() => None,
-            outcome = self.ctx.process.run_foreground(&sandboxed) => Some(outcome),
+        // From here on as for Bash: the command gets the identity of a background
+        // task before it starts, and a row in `/tasks` once it has run for 2 s. At
+        // its timeout, on request and at a stop it goes on in the background. One
+        // that may not is killed together with the programs it has started.
+        let goes_on_after_timeout = may_leave_the_turn && !starts_with_sleep(&cmd_str);
+        let bound = if may_leave_the_turn {
+            self.shell.allocate_task_identity().await
+        } else {
+            None
         };
-        // The wrapped command has finished: tear down any per-command sandbox
-        // state. No-op for the default `LegacyWrapRunner`.
-        if wrapped {
-            runner.cleanup_after_command().await;
+        let on_demand =
+            (!run_bg && bound.is_some() && self.ctx.process.supports_foreground_backgrounding())
+                .then(|| Arc::new(tokio::sync::Notify::new()));
+        let sandboxed = self
+            .shell
+            .bind_identity(
+                sandboxed,
+                bound.as_ref(),
+                command_runner.clone(),
+                on_demand.clone(),
+            )
+            .with_auto_background_on_timeout(goes_on_after_timeout)
+            .with_background_timeout(
+                resolve_background_timeout_ms(&input, run_bg).map(Duration::from_millis),
+            )
+            .with_process_owner(ctx.agent_id.map(|agent_id| agent_id.to_string()));
+        let reason = Arc::new(AtomicU8::new(0));
+        let settled = Arc::new(tokio::sync::watch::channel(false).0);
+        let _background_settled = BackgroundRequestSettled(settled.clone());
+        let arming = match (&bound, &on_demand) {
+            (Some((task_id, _)), Some(notify)) => self.shell.arm_foreground_record(
+                &ctx,
+                task_id,
+                &cmd_str,
+                background_description_source(&input),
+                notify.clone(),
+                reason.clone(),
+                settled,
+                progress_tx,
+                goes_on_after_timeout,
+            ),
+            _ => None,
+        };
+        let cancel = ctx.cancel.clone().unwrap_or_default();
+        let outcome = if cancel.is_cancelled() {
+            // Nothing has started, and a stop must not start it.
+            None
+        } else if run_bg {
+            let started = self.ctx.process.spawn_background(&sandboxed).await;
+            Some(started.map(ForegroundOutcome::MovedToBackground))
+        } else {
+            let run = self.ctx.process.run_foreground(&sandboxed);
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                outcome = &mut run => Some(outcome),
+                () = cancel.cancelled() => match &on_demand {
+                    Some(notify) => {
+                        let stop = TaskBackgroundReason::TurnAbort as u8;
+                        let _ = reason.compare_exchange(0, stop, Ordering::SeqCst, Ordering::SeqCst);
+                        notify.notify_one();
+                        Some(run.await)
+                    }
+                    // Dropping the run kills the programs of the command.
+                    None => None,
+                },
+            }
+        };
+        let goes_on = matches!(outcome, Some(Ok(ForegroundOutcome::MovedToBackground(_))));
+        if let Some(arming) = arming {
+            if goes_on {
+                arming.keep_for_background().await;
+            } else {
+                arming.disarm().await;
+            }
+        }
+        let cwd_reset = match &outcome {
+            Some(Ok(ForegroundOutcome::Completed(_))) if tracks_cwd => {
+                self.shell
+                    .follow_cwd(
+                        &ctx,
+                        &cwd_file,
+                        &cwd,
+                        &workspace,
+                        cwd_change_origin.as_ref(),
+                    )
+                    .await
+            }
+            _ => None,
+        };
+        if !goes_on {
+            // The command has ended: tear down any per-command sandbox state
+            // (no-op for the default `LegacyWrapRunner`) and what was made for a
+            // command in the background.
+            if wrapped {
+                runner.cleanup_after_command().await;
+            }
+            let _ = std::fs::remove_file(&cwd_file);
+            if let (Some(registry), Some((task_id, _))) = (&self.ctx.task_registry, &bound) {
+                registry.discard_bash_output(task_id).await;
+            }
         }
         let run_result = match outcome {
             None => return Err(ToolError::Aborted),
             Some(Ok(ForegroundOutcome::Completed(out))) => Ok(out),
-            Some(Ok(ForegroundOutcome::MovedToBackground(_))) => Err(ProcessError::Unsupported),
+            Some(Ok(ForegroundOutcome::MovedToBackground(handle))) => {
+                let bound = self.shell.take_honoured_identity(bound, &handle).await;
+                let task_id = self
+                    .shell
+                    .acknowledge_background_task(
+                        &ctx,
+                        bound.as_ref(),
+                        &cmd_str,
+                        background_description_source(&input),
+                        &cwd,
+                        &handle,
+                    )
+                    .await?;
+                let reason = reason.load(Ordering::SeqCst);
+                return Ok(BackgroundedCommand {
+                    task_id: &task_id,
+                    output_path: output_path(bound.as_ref(), &handle),
+                    timed_out_after_ms: (!run_bg && reason == 0).then_some(timeout_ms),
+                    reason,
+                    cwd: changes_cwd(&cmd_str).then_some(&cwd),
+                    no_output_expected: false,
+                    ends_with_final_response: background_ends_with_final_response(&ctx),
+                }
+                .into_result());
+            }
             // A simple runner drops the output so far.
             Some(Err(ProcessError::Timeout)) => Ok(ProcessOutput {
                 stdout: String::new(),
@@ -501,8 +729,8 @@ impl Tool for PowerShellTool {
                 // carries a skip guard:
                 //   g = m.code===0 && !m.stdout && m.stderr && !m.backgroundTaskId
                 //   if (!g && mEo(e.command, m.code, _).prResolved && …)
-                // (the `backgroundTaskId` conjunct is vacuous here — this tool has
-                // no background path). Byte-noop when OTEL is off.
+                // (a command that goes on in the background has returned above).
+                // Byte-noop when OTEL is off.
                 let quiet_success_with_stderr =
                     out.exit_code == 0 && out.stdout.is_empty() && !out.stderr.is_empty();
                 if !quiet_success_with_stderr {
@@ -516,6 +744,7 @@ impl Tool for PowerShellTool {
                     let told = format!("Command timed out after {limit} {stderr_clean}");
                     stderr_clean = told.trim_end().to_owned();
                 }
+                let stderr_clean = with_cwd_reset_warning(stderr_clean, cwd_reset.as_deref());
                 // no-truncation: A1/STEP-4 — same contract as Bash. 2.1.220
                 // has no shell output truncator left; `maxResultSizeChars:30000`
                 // (BIN off 235536522) is a PERSISTENCE threshold consumed by
@@ -616,7 +845,7 @@ mod tests {
     use std::ffi::OsString;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
-    use tool_api::test_support::{fresh_ctx, fresh_tx, shell_test_ctx};
+    use tool_api::test_support::{fresh_ctx, fresh_tx, shell_test_ctx, shell_test_ctx_in};
 
     // PATH is process-global, and several tests install different temporary
     // `pwsh` binaries. The override CARRIES the crate-wide writer guard, so it
@@ -969,8 +1198,9 @@ echo stub
                 with: Some(end),
                 ..Default::default()
             });
+            let input = source_json!({"command": "Start-Sleep 200"});
             let r = PowerShellTool::new(ctx)
-                .call(source_json!({"command": "make"}), fresh_ctx(), fresh_tx())
+                .call(input, fresh_ctx(), fresh_tx())
                 .await
                 .unwrap();
             let data = data_value(&r.data);
@@ -1020,11 +1250,175 @@ echo stub
         assert_eq!(runner.starts.load(Ordering::SeqCst), 1);
     }
 
+    /// A `pwsh` to be found. The runners here never start it.
+    #[cfg(not(target_os = "windows"))]
+    fn fake_pwsh() -> (tempfile::TempDir, PathOverride) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pwsh"), "").unwrap();
+        let path = PathOverride::set(dir.path());
+        (dir, path)
+    }
+
+    fn quiet() -> ProcessOutput {
+        ProcessOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+            timed_out: false,
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_cd_lasts_in_both_shells() {
+        let _pwsh = fake_pwsh();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let (session, sub, outside) = (dir.join("it's"), dir.join("it's/sub"), dir.join("out"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let runner = Arc::new(Ends {
+            with: Some(Ok(quiet())),
+            ..Default::default()
+        });
+        let mut ctx = shell_test_ctx_in(quiet(), session.clone());
+        ctx.process = runner.clone();
+        let bash = BashTool::new(ctx.clone());
+        let powershell = PowerShellTool::beside(ctx, &bash);
+        let agent = Some(lingxi_core::types::AgentId::new());
+        for (tool, agent_id, starts_in, goes_to) in [
+            (&powershell as &dyn Tool, None, &session, &sub),
+            (&powershell, agent, &sub, &session),
+            (&powershell, None, &sub, &sub),
+            (&bash, None, &sub, &session),
+            (&powershell, None, &session, &sub),
+            (&bash, None, &sub, &sub),
+            // Out of the folder of the session it only gets for one command.
+            (&powershell, None, &sub, &outside),
+            (&powershell, None, &session, &session),
+        ] {
+            *runner.goes_to.lock().unwrap() = Some(goes_to.clone());
+            let mut ctx = fresh_ctx();
+            ctx.agent_id = agent_id;
+            let r = tool
+                .call(source_json!({"command": "cd x"}), ctx, fresh_tx())
+                .await
+                .unwrap();
+            let (cwd, _) = runner.seen.lock().unwrap().pop().unwrap();
+            assert_eq!(&cwd, starts_in);
+            let told = data_value(&r.data)["stderr"].to_string();
+            let reset = told.contains("Shell cwd was reset to");
+            assert_eq!(reset, *goes_to == outside, "{told}");
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_command_goes_on_in_the_background() {
+        let _pwsh = fake_pwsh();
+        let runner = Arc::new(Ends {
+            with: Some(Err(ProcessError::Timeout)),
+            ..Default::default()
+        });
+        let mut ctx = shell_test_ctx(quiet());
+        ctx.process = runner.clone();
+        let tool = PowerShellTool::new(ctx);
+        let call = |input: serde_json::Value, scope| {
+            let mut ctx = fresh_ctx();
+            ctx.cancellation_scope = scope;
+            tool.call(source_json_value(input), ctx, fresh_tx())
+        };
+        let turn = ToolCancellationScope::ModelTurn;
+
+        let input =
+            json!({"command": "cd sub; make", "run_in_background": true, "timeout": 7_200_000});
+        let r = call(input, turn).await.unwrap();
+        assert!(!r.is_error);
+        let data = data_value(&r.data);
+        assert_eq!(data["backgroundTaskId"], "started");
+        assert!(data.get("timedOutAfterMs").is_none(), "{data}");
+        let told = model_text(&r.model_content).unwrap();
+        assert!(told.starts_with("Command running in background with ID: started."));
+        assert!(told.contains("Session cwd remains"), "{told}");
+        let (_, script) = runner.seen.lock().unwrap().pop().unwrap();
+        assert!(!script.contains("Get-Location"), "{script}");
+
+        let r = call(json!({"command": "make", "timeout": 5_000}), turn).await;
+        let r = r.unwrap();
+        assert!(!r.is_error);
+        let data = data_value(&r.data);
+        assert_eq!(data["backgroundTaskId"], "moved");
+        assert_eq!(data["timedOutAfterMs"], 5_000);
+        let told = model_text(&r.model_content).unwrap();
+        assert!(told.contains("within its 5s timeout"), "{told}");
+        assert!(!told.contains("Session cwd remains"), "{told}");
+
+        // A command that only waits, and one that belongs to a request, do not.
+        for (command, scope) in [
+            ("sleep 9; 'late'", turn),
+            ("Start-Sleep -Seconds 9", turn),
+            ("make", ToolCancellationScope::HostRequest),
+        ] {
+            let input = json!({"command": command, "run_in_background": scope != turn});
+            let r = call(input, scope).await.unwrap();
+            assert_eq!(data_value(&r.data)["timed_out"], true, "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_background_is_only_offered_where_there_is_one() {
+        for side_chat in [false, true] {
+            let mut ctx = shell_test_ctx(quiet());
+            ctx.side_chat = side_chat;
+            let tool = PowerShellTool::new(ctx);
+            let offered = tool
+                .input_schema()
+                .at_pointer("/properties/run_in_background");
+            assert_eq!(offered.is_none(), side_chat);
+            let prompt = tool.prompt(&PromptOptions::default()).await;
+            let prompt = prompt.string_at("").unwrap();
+            assert!(prompt.contains("working directory persists"), "{prompt}");
+            assert_eq!(prompt.contains("run_in_background"), !side_chat);
+            // There it is a limit for the time in the background.
+            let input =
+                source_json!({"command": "make", "run_in_background": true, "timeout": 7_200_000});
+            let valid = tool.validate_input(&input, &fresh_ctx()).await;
+            assert_eq!(valid.is_ok(), !side_chat);
+        }
+    }
+
     /// Ends a command as `with` says. Without it a command goes on for ever.
     #[derive(Default)]
     struct Ends {
         with: Option<Result<ProcessOutput, ProcessError>>,
         starts: AtomicUsize,
+        /// The folder in which the commands end.
+        goes_to: Mutex<Option<PathBuf>>,
+        /// The folder and the script of each command.
+        seen: Mutex<Vec<(PathBuf, String)>>,
+    }
+
+    impl Ends {
+        fn start(&self, cmd: &SandboxedCommand) {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            let script = cmd.inner().args.last().unwrap().clone();
+            if let Some(folder) = &*self.goes_to.lock().unwrap() {
+                // As PowerShell and `sh` read the name of the file.
+                let (file, quote) = match script.split_once("Out-File -LiteralPath '") {
+                    Some((_, file)) => (file.split_once("' -Encoding").unwrap().0, "''"),
+                    None => {
+                        let (_, file) = script.rsplit_once("pwd -P >| '").unwrap();
+                        (file.trim_end().strip_suffix('\'').unwrap(), r"'\''")
+                    }
+                };
+                let file = file.replace(quote, "'");
+                std::fs::write(file, folder.display().to_string()).unwrap();
+            }
+            let cwd = cmd.inner().cwd.clone().unwrap();
+            self.seen.lock().unwrap().push((cwd, script));
+        }
     }
 
     #[async_trait]
@@ -1033,11 +1427,16 @@ echo stub
             &self,
             cmd: &SandboxedCommand,
         ) -> Result<ForegroundOutcome, ProcessError> {
-            assert!(!cmd.auto_background_on_timeout());
-            self.starts.fetch_add(1, Ordering::SeqCst);
+            self.start(cmd);
             let Some(end) = self.with.clone() else {
                 return std::future::pending().await;
             };
+            if matches!(end, Err(ProcessError::Timeout)) && cmd.auto_background_on_timeout() {
+                return Ok(ForegroundOutcome::MovedToBackground(ProcessHandle {
+                    task_id: "moved".into(),
+                    pid: 1,
+                }));
+            }
             end.map(ForegroundOutcome::Completed)
         }
 
@@ -1047,9 +1446,13 @@ echo stub
 
         async fn spawn_background(
             &self,
-            _: &SandboxedCommand,
+            cmd: &SandboxedCommand,
         ) -> Result<ProcessHandle, ProcessError> {
-            Err(ProcessError::Unsupported)
+            self.start(cmd);
+            Ok(ProcessHandle {
+                task_id: "started".into(),
+                pid: 1,
+            })
         }
 
         async fn kill(&self, _: &ProcessHandle) -> Result<(), ProcessError> {

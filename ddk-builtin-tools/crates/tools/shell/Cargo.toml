@@ -1,3 +1,4 @@
+# Reduced from LingXi `harness-runtime/crates/tools/shell/Cargo.toml`: without what only a test on Windows needs.
 [package]
 name = "tool-shell"
 version = "0.12.0"

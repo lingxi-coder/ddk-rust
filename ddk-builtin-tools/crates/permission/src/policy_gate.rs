@@ -753,6 +753,8 @@ impl LivePermissionState {
 /// Enforcing gate over a [`PermissionPolicy`] (see module docs).
 pub struct PolicyPermissionGate {
     cwd_provider: Option<Arc<dyn Fn() -> PathBuf + Send + Sync>>,
+    /// See [`Self::shell_cwd_handle`].
+    shell_cwd: Arc<std::sync::OnceLock<Arc<std::sync::Mutex<PathBuf>>>>,
     /// The loaded rule policy. `authorize` reads its allow/deny/ask buckets.
     policy: Arc<PermissionPolicy>,
     /// Prompt transport consulted only when `authorize` returns `Ask` for a
@@ -1052,6 +1054,7 @@ impl PolicyPermissionGate {
             policy.mode == PermissionMode::Auto && !auto_mode_disabled_from_settings;
         Self {
             cwd_provider: None,
+            shell_cwd: Arc::new(std::sync::OnceLock::new()),
             live_state: std::sync::RwLock::new(LivePermissionState::from_policy(&policy)),
             bypass_permissions_confirmed: std::sync::atomic::AtomicBool::new(
                 policy.bypass_permissions_available,
@@ -1147,6 +1150,19 @@ impl PolicyPermissionGate {
     pub fn with_cwd_provider(mut self, provider: Arc<dyn Fn() -> PathBuf + Send + Sync>) -> Self {
         self.cwd_provider = Some(provider);
         self
+    }
+
+    /// Handle to the set-once cell of the shells' live cwd, which exists only after
+    /// the gate (same pattern as [`Self::live_model_provider_handle`]). Until it is
+    /// filled, a PowerShell command counts as started in the original cwd.
+    #[must_use]
+    pub fn shell_cwd_handle(&self) -> Arc<std::sync::OnceLock<Arc<std::sync::Mutex<PathBuf>>>> {
+        Arc::clone(&self.shell_cwd)
+    }
+
+    fn shell_cwd(&self) -> Option<PathBuf> {
+        let cell = self.shell_cwd.get()?;
+        Some(cell.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
     /// Install the guest→host translator (mobile only). Without it the gate is
@@ -2031,6 +2047,7 @@ impl PolicyPermissionGate {
         if let (Some(provider), Some(roots)) = (&self.cwd_provider, policy.roots.as_mut()) {
             roots.cwd = provider();
         }
+        policy.shell_cwd = self.shell_cwd();
         policy
     }
 
@@ -2226,6 +2243,7 @@ impl PolicyPermissionGate {
         if let (Some(provider), Some(roots)) = (&self.cwd_provider, policy.roots.as_mut()) {
             roots.cwd = provider();
         }
+        policy.shell_cwd = self.shell_cwd();
         policy
     }
 

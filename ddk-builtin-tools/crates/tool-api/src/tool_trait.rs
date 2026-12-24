@@ -659,12 +659,13 @@ pub struct CoercedInput {
     pub shape_class: String,
 }
 
-/// How a tool should react when an in-flight call is interrupted.
+/// What becomes of an in-flight call when the user interrupts it. The tool hears
+/// of the interruption through `ToolUseContext::cancel` in both cases.
 #[derive(Debug, Clone, Copy)]
 pub enum InterruptBehavior {
-    /// Cancel the in-flight call and return immediately.
+    /// Drop the in-flight call and return immediately.
     Cancel,
-    /// Block until the in-flight call finishes naturally.
+    /// Wait until the in-flight call returns, and keep its result.
     Block,
 }
 

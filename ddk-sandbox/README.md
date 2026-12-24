@@ -23,7 +23,7 @@ Linux 需要安装 `bubblewrap`、`socat` 和 `ripgrep`。
 
 ## 引擎的来源
 
-`crates/sandbox-runtime` 和 `crates/apply-seccomp` 复制自 LingXi `harness-runtime` 的 `4b8fa13b83806f16f5e0742883976259ebffeb5d`。除清单外，只有产品名称不同，集中在 `sandbox-runtime/src/product.rs`。来源有修复时，对比两边目录即可同步：
+`crates/sandbox-runtime` 和 `crates/apply-seccomp` 复制自 LingXi `harness-runtime` 的 `3b85e29dc3b8da32281a880ce80cc6a2de47f14e`。除清单外，只有产品名称不同，集中在 `sandbox-runtime/src/product.rs`。来源有修复时，对比两边目录即可同步：
 
 ```sh
 diff -r <harness-runtime>/crates/sandbox-runtime crates/sandbox-runtime

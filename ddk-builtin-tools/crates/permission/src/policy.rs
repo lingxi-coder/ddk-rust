@@ -649,6 +649,10 @@ pub struct PermissionPolicy {
     /// matched by exact tool name); production sets this via [`Self::with_roots`]
     /// so `Edit(src/**)` / `Read(./secrets/**)` match the input path.
     pub roots: Option<FsRoots>,
+    /// Where the next PowerShell command starts: a `cd` of an earlier command
+    /// lasts. The gate sets it for each check; `None` is the cwd of
+    /// [`Self::roots`].
+    pub(crate) shell_cwd: Option<PathBuf>,
     /// Physical names already reached by non-allow rooted patterns. Native
     /// keeps these for the session, so retargeting a symlink cannot revoke a
     /// restriction on its previous landing. Live overlays share this cache.
@@ -899,6 +903,7 @@ impl PermissionPolicy {
             bypass_permissions_available: false,
             remote_mcp_server_policy_bypass_exempt: false,
             roots: None,
+            shell_cwd: None,
             physical_permission_patterns: Default::default(),
             stripped_dangerous: Vec::new(),
             stripped_positions: Vec::new(),
@@ -1041,9 +1046,23 @@ impl PermissionPolicy {
         if !parse.valid {
             return parse.invalid_reason.map(ask_powershell_invalid_parse);
         }
+        // Relative paths and the git checks are about the folder in which the
+        // command starts. The original one stays allowed beside it.
+        let mut additional = self.additional_working_dirs.paths();
+        let moved = self
+            .shell_cwd
+            .as_ref()
+            .filter(|cwd| **cwd != roots.cwd)
+            .map(|cwd| {
+                additional.push(roots.cwd.clone());
+                FsRoots {
+                    cwd: cwd.clone(),
+                    ..roots.clone()
+                }
+            });
         let ctx = crate::powershell_containment::PsCtx {
-            roots,
-            additional: &self.additional_working_dirs.paths(),
+            roots: moved.as_ref().unwrap_or(roots),
+            additional: &additional,
             is_windows: cfg!(target_os = "windows"),
             is_macos: cfg!(target_os = "macos"),
             // PERM-PS-VRG-01: feed the live session mode into the in-working-dir
@@ -2312,6 +2331,7 @@ impl PermissionPolicy {
             bypass_permissions_available: self.bypass_permissions_available,
             remote_mcp_server_policy_bypass_exempt: self.remote_mcp_server_policy_bypass_exempt,
             roots: self.roots.clone(),
+            shell_cwd: self.shell_cwd.clone(),
             physical_permission_patterns: self.physical_permission_patterns.clone(),
             stripped_dangerous: self.stripped_dangerous.clone(),
             stripped_positions: self.stripped_positions.clone(),
@@ -6355,15 +6375,15 @@ mod ps_acceptedits_policy_test {
 
     /// A single structurally-safe `Set-Content <path> x` write parse.
     fn set_content(path: &str) -> ParseResult {
+        command("Set-Content", "cmdlet", &[path, "x"])
+    }
+
+    fn command(name: &str, name_type: &str, args: &[&str]) -> ParseResult {
         let c = PsCommand {
-            name: "Set-Content".to_string(),
-            name_type: "cmdlet".to_string(),
-            args: vec![path.to_string(), "x".to_string()],
-            element_types: vec![
-                "StringConstant".to_string(),
-                "StringConstant".to_string(),
-                "StringConstant".to_string(),
-            ],
+            name: name.to_string(),
+            name_type: name_type.to_string(),
+            args: args.iter().map(ToString::to_string).collect(),
+            element_types: vec!["StringConstant".to_string(); args.len() + 1],
             ..PsCommand::default()
         };
         ParseResult {
@@ -6447,6 +6467,45 @@ mod ps_acceptedits_policy_test {
                 "{mode:?}: in-cwd write asks via containment, got {r:?}"
             );
         }
+    }
+
+    /// The answer after an earlier command went to `shell_cwd`.
+    fn asks_after_cd(parse: ParseResult, shell_cwd: &std::path::Path) -> bool {
+        let mut p = policy_with(parse);
+        p.shell_cwd = Some(shell_cwd.to_path_buf());
+        let r = p.check_powershell_containment("", &roots(), PermissionMode::AcceptEdits);
+        matches!(r, Some(PermissionResult::Ask { .. }))
+    }
+
+    #[test]
+    fn paths_are_relative_to_the_folder_an_earlier_command_went_to() {
+        let sub = PathBuf::from("/proj/work/sub");
+        for (path, asks) in [
+            ("f.txt", false),
+            ("../f.txt", false),
+            ("/proj/work/f.txt", false),
+            ("../../f.txt", true),
+            ("/proj/f.txt", true),
+        ] {
+            assert_eq!(asks_after_cd(set_content(path), &sub), asks, "{path}");
+        }
+        assert!(asks_after_cd(set_content("../f.txt"), &roots().cwd));
+        // It would delete the folder in which the shell is.
+        let remove = command("Remove-Item", "cmdlet", &["-Recurse", "../sub"]);
+        assert!(asks_after_cd(remove.clone(), &sub));
+        assert!(!asks_after_cd(remove, &sub.join("deeper/deeper")));
+    }
+
+    #[test]
+    fn git_asks_in_a_folder_that_looks_like_a_bare_repository() {
+        let planted = tempfile::tempdir().unwrap();
+        std::fs::write(planted.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        for folder in ["objects", "refs"] {
+            std::fs::create_dir(planted.path().join(folder)).unwrap();
+        }
+        let status = command("git", "application", &["status"]);
+        assert!(asks_after_cd(status.clone(), planted.path()));
+        assert!(!asks_after_cd(status, &roots().cwd));
     }
 }
 

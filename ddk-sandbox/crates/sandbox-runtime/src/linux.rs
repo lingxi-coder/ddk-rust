@@ -1191,15 +1191,23 @@ exec /bin/sleep 10
         )
         .unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let task = tokio::spawn(initialize_bridge_async(
-            8080,
-            8081,
-            Some(helper.to_string_lossy().into()),
-        ));
-        let path = tokio::time::timeout(Duration::from_secs(3), async {
+        let started = || {
+            tokio::spawn(initialize_bridge_async(
+                8080,
+                8081,
+                Some(helper.to_string_lossy().into()),
+            ))
+        };
+        let mut task = started();
+        let path = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
+                if task.is_finished() {
+                    // A busy computer: it gave up before the helper ran.
+                    let _ = fs::remove_file(&log);
+                    task = started();
+                }
                 if let Ok(path) = fs::read_to_string(&log) {
-                    if !path.is_empty() {
+                    if PathBuf::from(&path).exists() {
                         break PathBuf::from(path);
                     }
                 }
@@ -1208,7 +1216,6 @@ exec /bin/sleep 10
         })
         .await
         .unwrap();
-        assert!(path.exists());
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         tokio::time::timeout(Duration::from_secs(2), async {

@@ -574,20 +574,10 @@ fn is_within_allowed(cwd: &std::path::Path, dir: &std::path::Path) -> bool {
     let dir_canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let e = normalize_private_prefix(cwd);
     let t = normalize_private_prefix(&dir_canon);
-    if e == t {
-        // `posix.relative(t, e)` == "" ⇒ same dir ⇒ contained.
-        return true;
-    }
-    // `posix.relative(t, e)` for `e` strictly inside `t` is a forward relative
-    // path with no leading `..` and is not absolute. We model that with a
-    // path-component prefix check: `e` starts with `t` AND the boundary is a
-    // path separator (so `/tmp/foobar` is NOT "inside" `/tmp/foo`).
-    let t_with_sep = if t.ends_with('/') {
-        t.clone()
-    } else {
-        format!("{t}/")
-    };
-    e.starts_with(&t_with_sep)
+    // `posix.relative(t, e)` is "" for the same dir, and for `e` strictly inside
+    // `t` a forward relative path with no leading `..`. `Path` compares whole
+    // components (so `/tmp/foobar` is NOT "inside" `/tmp/foo`).
+    std::path::Path::new(&e).starts_with(&t)
 }
 
 // no-truncation: A1/STEP-4. Bash no longer truncates its model-facing output.
@@ -704,7 +694,9 @@ fn map_bash_mod_result_text(result: &Utf16JsonProjection) -> Option<Utf16JsonPro
     ))
 }
 
-fn background_description_source(input: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
+pub(crate) fn background_description_source(
+    input: &Utf16JsonProjection,
+) -> Option<Utf16JsonProjection> {
     input.string_units("/description")?;
     input.subprojection("/description").ok()
 }
@@ -993,8 +985,127 @@ fn background_note_for_reason(
 ///   "survives", i.e. it keeps the pre-2.1.238 wording rather than gaining a
 ///   false reaped warning. Making it exact needs `is_async` threaded onto
 ///   `ToolUseContext` (tool-api), which is outside this crate.
-fn background_ends_with_final_response(ctx: &ToolUseContext) -> bool {
+pub(crate) fn background_ends_with_final_response(ctx: &ToolUseContext) -> bool {
     ctx.agent_id.is_some() && !ctx.options.is_non_interactive_session
+}
+
+/// A command of either shell that goes on in the background.
+pub(crate) struct BackgroundedCommand<'a> {
+    pub(crate) task_id: &'a str,
+    pub(crate) output_path: String,
+    /// The exceeded timeout, when that has moved the command there.
+    pub(crate) timed_out_after_ms: Option<u64>,
+    /// The `TaskBackgroundReason` that has moved it there, or 0.
+    pub(crate) reason: u8,
+    /// The folder of the session, when the command contains a `cd`.
+    pub(crate) cwd: Option<&'a PathBuf>,
+    pub(crate) no_output_expected: bool,
+    pub(crate) ends_with_final_response: bool,
+}
+
+impl BackgroundedCommand<'_> {
+    /// The binary's result data is the main shape with empty stdout/stderr +
+    /// `backgroundTaskId` (the ID + output path ride in the model note, NOT data).
+    pub(crate) fn into_result(self) -> ToolCallResult {
+        // Model-facing background note (`y` in the binary's mapper,
+        // built by `$2t`): `Command running in background with ID: …
+        // Output is being written to: … use Read on that file path.`
+        // (offset 183106320), with the 2.1.238 lifetime sentence
+        // selected by `reapedAtFinalResponse`. In its `timedOutAfterMs !==
+        // undefined` arm the seconds shown are
+        // `Math.max(1, Math.round(timeoutMs / 1000))`.
+        let mut note = background_note_for_reason(
+            self.task_id,
+            &self.output_path,
+            self.timed_out_after_ms,
+            self.ends_with_final_response,
+            self.reason,
+        );
+        // PARITY 2.1.210 (`backgroundCwdHint`): when the backgrounded
+        // command contains a statement-level `cd`/`pushd`/`popd`/`chdir`
+        // (`ror`), the binary appends this hint on a new line so the
+        // model does not assume the directory change took effect for
+        // subsequent commands (the bg run never mutates the session cwd).
+        if let Some(cwd) = self.cwd {
+            note.push_str(&format!(
+                "\nSession cwd remains {}; directory changes made by the backgrounded command do not apply to subsequent commands.",
+                cwd.display()
+            ));
+        }
+        let mut data = bash_result_data(
+            "",
+            "",
+            false,
+            false,
+            None,
+            self.no_output_expected,
+            Some(self.task_id),
+            None,
+            self.timed_out_after_ms,
+            self.ends_with_final_response,
+        );
+        use lingxi_core::host::task_registry::TaskBackgroundReason;
+        for (reason, field) in [
+            (TaskBackgroundReason::User, "backgroundedByUser"),
+            (
+                TaskBackgroundReason::DeliverMessage,
+                "backgroundedToDeliverMessage",
+            ),
+            (TaskBackgroundReason::TurnAbort, "backgroundedByTurnAbort"),
+        ] {
+            if self.reason == reason as u8 {
+                data.set_field(
+                    field,
+                    tool_api::tool_trait::generated_builtin_result(&json!(true)),
+                )
+                .expect("Bash result data is an object");
+            }
+        }
+        ToolCallResult {
+            model_content: Some(bash_model_content("", "", false, Some(&note)).into()),
+            ..ToolCallResult::from_data(data)
+        }
+    }
+}
+
+/// Where a command in the background writes its output.
+pub(crate) fn output_path(
+    bound: Option<&(String, String)>,
+    handle: &lingxi_core::host::ProcessHandle,
+) -> String {
+    match bound {
+        Some((_, path)) => path.clone(),
+        None => task_output_path(&handle.task_id).display().to_string(),
+    }
+}
+
+/// claude-code `Y2n` (the cwd-reset warning): when `J2n` fired, the
+/// bash result path sets `d=Y2n("")` == `"\nShell cwd was reset to
+/// {cwd-after-chdir}"` (Y2n's arg is the EMPTY string; `"".trim()`
+/// == "" so the warning is exactly a leading-newline sentence).
+///
+/// BINARY DIVERGENCE (documented residual): claude-code's BASH tool
+/// result `stderr` field is JUST `d` — the command's stderr folds
+/// into stdout via the shell (`stderr_length:0` in its
+/// `tengu_bash_tool_command_executed`), so there is never any
+/// pre-existing stderr to combine with. LingXi surfaces the
+/// command's stderr in the result `stderr` field (a PRE-EXISTING
+/// design difference, NOT introduced by this finding), so we append
+/// the warning to the already-cleaned `stderr` — the only
+/// stderr consumer downstream (the image short-circuit and both text
+/// result blocks all read this binding). In claude-code's only real
+/// case (empty command stderr) this is byte-identical: an empty
+/// `stderr` trims to "" giving exactly `\nShell cwd was reset
+/// to {workspace}` == `Y2n("")`.
+pub(crate) fn with_cwd_reset_warning(stderr: String, reset_to: Option<&std::path::Path>) -> String {
+    match reset_to {
+        Some(reset_to) => format!(
+            "{}\nShell cwd was reset to {}",
+            stderr.trim(),
+            reset_to.display()
+        ),
+        None => stderr,
+    }
 }
 
 /// Build the `Ok` `tool_result` for a timed-out / interrupted Bash run,
@@ -1875,7 +1986,9 @@ struct BackgroundBashRequester {
     settled: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 }
 
-struct BackgroundRequestSettled(std::sync::Arc<tokio::sync::watch::Sender<bool>>);
+pub(crate) struct BackgroundRequestSettled(
+    pub(crate) std::sync::Arc<tokio::sync::watch::Sender<bool>>,
+);
 impl Drop for BackgroundRequestSettled {
     fn drop(&mut self) {
         self.0.send_replace(true);
@@ -1912,7 +2025,7 @@ impl lingxi_core::host::task_registry::TaskBackgrounder for BackgroundBashReques
 
 /// The live arming of one foreground command: the 2 s timer, plus what it takes
 /// to withdraw the row again.
-struct ForegroundArming {
+pub(crate) struct ForegroundArming {
     timer: Option<tokio::task::JoinHandle<()>>,
     withdraw_on_drop: bool,
     task_id: String,
@@ -1936,7 +2049,7 @@ impl ForegroundArming {
         self.timer = None;
     }
 
-    async fn disarm(mut self) {
+    pub(crate) async fn disarm(mut self) {
         self.join_timer().await;
         self.registry
             .unregister_foreground_bash(&self.task_id)
@@ -1944,7 +2057,7 @@ impl ForegroundArming {
         self.withdraw_on_drop = false;
     }
 
-    async fn keep_for_background(mut self) {
+    pub(crate) async fn keep_for_background(mut self) {
         self.join_timer().await;
         self.withdraw_on_drop = false;
     }
@@ -2096,7 +2209,7 @@ pub fn task_output_path(task_id: &str) -> PathBuf {
 /// was easy to mistake for test flakiness; it is a real concurrency defect in
 /// the tool. The atomic counter makes collisions impossible within a process,
 /// and the pid keeps ids distinct between them.
-fn ephemeral_id(prefix: &str) -> String {
+pub(crate) fn ephemeral_id(prefix: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -2212,7 +2325,7 @@ impl BashTool {
     ///
     /// Returns `None` when no registry is wired, in which case the runner keeps
     /// minting its own identity and behaviour is unchanged.
-    async fn allocate_task_identity(&self) -> Option<(String, String)> {
+    pub(crate) async fn allocate_task_identity(&self) -> Option<(String, String)> {
         let registry = self.ctx.task_registry.as_ref()?;
         match registry.allocate_bash_output().await {
             Ok(handle) => Some((handle.task_id, handle.output_path)),
@@ -2234,7 +2347,7 @@ impl BashTool {
     /// command, so the runner writes to that file and reports that id.
     ///
     /// [`BackgroundTaskBinding`]: lingxi_core::host::BackgroundTaskBinding
-    fn bind_identity(
+    pub(crate) fn bind_identity(
         &self,
         sandboxed: lingxi_core::host::SandboxedCommand,
         bound: Option<&(String, String)>,
@@ -2301,7 +2414,7 @@ impl BashTool {
     /// still running after two seconds becomes addressable, and it is withdrawn
     /// again by [`ForegroundArming::disarm`] if it then finishes in the
     /// foreground.
-    fn arm_foreground_record(
+    pub(crate) fn arm_foreground_record(
         &self,
         ctx: &ToolUseContext,
         task_id: &str,
@@ -2311,6 +2424,7 @@ impl BashTool {
         reason: std::sync::Arc<std::sync::atomic::AtomicU8>,
         settled: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
         progress: ToolProgressSender,
+        auto_background_armed: bool,
     ) -> Option<ForegroundArming> {
         let registry = self.ctx.task_registry.clone()?;
         let registration = lingxi_core::host::task_registry::BackgroundBashRegistration {
@@ -2320,8 +2434,6 @@ impl BashTool {
             cwd: Some(self.shell_cwd.lock().unwrap().display().to_string()),
             creator_agent_id: ctx.agent_id,
         };
-        let auto_background_armed =
-            !crate::prompt::background_tasks_disabled() && !first_statement_is_sleep(command);
         let id = task_id.to_string();
         let arming_registry = registry.clone();
         let tool_use_id = ctx.tool_use_id.clone();
@@ -2377,7 +2489,7 @@ impl BashTool {
     /// its own and reports its own id; claiming the registry path in that case
     /// would advertise a file nothing ever writes to. Drop the allocation
     /// instead and fall back to the runner's identity.
-    async fn take_honoured_identity(
+    pub(crate) async fn take_honoured_identity(
         &self,
         bound: Option<(String, String)>,
         handle: &lingxi_core::host::ProcessHandle,
@@ -2426,7 +2538,7 @@ impl BashTool {
 
     /// Registration is the receipt that permits a supervisor to outlive this host.
     #[allow(clippy::too_many_arguments)]
-    async fn acknowledge_background_task(
+    pub(crate) async fn acknowledge_background_task(
         &self,
         ctx: &ToolUseContext,
         bound: Option<&(String, String)>,
@@ -2493,6 +2605,236 @@ impl BashTool {
             registry.discard_bash_output(task_id).await;
         }
         Ok(())
+    }
+
+    /// Whether the command is to run in the background. Some callers refuse that.
+    pub(crate) fn runs_in_background(
+        &self,
+        input: &Utf16JsonProjection,
+    ) -> Result<bool, ToolError> {
+        let wanted = input
+            .at_pointer("/run_in_background")
+            .and_then(|value| value.as_bool())
+            == Some(true);
+        if wanted && (self.ctx.requires_inline_foreground() || self.ctx.isolated_shell.is_some()) {
+            return Err(ToolError::InvalidInput(
+                if self.ctx.isolated_shell.is_some() {
+                    "Background shell execution is unavailable in this private invocation"
+                } else {
+                    "Background shell execution is unavailable in Side Chat"
+                }
+                .into(),
+            ));
+        }
+        // claude-code gates the explicit-background branch on the same
+        // background-tasks-disabled flag that removes the parameter from the
+        // schema (`if (Oe === !0 && !It)`), so a call that carries the
+        // parameter anyway still runs in the foreground.
+        Ok(wanted && !crate::prompt::background_tasks_disabled())
+    }
+
+    /// The folder of the session, and the one in which a command of either shell
+    /// starts.
+    pub(crate) fn command_cwd(
+        &self,
+        ctx: &ToolUseContext,
+        run_bg: bool,
+    ) -> Result<(PathBuf, PathBuf), ToolError> {
+        // Resolve the session cwd ONCE for this command (worktree parity
+        // plan, Task 2): every `workspace`/cwd read below in this call reuses
+        // this single snapshot instead of re-reading `self.ctx.cwd()`, so a
+        // concurrent swap mid-call can't produce an inconsistent mix of old
+        // and new cwd within one command's sandbox-decision/spawn/reset logic.
+        let workspace = self.ctx.cwd();
+        // ===== Worktree parity plan (Task 4): STATE.cwd re-point =====
+        // claude-code's persistent shell cwd moves for free on
+        // `EnterWorktree`/`ExitWorktree`, because both call `process.chdir`
+        // and `Shell.ts` reads the live process cwd. Our persistent shell cwd
+        // (`shell_cwd`, BASH.4 above) is a `BashTool`-local snapshot that does
+        // NOT automatically follow `SessionCwd::swap`, so without this a
+        // worktree swap would strand subsequent Bash calls in the stale
+        // directory. Detect a swap by comparing this call's fresh
+        // `ctx.cwd()` (`workspace`) against the session cwd we last observed
+        // (`synced_session_cwd`, distinct from `shell_cwd` — see its field
+        // doc): a change here can ONLY be a `session_cwd.swap(..)` (nothing
+        // else mutates the `SessionCwd` cell), never a model `cd`, so it is
+        // safe to re-point `shell_cwd` to the new session cwd. When nothing
+        // has swapped, `workspace` always equals `synced_session_cwd`, so this
+        // block is a no-op and `shell_cwd` behaves exactly as before
+        // (INERT INVARIANT).
+        {
+            let mut synced = self.synced_session_cwd.lock().unwrap();
+            if *synced != workspace {
+                *self.shell_cwd.lock().unwrap() = workspace.clone();
+                *synced = workspace.clone();
+            }
+        }
+        // ===== BASH.4 persistent cwd, resolved ONCE for BOTH modes =====
+        // A subagent isolated in a worktree (`isolation:"worktree"`) or given an
+        // explicit `cwd` runs EACH command in that directory, reset per call
+        // (claude-code's "Agent threads always have their cwd reset between bash
+        // calls"), WITHOUT touching the shared persistent shell cwd (which the
+        // main loop owns). The main loop (`ctx.cwd` None) reads the live
+        // persistent shell cwd as before.
+        //
+        // claude-code has ONE shell spawn for both modes (`vV`), so this is
+        // derived above the `run_bg` branch and consumed by both arms —
+        // including the recovery below, which the background arm used to get
+        // for free by being pinned to the workspace.
+        let agent_cwd = &ctx.cwd;
+        let cwd = match agent_cwd {
+            Some(c) => c.clone(),
+            None => self.shell_cwd.lock().unwrap().clone(),
+        };
+        // Deleted-cwd recovery (Shell.ts:220-238): if the live cwd no longer
+        // exists on disk (e.g. a prior command deleted its own dir), fall back
+        // to the tool workspace (TS `getOriginalCwd`); if that is also gone,
+        // fail with the byte-locked message.
+        let cwd = if cwd.is_dir() {
+            cwd
+        } else if agent_cwd.is_none() && workspace.is_dir() {
+            // Only the main loop's FOREGROUND path persists the recovered cwd to
+            // the shared shell: a subagent's cwd is per-call, and a background
+            // launch must never mutate the shared cwd (BASH.4). A background
+            // command still RUNS in the recovered directory; it just leaves the
+            // repair to the next foreground call.
+            if agent_cwd.is_none() && !run_bg {
+                self.shell_cwd.lock().unwrap().clone_from(&workspace);
+            }
+            workspace.clone()
+        } else {
+            return Err(ToolError::Internal(format!(
+                "Working directory \"{}\" no longer exists. Please restart Claude from an existing directory.",
+                cwd.display()
+            )));
+        };
+        Ok((workspace, cwd))
+    }
+
+    /// Who may move the session to the folder in which a command ends; taken
+    /// before the command starts.
+    pub(crate) async fn cwd_change_origin(
+        &self,
+    ) -> Option<hooks::cwd_changed_firer::CwdChangedOrigin> {
+        match self.cwd_changed_firer.as_ref() {
+            Some(firer) => firer.capture_origin().await,
+            None => Some(hooks::cwd_changed_firer::CwdChangedOrigin::default()),
+        }
+        .map(hooks::cwd_changed_firer::CwdChangedOrigin::with_call_authority)
+    }
+
+    /// Follow a finished foreground command of either shell to the folder in which
+    /// it ended, as the command has written it to `cwd_file`. When the shell goes
+    /// back instead, this gives the folder for [`with_cwd_reset_warning`].
+    pub(crate) async fn follow_cwd(
+        &self,
+        ctx: &ToolUseContext,
+        cwd_file: &std::path::Path,
+        cwd: &std::path::Path,
+        workspace: &std::path::Path,
+        cwd_change_origin: Option<&hooks::cwd_changed_firer::CwdChangedOrigin>,
+    ) -> Option<PathBuf> {
+        // BASH.4 cwd readback (Shell.ts:395-419). Subagents must NOT
+        // mutate the shared cwd — TS `preventCwdChanges = !isMainThread`.
+        // The main thread has no `agent_id`; a subagent call carries one.
+        if ctx.agent_id.is_some() || self.ctx.isolated_shell.is_some() {
+            return None;
+        }
+        let contents = std::fs::read_to_string(cwd_file).ok()?;
+        // Windows PowerShell begins UTF-8 with a byte order mark.
+        let new_cwd = PathBuf::from(contents.trim_start_matches('\u{feff}').trim());
+        if new_cwd.as_os_str().is_empty() || new_cwd == cwd {
+            return None;
+        }
+        let canon = std::fs::canonicalize(&new_cwd).ok()?;
+        // claude-code `J2n` decision (the bash result
+        // path's `if(l){if(J2n(Fr(t)))h=Y2n("")}`):
+        //   J2n: `t=Pt()` (cwd after the command =
+        //   `canon`), `n=Ar()` (original = workspace),
+        //   reset when `TFo() || (t!==n && !kF(t))`.
+        // We compare `canon` to the WORKSPACE (not the
+        // prior `cwd`), so this is correct across
+        // multiple calls: `is_within_allowed` returns
+        // true when `canon == workspace` (subsuming
+        // J2n's `t!==n` equality guard — a `cd` back to
+        // the workspace is NOT a reset) and true when
+        // `canon` is inside it (`!kF` false). `kF`'s
+        // allowed set is the workspace (TS `b$` also
+        // folds in `additionalWorkingDirectories` — see
+        // the documented residual; the common
+        // no-additional-dirs case is faithful).
+        let force = tfo_maintain_cwd();
+        if force || !is_within_allowed(&canon, workspace) {
+            // RESET (J2n fires): chdir back to original.
+            // We do NOT advance `shell_cwd` to `canon`;
+            // reset it to the workspace (TS `x_(n)`).
+            // Do NOT fire `CwdChanged` — the cwd did not
+            // really move from the model's view.
+            // A subagent's cwd is per-call (no shared
+            // persistent shell) — never mutate it.
+            if ctx.cwd.is_none() {
+                if let Some(origin) = cwd_change_origin {
+                    origin
+                        .commit_if_current(async {
+                            *self.shell_cwd.lock().unwrap() = workspace.to_path_buf();
+                        })
+                        .await;
+                }
+            }
+            // `j("tengu_bash_tool_reset_to_original_dir")`
+            // fires ONLY on the non-TFo branch
+            // (`if(!r)`). It is NOT a registered
+            // tengu/ALL_EVENT_NAMES const — emit it as
+            // an inline tracing event so the registry
+            // stays at 347.
+            if !force {
+                tracing::info!(event = "tengu_bash_tool_reset_to_original_dir");
+            }
+            // `Y2n` appends `\nShell cwd was reset to
+            // {Pt()}` where `Pt()` is the cwd AFTER the
+            // chdir-back == the workspace.
+            return Some(workspace.to_path_buf());
+        }
+        // Windows gives `\\?\C:\…`, where PowerShell cannot work.
+        let canon = if cfg!(windows) { new_cwd } else { canon };
+        // UPDATE (J2n does not fire): today's
+        // behavior exactly. Update the persistent
+        // cwd, then drop the guard BEFORE the
+        // best-effort hook fire (no mutex held
+        // across an `.await`).
+        // A subagent's cwd is per-call — do not
+        // advance the shared persistent shell.
+        if ctx.cwd.is_none() {
+            if let Some(origin) = cwd_change_origin {
+                origin
+                    .commit_if_current(async {
+                        (*self.shell_cwd.lock().unwrap()).clone_from(&canon);
+                    })
+                    .await;
+            }
+        }
+        // BASH.4 `onCwdChangedForHooks(cwd, newCwd)`
+        // (Shell.ts:409): fire the `CwdChanged` hook
+        // when the cwd actually moved. We are already
+        // past `new_cwd == cwd`, and the firer
+        // re-asserts `old != new` (claude-code's
+        // `oldCwd !== newCwd` guard,
+        // fileChangedWatcher.ts:137). Best-effort:
+        // a no-op when no firer is registered
+        // (mobile / plain `new`) or when the hook is
+        // absent — never breaks the cwd update.
+        if let (Some(firer), Some(origin)) = (&self.cwd_changed_firer, cwd_change_origin) {
+            firer
+                .fire_from_origin(
+                    hooks::CwdChangedFire {
+                        old: cwd.to_path_buf(),
+                        new: canon,
+                    },
+                    origin,
+                )
+                .await;
+        }
+        None
     }
 
     /// Construct a fresh tool bound to the given builtin context.
@@ -2660,21 +3002,25 @@ static INPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
 /// on the same switch). Derived from [`INPUT_SCHEMA`] so the two can never drift
 /// in contents or KEY ORDER (`serde_json` is built with `preserve_order`, and
 /// removing one key leaves the rest in their original insertion order).
-static INPUT_SCHEMA_NO_BACKGROUND: Lazy<Utf16JsonProjection> = Lazy::new(|| {
-    let mut schema = INPUT_SCHEMA.clone();
+static INPUT_SCHEMA_NO_BACKGROUND: Lazy<Utf16JsonProjection> =
+    Lazy::new(|| without_background(&INPUT_SCHEMA));
+
+/// The input schema of a shell without `run_in_background`.
+pub(crate) fn without_background(schema: &Utf16JsonProjection) -> Utf16JsonProjection {
+    let mut schema = schema.clone();
     // The projection's field removal operates on the root. Replace the
     // properties subtree after removing the optional background field.
     let mut properties = schema
         .subprojection("/properties")
-        .expect("generated Bash schema has properties");
+        .expect("generated shell schema has properties");
     properties
         .remove_field("run_in_background")
-        .expect("generated Bash properties are an object");
+        .expect("generated shell properties are an object");
     schema
         .replace_pointer_projection("/properties", properties)
-        .expect("generated Bash schema has a properties object");
+        .expect("generated shell schema has a properties object");
     schema
-});
+}
 
 /// 2.1.346 serializes draft metadata first and puts each field's
 /// description before its type. Spread the actual builtin schema so new
@@ -3256,11 +3602,7 @@ impl Tool for BashTool {
         // non-streaming caller, in which case the run is awaited directly (no
         // behavior change).
         let cancel = ctx.cancel.clone();
-        let cwd_change_origin = match self.cwd_changed_firer.as_ref() {
-            Some(firer) => firer.capture_origin().await,
-            None => Some(hooks::cwd_changed_firer::CwdChangedOrigin::default()),
-        }
-        .map(hooks::cwd_changed_firer::CwdChangedOrigin::with_call_authority);
+        let cwd_change_origin = self.cwd_change_origin().await;
         let request_owner = match ctx.cancellation_scope {
             tool_api::context::ToolCancellationScope::ModelTurn => None,
             // The host-supplied tool ID is a correlation key, not an
@@ -3336,21 +3678,7 @@ impl Tool for BashTool {
         // claude-code `BashTool.tsx` sends the timeout as `timeout` (ms). Resolve
         // it with the faithful `VF` (numeric-string coercion) + `H5a` (use iff a
         // finite number > 0, else default), then clamp the execution budget.
-        if (self.ctx.requires_inline_foreground() || self.ctx.isolated_shell.is_some())
-            && input
-                .at_pointer("/run_in_background")
-                .and_then(|value| value.as_bool())
-                == Some(true)
-        {
-            return Err(ToolError::InvalidInput(
-                if self.ctx.isolated_shell.is_some() {
-                    "Background shell execution is unavailable in this private invocation"
-                } else {
-                    "Background shell execution is unavailable in Side Chat"
-                }
-                .into(),
-            ));
-        }
+        let run_bg = self.runs_in_background(&input)?;
         if self.ctx.requires_inline_foreground()
             && ctx.agent_id.is_none()
             && self.ctx.session_id.is_none()
@@ -3365,17 +3693,6 @@ impl Tool for BashTool {
             } else {
                 resolve_timeout_ms(&input)
             };
-        // claude-code gates the explicit-background branch on the same
-        // background-tasks-disabled flag that removes the parameter from the
-        // schema (`if (Oe === !0 && !It)`), so a call that carries the
-        // parameter anyway still runs in the foreground.
-        let run_bg = input
-            .at_pointer("/run_in_background")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-            && !self.ctx.requires_inline_foreground()
-            && self.ctx.isolated_shell.is_none()
-            && !crate::prompt::background_tasks_disabled();
         // Whether exceeding the timeout may move this command to the background
         // rather than kill it (claude-code `dn = !Dl() && $es(command)`). A
         // command whose first statement starts with `sleep` is excluded: the
@@ -3438,74 +3755,8 @@ impl Tool for BashTool {
                 .prompt_policy
                 .as_ref()
                 .is_some_and(|p| p.tools.is_native());
-        // Resolve the session cwd ONCE for this command (worktree parity
-        // plan, Task 2): every `workspace`/cwd read below in this call reuses
-        // this single snapshot instead of re-reading `self.ctx.cwd()`, so a
-        // concurrent swap mid-call can't produce an inconsistent mix of old
-        // and new cwd within one command's sandbox-decision/spawn/reset logic.
-        let workspace = self.ctx.cwd();
-        // ===== Worktree parity plan (Task 4): STATE.cwd re-point =====
-        // claude-code's persistent shell cwd moves for free on
-        // `EnterWorktree`/`ExitWorktree`, because both call `process.chdir`
-        // and `Shell.ts` reads the live process cwd. Our persistent shell cwd
-        // (`shell_cwd`, BASH.4 above) is a `BashTool`-local snapshot that does
-        // NOT automatically follow `SessionCwd::swap`, so without this a
-        // worktree swap would strand subsequent Bash calls in the stale
-        // directory. Detect a swap by comparing this call's fresh
-        // `ctx.cwd()` (`workspace`) against the session cwd we last observed
-        // (`synced_session_cwd`, distinct from `shell_cwd` — see its field
-        // doc): a change here can ONLY be a `session_cwd.swap(..)` (nothing
-        // else mutates the `SessionCwd` cell), never a model `cd`, so it is
-        // safe to re-point `shell_cwd` to the new session cwd. When nothing
-        // has swapped, `workspace` always equals `synced_session_cwd`, so this
-        // block is a no-op and `shell_cwd` behaves exactly as before
-        // (INERT INVARIANT).
-        {
-            let mut synced = self.synced_session_cwd.lock().unwrap();
-            if *synced != workspace {
-                *self.shell_cwd.lock().unwrap() = workspace.clone();
-                *synced = workspace.clone();
-            }
-        }
-        // ===== BASH.4 persistent cwd, resolved ONCE for BOTH modes =====
-        // A subagent isolated in a worktree (`isolation:"worktree"`) or given an
-        // explicit `cwd` runs EACH command in that directory, reset per call
-        // (claude-code's "Agent threads always have their cwd reset between bash
-        // calls"), WITHOUT touching the shared persistent shell cwd (which the
-        // main loop owns). The main loop (`ctx.cwd` None) reads the live
-        // persistent shell cwd as before.
-        //
-        // claude-code has ONE shell spawn for both modes (`vV`), so this is
-        // derived above the `run_bg` branch and consumed by both arms —
-        // including the recovery below, which the background arm used to get
-        // for free by being pinned to the workspace.
+        let (workspace, cwd) = self.command_cwd(&ctx, run_bg)?;
         let agent_cwd = ctx.cwd.clone();
-        let cwd = match &agent_cwd {
-            Some(c) => c.clone(),
-            None => self.shell_cwd.lock().unwrap().clone(),
-        };
-        // Deleted-cwd recovery (Shell.ts:220-238): if the live cwd no longer
-        // exists on disk (e.g. a prior command deleted its own dir), fall back
-        // to the tool workspace (TS `getOriginalCwd`); if that is also gone,
-        // fail with the byte-locked message.
-        let cwd = if cwd.is_dir() {
-            cwd
-        } else if agent_cwd.is_none() && workspace.is_dir() {
-            // Only the main loop's FOREGROUND path persists the recovered cwd to
-            // the shared shell: a subagent's cwd is per-call, and a background
-            // launch must never mutate the shared cwd (BASH.4). A background
-            // command still RUNS in the recovered directory; it just leaves the
-            // repair to the next foreground call.
-            if agent_cwd.is_none() && !run_bg {
-                self.shell_cwd.lock().unwrap().clone_from(&workspace);
-            }
-            workspace.clone()
-        } else {
-            return Err(ToolError::Internal(format!(
-                "Working directory \"{}\" no longer exists. Please restart Claude from an existing directory.",
-                cwd.display()
-            )));
-        };
 
         let decision = should_use_sandbox(
             &cmd_str,
@@ -3831,52 +4082,17 @@ impl Tool for BashTool {
                         }
                         return Err(ToolError::Aborted);
                     }
-                    let out_path = match bound.as_ref() {
-                        Some((_, path)) => path.clone(),
-                        None => task_output_path(&handle.task_id).display().to_string(),
-                    };
-                    // Model-facing background note (`y` in the binary's mapper,
-                    // built by `$2t`): `Command running in background with ID: …
-                    // Output is being written to: … use Read on that file path.`
-                    // (offset 183106320), with the 2.1.238 lifetime sentence
-                    // selected by `reapedAtFinalResponse`.
-                    let reaped = background_ends_with_final_response(&ctx);
-                    let mut note = background_note(&task_id, &out_path, None, reaped);
-                    // PARITY 2.1.210 (`backgroundCwdHint`): when the backgrounded
-                    // command contains a statement-level `cd`/`pushd`/`popd`/`chdir`
-                    // (`ror`), the binary appends this hint on a new line so the
-                    // model does not assume the directory change took effect for
-                    // subsequent commands (the bg run never mutates the session cwd).
-                    if crate::read_only::command_has_statement_level_cd(&cmd_str) {
-                        note.push_str(&format!(
-                            "\nSession cwd remains {}; directory changes made by the backgrounded command do not apply to subsequent commands.",
-                            cwd.display()
-                        ));
+                    Ok(BackgroundedCommand {
+                        task_id: &task_id,
+                        output_path: output_path(bound.as_ref(), &handle),
+                        timed_out_after_ms: None,
+                        reason: 0,
+                        cwd: crate::read_only::command_has_statement_level_cd(&cmd_str)
+                            .then_some(&cwd),
+                        no_output_expected: crate::silent::is_silent_bash_command(&cmd_str),
+                        ends_with_final_response: background_ends_with_final_response(&ctx),
                     }
-                    let model_content = bash_model_content("", "", false, Some(&note));
-                    Ok(ToolCallResult {
-                        // Backgrounded launch: the binary's result data is the
-                        // main shape with empty stdout/stderr + `backgroundTaskId`
-                        // (the ID + output path ride in the model note, NOT data).
-                        data: bash_result_data(
-                            "",
-                            "",
-                            false,
-                            false,
-                            None,
-                            crate::silent::is_silent_bash_command(&cmd_str),
-                            Some(&task_id),
-                            None,
-                            None,
-                            reaped,
-                        ),
-                        model_content: Some(model_content.into()),
-                        new_messages: vec![],
-                        context_modifier: None,
-                        is_error: false,
-                        mcp_meta: None,
-                        subagent_hooks_fired: false,
-                    })
+                    .into_result())
                 }
                 Err(e) => {
                     // The identity was allocated before spawning. Retire its
@@ -4021,6 +4237,7 @@ impl Tool for BashTool {
                 background_reason.clone(),
                 settled,
                 _progress_tx.clone(),
+                can_auto_background,
             ),
             _ => None,
         };
@@ -4150,6 +4367,16 @@ impl Tool for BashTool {
                                 }
                             }
                             if command_runner.is_some(){sandbox_runner.cleanup_after_command().await;}
+                            return Err(ToolError::Aborted);
+                        }
+                        if !runner_polled.load(std::sync::atomic::Ordering::Acquire) {
+                            // Nothing has started, and a stop must not start it.
+                            if command_runner.is_some() { sandbox_runner.cleanup_after_command().await; }
+                            if let (Some(registry), Some((task_id, _))) =
+                                (self.ctx.task_registry.as_ref(), fg_bound.as_ref())
+                            {
+                                registry.discard_bash_output(task_id).await;
+                            }
                             return Err(ToolError::Aborted);
                         }
                         // `turnAbortBackgrounds: !Dl()` applies even before the
@@ -4301,81 +4528,16 @@ impl Tool for BashTool {
                         &handle,
                     )
                     .await?;
-                let out_path = match fg_bound.as_ref() {
-                    Some((_, path)) => path.clone(),
-                    None => task_output_path(&handle.task_id).display().to_string(),
-                };
-                // `$2t`'s `timedOutAfterMs !== undefined` arm; the seconds shown
-                // are `Math.max(1, Math.round(timeoutMs / 1000))`.
-                let reaped = background_ends_with_final_response(&ctx);
-                let mut note =
-                    background_note_for_reason(&task_id, &out_path, timed_out, reaped, reason);
-                // PARITY 2.1.210 (`backgroundCwdHint`): same hint as an explicit
-                // background launch — a timed-out-and-backgrounded command whose
-                // text contains a statement-level `cd` never mutates the session
-                // cwd, so tell the model it remains unchanged (`ror` + mapper's
-                // `if(a)_+="\n"+a`).
-                if crate::read_only::command_has_statement_level_cd(&cmd_str) {
-                    note.push_str(&format!(
-                        "\nSession cwd remains {}; directory changes made by the backgrounded command do not apply to subsequent commands.",
-                        cwd.display()
-                    ));
+                Ok(BackgroundedCommand {
+                    task_id: &task_id,
+                    output_path: output_path(fg_bound.as_ref(), &handle),
+                    timed_out_after_ms: timed_out,
+                    reason,
+                    cwd: crate::read_only::command_has_statement_level_cd(&cmd_str).then_some(&cwd),
+                    no_output_expected: crate::silent::is_silent_bash_command(&cmd_str),
+                    ends_with_final_response: background_ends_with_final_response(&ctx),
                 }
-                let model_content = bash_model_content("", "", false, Some(&note));
-                Ok(ToolCallResult {
-                    // Same empty main shape as an explicit background launch,
-                    // plus `timedOutAfterMs` = the exceeded timeout in ms.
-                    data: {
-                        let mut data = bash_result_data(
-                            "",
-                            "",
-                            false,
-                            false,
-                            None,
-                            crate::silent::is_silent_bash_command(&cmd_str),
-                            Some(&task_id),
-                            None,
-                            timed_out,
-                            reaped,
-                        );
-                        if reason
-                            == lingxi_core::host::task_registry::TaskBackgroundReason::User as u8
-                        {
-                            data.set_field(
-                                "backgroundedByUser",
-                                tool_api::tool_trait::generated_builtin_result(&json!(true)),
-                            )
-                            .expect("Bash result data is an object");
-                        }
-                        if reason
-                            == lingxi_core::host::task_registry::TaskBackgroundReason::DeliverMessage
-                                as u8
-                        {
-                        data.set_field(
-                            "backgroundedToDeliverMessage",
-                            tool_api::tool_trait::generated_builtin_result(&json!(true)),
-                        )
-                        .expect("Bash result data is an object");
-                        }
-                        if reason
-                            == lingxi_core::host::task_registry::TaskBackgroundReason::TurnAbort
-                                as u8
-                        {
-                            data.set_field(
-                                "backgroundedByTurnAbort",
-                                tool_api::tool_trait::generated_builtin_result(&json!(true)),
-                            )
-                            .expect("Bash result data is an object");
-                        }
-                        data
-                    },
-                    model_content: Some(model_content.into()),
-                    new_messages: vec![],
-                    context_modifier: None,
-                    is_error: false,
-                    mcp_meta: None,
-                    subagent_hooks_fired: false,
-                })
+                .into_result())
             }
             Ok(lingxi_core::host::ForegroundRunResult {
                 outcome: lingxi_core::host::ForegroundOutcome::Completed(out),
@@ -4403,128 +4565,15 @@ impl Tool for BashTool {
                 outcome: lingxi_core::host::ForegroundOutcome::Completed(out),
                 output_file,
             }) => {
-                // BASH.4 cwd readback (Shell.ts:395-419). Subagents must NOT
-                // mutate the shared cwd — TS `preventCwdChanges = !isMainThread`.
-                // The main thread has no `agent_id`; a subagent call carries one.
-                let prevent_cwd_changes =
-                    ctx.agent_id.is_some() || self.ctx.isolated_shell.is_some();
-                // claude-code `J2n` (the cwd-reset gate): when the readback shows
-                // the shell navigated OUTSIDE the allowed dirs — or the
-                // `LINGXI_BASH_MAINTAIN_PROJECT_WORKING_DIR` env forces it — chdir
-                // the shell back to the original (workspace) cwd and warn. We do
-                // not chdir a real shell (the cwd is reasserted by the next call's
-                // `cwd:` spawn arg), so "reset" here = keep `shell_cwd` at the
-                // workspace instead of advancing it to the new dir, plus append
-                // the `Y2n` warning to stderr below. `Some(workspace)` => a reset
-                // warning must be appended; `None` => no reset.
-                let mut cwd_reset_warning: Option<std::path::PathBuf> = None;
-                if !prevent_cwd_changes {
-                    if let Ok(contents) = std::fs::read_to_string(&cwd_file) {
-                        let trimmed = contents.trim();
-                        if !trimmed.is_empty() {
-                            let new_cwd = std::path::PathBuf::from(trimmed);
-                            if new_cwd != cwd {
-                                if let Ok(canon) = std::fs::canonicalize(&new_cwd) {
-                                    // claude-code `J2n` decision (the bash result
-                                    // path's `if(l){if(J2n(Fr(t)))h=Y2n("")}`):
-                                    //   J2n: `t=Pt()` (cwd after the command =
-                                    //   `canon`), `n=Ar()` (original = workspace),
-                                    //   reset when `TFo() || (t!==n && !kF(t))`.
-                                    // We compare `canon` to the WORKSPACE (not the
-                                    // prior `cwd`), so this is correct across
-                                    // multiple calls: `is_within_allowed` returns
-                                    // true when `canon == workspace` (subsuming
-                                    // J2n's `t!==n` equality guard — a `cd` back to
-                                    // the workspace is NOT a reset) and true when
-                                    // `canon` is inside it (`!kF` false). `kF`'s
-                                    // allowed set is the workspace (TS `b$` also
-                                    // folds in `additionalWorkingDirectories` — see
-                                    // the documented residual; the common
-                                    // no-additional-dirs case is faithful).
-                                    let force = tfo_maintain_cwd();
-                                    let should_reset =
-                                        force || !is_within_allowed(&canon, &workspace);
-                                    if should_reset {
-                                        // RESET (J2n fires): chdir back to original.
-                                        // We do NOT advance `shell_cwd` to `canon`;
-                                        // reset it to the workspace (TS `x_(n)`).
-                                        // Do NOT fire `CwdChanged` — the cwd did not
-                                        // really move from the model's view.
-                                        // A subagent's cwd is per-call (no shared
-                                        // persistent shell) — never mutate it.
-                                        if agent_cwd.is_none() {
-                                            if let Some(origin) = &cwd_change_origin {
-                                                origin
-                                                    .commit_if_current(async {
-                                                        (*self.shell_cwd.lock().unwrap())
-                                                            .clone_from(&workspace);
-                                                    })
-                                                    .await;
-                                            }
-                                        }
-                                        // `Y2n` appends `\nShell cwd was reset to
-                                        // {Pt()}` where `Pt()` is the cwd AFTER the
-                                        // chdir-back == the workspace.
-                                        cwd_reset_warning = Some(workspace.clone());
-                                        // `j("tengu_bash_tool_reset_to_original_dir")`
-                                        // fires ONLY on the non-TFo branch
-                                        // (`if(!r)`). It is NOT a registered
-                                        // tengu/ALL_EVENT_NAMES const — emit it as
-                                        // an inline tracing event so the registry
-                                        // stays at 347.
-                                        if !force {
-                                            tracing::info!(
-                                                event = "tengu_bash_tool_reset_to_original_dir"
-                                            );
-                                        }
-                                    } else {
-                                        // UPDATE (J2n does not fire): today's
-                                        // behavior exactly. Update the persistent
-                                        // cwd, then drop the guard BEFORE the
-                                        // best-effort hook fire (no mutex held
-                                        // across an `.await`). `clone_from` keeps
-                                        // `canon` owned for the fire below.
-                                        // A subagent's cwd is per-call — do not
-                                        // advance the shared persistent shell.
-                                        if agent_cwd.is_none() {
-                                            if let Some(origin) = &cwd_change_origin {
-                                                origin
-                                                    .commit_if_current(async {
-                                                        (*self.shell_cwd.lock().unwrap())
-                                                            .clone_from(&canon);
-                                                    })
-                                                    .await;
-                                            }
-                                        }
-                                        // BASH.4 `onCwdChangedForHooks(cwd, newCwd)`
-                                        // (Shell.ts:409): fire the `CwdChanged` hook
-                                        // when the cwd actually moved. We are already
-                                        // inside `new_cwd != cwd`, and the firer
-                                        // re-asserts `old != new` (claude-code's
-                                        // `oldCwd !== newCwd` guard,
-                                        // fileChangedWatcher.ts:137). Best-effort:
-                                        // a no-op when no firer is registered
-                                        // (mobile / plain `new`) or when the hook is
-                                        // absent — never breaks the cwd update.
-                                        if let (Some(firer), Some(origin)) =
-                                            (&self.cwd_changed_firer, &cwd_change_origin)
-                                        {
-                                            firer
-                                                .fire_from_origin(
-                                                    hooks::CwdChangedFire {
-                                                        old: cwd.clone(),
-                                                        new: canon,
-                                                    },
-                                                    origin,
-                                                )
-                                                .await;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                let cwd_reset = self
+                    .follow_cwd(
+                        &ctx,
+                        &cwd_file,
+                        &cwd,
+                        &workspace,
+                        cwd_change_origin.as_ref(),
+                    )
+                    .await;
                 // Always clean up the tracking file (Shell.ts:415-419).
                 if self.ctx.isolated_shell.is_none() {
                     let _ = std::fs::remove_file(&cwd_file);
@@ -4532,32 +4581,7 @@ impl Tool for BashTool {
 
                 let (stdout_clean, ansi_dropped_out) = strip_ansi_count(&out.stdout);
                 let (stderr_clean, ansi_dropped_err) = strip_ansi_count(&out.stderr);
-                // claude-code `Y2n` (the cwd-reset warning): when `J2n` fired, the
-                // bash result path sets `d=Y2n("")` == `"\nShell cwd was reset to
-                // {cwd-after-chdir}"` (Y2n's arg is the EMPTY string; `"".trim()`
-                // == "" so the warning is exactly a leading-newline sentence).
-                //
-                // BINARY DIVERGENCE (documented residual): claude-code's BASH tool
-                // result `stderr` field is JUST `d` — the command's stderr folds
-                // into stdout via the shell (`stderr_length:0` in its
-                // `tengu_bash_tool_command_executed`), so there is never any
-                // pre-existing stderr to combine with. LingXi surfaces the
-                // command's stderr in the result `stderr` field (a PRE-EXISTING
-                // design difference, NOT introduced by this finding), so we append
-                // the warning to the already-cleaned `stderr_clean` — the only
-                // stderr consumer downstream (the image short-circuit and both text
-                // result blocks all read this binding). In claude-code's only real
-                // case (empty command stderr) this is byte-identical: an empty
-                // `stderr_clean` trims to "" giving exactly `\nShell cwd was reset
-                // to {workspace}` == `Y2n("")`.
-                let stderr_clean = match &cwd_reset_warning {
-                    Some(reset_to) => format!(
-                        "{}\nShell cwd was reset to {}",
-                        stderr_clean.trim(),
-                        reset_to.display()
-                    ),
-                    None => stderr_clean,
-                };
+                let stderr_clean = with_cwd_reset_warning(stderr_clean, cwd_reset.as_deref());
                 let stderr_clean =
                     append_sandbox_violations(&stderr_clean, &sandbox_violation_lines);
                 // Model-facing stdout normalization (claude-code): strip leading
@@ -7712,6 +7736,53 @@ mod tests {
         .await;
         assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(*registry.unarmed.lock().unwrap(), vec!["barming01"]);
+    }
+
+    /// With a task list, a stop moves a running command to the background. A
+    /// command that has not started yet must not start for that.
+    #[tokio::test]
+    async fn a_stop_before_the_start_starts_nothing() {
+        struct NeverStarts;
+        #[async_trait::async_trait]
+        impl ProcessRunner for NeverStarts {
+            fn supports_foreground_backgrounding(&self) -> bool {
+                true
+            }
+            async fn run(&self, _: &SandboxedCommand) -> Result<ProcessOutput, ProcessError> {
+                unreachable!("the stop came first")
+            }
+            async fn spawn_background(
+                &self,
+                _: &SandboxedCommand,
+            ) -> Result<ProcessHandle, ProcessError> {
+                unreachable!("the stop came first")
+            }
+            async fn kill(&self, _: &ProcessHandle) -> Result<(), ProcessError> {
+                Ok(())
+            }
+            fn is_available(&self) -> bool {
+                true
+            }
+        }
+        let registry = Arc::new(RecordingRegistry::default());
+        let mut ctx = shell_test_ctx(ProcessOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+            timed_out: false,
+        });
+        ctx.task_registry = Some(registry.clone());
+        ctx.process = Arc::new(NeverStarts);
+        let stop = tokio_util::sync::CancellationToken::new();
+        stop.cancel();
+        let mut use_ctx = use_ctx();
+        use_ctx.cancel = Some(stop);
+        let result = BashTool::new(ctx)
+            .call(source_json!({"command": "echo hi"}), use_ctx, fresh_tx())
+            .await;
+        assert!(matches!(result, Err(ToolError::Aborted)), "{result:?}");
+        assert_eq!(registry.discarded.lock().unwrap().len(), 1);
+        assert!(registry.armed.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

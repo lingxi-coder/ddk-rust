@@ -339,6 +339,23 @@ mod tests {
     /// shave seconds off a run that is already passing.
     const CROSS_PROCESS_WAIT: Duration = Duration::from_secs(30);
 
+    /// The process id that another process writes to `path`. The file exists for a
+    /// moment before the number is in it.
+    async fn written_pid(path: PathBuf) -> u32 {
+        tokio::time::timeout(CROSS_PROCESS_WAIT, async {
+            loop {
+                if let Ok(contents) = std::fs::read_to_string(&path) {
+                    if let Ok(pid) = contents.trim().parse::<u32>() {
+                        break pid;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no process id in {}", path.display()))
+    }
+
     #[tokio::test]
     async fn supervisor_cross_process_helper() {
         let Ok(role) = std::env::var("LXS_TEST_ROLE") else {
@@ -423,17 +440,7 @@ mod tests {
                         .await
                 }
             });
-            tokio::time::timeout(CROSS_PROCESS_WAIT, async {
-                while !directory.join("gate.pid").exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            let child = std::fs::read_to_string(directory.join("gate.pid"))
-                .unwrap()
-                .parse::<u32>()
-                .unwrap();
+            let child = written_pid(directory.join("gate.pid")).await;
             assert!(
                 lingxi_core::host::agent_processes::snapshot("pre-cap").is_empty(),
                 "source has no capability yet"
@@ -565,19 +572,13 @@ mod tests {
             let mut run =
                 tokio::spawn(async move { PosixProcess::new().spawn_background(&command).await });
             tokio::time::timeout(CROSS_PROCESS_WAIT, async {
-                while !directory.join("promotion.handoff.ready").exists()
-                    || !directory.join("child.pid").exists()
-                {
+                while !directory.join("promotion.handoff.ready").exists() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .expect("background child and handoff must be ready");
-            let child = std::fs::read_to_string(directory.join("child.pid"))
-                .unwrap()
-                .trim()
-                .parse::<u32>()
-                .unwrap();
+            .expect("background handoff must be ready");
+            let child = written_pid(directory.join("child.pid")).await;
             let supervisor = std::fs::read_to_string(directory.join("supervisor.pid"))
                 .unwrap()
                 .trim()
@@ -696,19 +697,8 @@ mod tests {
                 mode.as_str(),
                 "fg_abort_live" | "fg_request_cancel" | "fg_stdin_cancel" | "fg_stop_failure"
             ) {
-                let payload_pid = tokio::time::timeout(CROSS_PROCESS_WAIT, async {
-                    loop {
-                        if let Ok(contents) = std::fs::read_to_string(directory.join("child.pid")) {
-                            if let Ok(pid) = contents.trim().parse::<u32>() {
-                                break pid;
-                            }
-                        }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                })
-                .await
-                .expect("foreground payload must start before abandonment");
-                assert_eq!(payload_pid, child);
+                // The foreground payload must start before abandonment.
+                assert_eq!(written_pid(directory.join("child.pid")).await, child);
                 assert!(supervisor_birth.is_some());
                 assert_eq!(
                     UnixPlatform.process_start_identity(supervisor as u32),

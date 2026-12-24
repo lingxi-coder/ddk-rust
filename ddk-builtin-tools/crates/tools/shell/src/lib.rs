@@ -65,16 +65,16 @@ pub fn register_all(reg: &mut tool_api::ToolRegistry, ctx: tool_api::BuiltinTool
 
 /// Register Bash, PowerShell, and REPL tools against `reg`, attaching an
 /// optional `CwdChanged` hook firer AND an optional shared live-cwd cell to the
-/// `BashTool`.
+/// two shells, which share one persistent cwd.
 ///
-/// When `cwd_changed_firer` is `Some(..)`, a foreground `cd` inside a Bash call
+/// When `cwd_changed_firer` is `Some(..)`, a foreground `cd` inside a shell call
 /// that moves the persistent shell cwd fires the `CwdChanged` hook (1:1
 /// `onCwdChangedForHooks`, `Shell.ts:409`). When `live_cwd` is `Some(..)`, that
-/// cell becomes the `BashTool`'s persistent shell cwd, so a `cd` writes the SAME
+/// cell becomes the persistent shell cwd, so a `cd` writes the SAME
 /// live cwd (`getCwd()`/`setCwdState`) the file/search/LSP tools and the
 /// orchestrator read (see [`BashTool::with_live_cwd`]). When both are `None`, the
-/// `BashTool` is byte-identical to the plain [`register_all`] path. Only
-/// `BashTool` is affected; PowerShell / REPL are unchanged.
+/// shells are byte-identical to the plain [`register_all`] path. REPL is
+/// unchanged.
 pub fn register_all_with_cwd_firer(
     reg: &mut tool_api::ToolRegistry,
     ctx: tool_api::BuiltinToolContext,
@@ -89,8 +89,9 @@ pub fn register_all_with_cwd_firer(
     if let Some(cell) = live_cwd {
         bash = bash.with_live_cwd(cell);
     }
+    let powershell = PowerShellTool::beside(ctx.clone(), &bash);
     reg.register_builtin(Arc::new(bash));
-    reg.register_builtin(Arc::new(PowerShellTool::new(ctx.clone())));
+    reg.register_builtin(Arc::new(powershell));
     // REPL is experimental and default-OFF (claude-code 2.1.206 `kO()`): only
     // register it when enabled by `LINGXI_REPL` / the `tengu_slate_harbor` flag.
     if repl::is_repl_enabled() {
