@@ -49,9 +49,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 indexmap = { version = "2", features = ["serde"] }
 jiff = "1.0.1"
 json-projection = { path = "crates/json-projection" }
-lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "7cc9835df1d9af4967d4a3e54f17e936dfc15bab", default-features = false }
+lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "0fc6016f4a65fb8c9cbbbe9ec4e5ce4970aa6626", default-features = false }
 mcp-wire = { path = "crates/mcp-wire" }
-mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "313f696f7b1376a9280973ea3456beaf3547abbb" }
+mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "1bda9ebeb1623b463167a44e7f9b64c8e11e9d28" }
 rooted-fs = { path = "crates/rooted-fs" }
 rustix = "1.1.6"
 serde = { version = "1", features = ["derive"] }

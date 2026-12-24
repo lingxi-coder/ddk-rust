@@ -4,6 +4,7 @@
 //! (`tool-file`, `tool-shell`, …) and engine code can use them without
 //! depending on the `tools` monolith.
 
+pub mod command_semantics;
 pub mod ids;
 pub mod image_budget;
 pub mod image_sniff;

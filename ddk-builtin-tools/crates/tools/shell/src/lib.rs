@@ -35,7 +35,6 @@
 
 pub mod bash;
 pub mod bash_edit_diff;
-pub mod command_semantics;
 pub mod powershell;
 pub mod powershell_semantics;
 pub mod prompt;
@@ -51,6 +50,8 @@ pub(crate) mod test_path_env;
 pub use bash::BashTool;
 pub use powershell::PowerShellTool;
 pub use repl::REPLTool;
+/// The mobile `Shell` tool reads exit codes by the same rules.
+pub use tool_api::util::command_semantics;
 
 /// Register Bash, PowerShell, and REPL tools against `reg`.
 ///

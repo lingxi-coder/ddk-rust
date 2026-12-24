@@ -137,6 +137,8 @@ pub fn generate_proxy_env_vars_with_auth(
     let mut env: Vec<(String, String)> = vec![
         ("SANDBOX_RUNTIME".into(), "1".into()),
         ("TMPDIR".into(), tmpdir.into()),
+        // Where zsh keeps heredocs, by default `/tmp/zsh*`.
+        ("TMPPREFIX".into(), format!("{tmpdir}/zsh")),
     ];
     if let Some(ca) = ca_cert_path {
         for v in CA_TRUST_VARS {
@@ -249,6 +251,7 @@ mod tests {
         let e = generate_proxy_env_vars(None, None, None, Platform::Linux, "/tmp/claude");
         assert!(has(&e, "SANDBOX_RUNTIME", "1"));
         assert!(has(&e, "TMPDIR", "/tmp/claude"));
+        assert!(has(&e, "TMPPREFIX", "/tmp/claude/zsh"));
         assert!(!e.iter().any(|(k, _)| k == "HTTP_PROXY")); // no proxy ports → no proxy vars
     }
 

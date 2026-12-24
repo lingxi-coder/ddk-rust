@@ -9,12 +9,12 @@
 //! This maps the per-command semantics so exit 1 on those commands is a
 //! NON-error with a descriptive note, while exit ≥ 2 stays an error.
 
+use crate::tool_result_media::{failed_exit_code, COMMAND_FAILED};
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 use permission::shell_command::split_command;
-use tool_api::tool_result_media::{failed_exit_code, COMMAND_FAILED};
 
 /// Exit code of a command that was stopped at its timeout (`128 + SIGTERM`).
-const TIMEOUT_EXIT_CODE: i32 = 143;
+pub const TIMEOUT_EXIT_CODE: i32 = 143;
 
 /// Outcome of [`interpret_command_result`].
 pub struct CommandInterpretation {
@@ -30,7 +30,8 @@ impl CommandInterpretation {
     /// a failed one and builds no result data, so `interpretCommandResult` has no
     /// words for a failed `grep`, `find`, `diff` or `test`. Here the data exists,
     /// and mods, clients and the image mapper learn of the failure from it.
-    pub(crate) fn into_return_code_interpretation(self, exit_code: i32) -> Option<String> {
+    #[must_use]
+    pub fn into_return_code_interpretation(self, exit_code: i32) -> Option<String> {
         self.message.or_else(|| {
             self.is_error
                 .then(|| format!("{COMMAND_FAILED}{exit_code}"))
@@ -240,23 +241,23 @@ mod tests {
                 if let Some(text) = interpretation.into_return_code_interpretation(exit_code) {
                     data["returnCodeInterpretation"] = text.into();
                 }
-                let data = tool_api::tool_trait::generated_builtin_result(&data);
+                let data = crate::tool_trait::generated_builtin_result(&data);
                 assert_eq!(
                     exit_code_of_result(&data),
                     exit_code,
                     "{command} {exit_code}"
                 );
                 assert_eq!(
-                    tool_api::tool_result_media::shell_result_is_error(&data),
+                    crate::tool_result_media::shell_result_is_error(&data),
                     failed,
                     "{command} {exit_code}"
                 );
             }
         }
         let stopped = serde_json::json!({"interrupted": true, "isImage": false});
-        let stopped = tool_api::tool_trait::generated_builtin_result(&stopped);
+        let stopped = crate::tool_trait::generated_builtin_result(&stopped);
         assert_eq!(exit_code_of_result(&stopped), 143);
-        assert!(tool_api::tool_result_media::shell_result_is_error(&stopped));
+        assert!(crate::tool_result_media::shell_result_is_error(&stopped));
     }
 
     #[test]

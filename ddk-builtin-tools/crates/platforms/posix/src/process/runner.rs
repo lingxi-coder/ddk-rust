@@ -1524,6 +1524,11 @@ impl ProcessRunner for PosixProcess {
             .background_task()
             .and_then(|binding| binding.on_exit.as_ref())
             .and_then(|sink| sink.stop_notify());
+        // A supervisor stops its command itself. Any other is cancelled by
+        // dropping this future: `kill_on_drop` ends the shell only, so the
+        // programs that it waits for have to be ended here.
+        let mut group_guard =
+            StreamingProcessGroupGuard(stop_notify.is_none().then_some(spawned_pid));
         let mut stopped = false;
         if let Some(stdin_text) = &inner.stdin {
             if let Some(mut stdin) = child.stdin.take() {
@@ -1677,7 +1682,11 @@ impl ProcessRunner for PosixProcess {
                 }
                 s = child.wait(), if exit_status.is_none() && (stop_notify.is_none() || (out_done && err_done)) => {
                     match s {
-                        Ok(status) => exit_status = Some(status),
+                        Ok(status) => {
+                            exit_status = Some(status);
+                            // What the shell has left behind may go on.
+                            group_guard.0 = None;
+                        }
                         Err(cause) => {
                             let cause = ProcessError::Io(cause.to_string());
                             if stop_notify.is_some() {
@@ -1702,6 +1711,7 @@ impl ProcessRunner for PosixProcess {
                 }
             }
         };
+        group_guard.0 = None;
 
         if matches!(backgrounding, ForegroundBreak::Finished) {
             let status = exit_status.expect("loop breaks with a status when not timed out");
@@ -2910,7 +2920,8 @@ mod async_hook_tests {
         sh_with_timeout(script, Duration::from_secs(5))
     }
 
-    async fn private_group_child_must_stop(cancel: bool) {
+    /// Whether a program that the shell has started ends with it.
+    async fn group_child_must(stop: bool, private: bool, cancel: bool) {
         use nix::sys::signal::{kill, Signal};
         use nix::unistd::Pid;
         let dir = tempfile::tempdir().unwrap();
@@ -2924,7 +2935,7 @@ mod async_hook_tests {
             "(printf ready > {}; exec /bin/sleep 30) >/dev/null 2>&1 & printf '%s' $! > {}; while [ ! -f {} ]; do /bin/sleep 0.01; done; {}",
             quote(&ready), quote(&pid_path), quote(&ready), if cancel { "wait" } else { "printf done" }
         );
-        let command = sh(&script).with_clear_environment(true);
+        let command = sh(&script).with_clear_environment(private);
         let task = tokio::spawn(async move { PosixProcess::new().run_foreground(&command).await });
         tokio::time::timeout(Duration::from_secs(3), async {
             while !ready.exists() || !pid_path.exists() {
@@ -2950,7 +2961,8 @@ mod async_hook_tests {
                 lingxi_core::host::ForegroundOutcome::Completed(_)
             ));
         }
-        tokio::time::timeout(Duration::from_secs(3), async {
+        let limit = Duration::from_millis(if stop { 3_000 } else { 300 });
+        let stopped = tokio::time::timeout(limit, async {
             loop {
                 if matches!(
                     kill(Pid::from_raw(pid), None),
@@ -2961,18 +2973,28 @@ mod async_hook_tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await
-        .expect("private foreground drops kill same-group descendants");
+        .await;
+        assert_eq!(stopped.is_ok(), stop);
     }
 
     #[tokio::test]
     async fn private_foreground_success_kills_same_group_descendants() {
-        private_group_child_must_stop(false).await;
+        group_child_must(true, true, false).await;
     }
 
     #[tokio::test]
     async fn private_foreground_cancellation_kills_same_group_descendants() {
-        private_group_child_must_stop(true).await;
+        group_child_must(true, true, true).await;
+    }
+
+    #[tokio::test]
+    async fn foreground_success_keeps_same_group_descendants() {
+        group_child_must(false, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn foreground_cancellation_kills_same_group_descendants() {
+        group_child_must(true, false, true).await;
     }
 
     fn sh_with_timeout(script: &str, timeout: Duration) -> SandboxedCommand {

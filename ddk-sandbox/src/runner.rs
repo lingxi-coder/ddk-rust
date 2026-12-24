@@ -127,7 +127,6 @@ impl Sandbox {
             .initialize(policy.clone(), None, false)
             .await
             .map_err(|error| SandboxError::Unavailable(error.to_string()))?;
-        std::fs::create_dir_all(tmpdir())?;
         Ok(Self { manager: Arc::new(manager), policy })
     }
 

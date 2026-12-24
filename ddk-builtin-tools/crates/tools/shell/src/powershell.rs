@@ -7,6 +7,9 @@
 
 use crate::shared::strip_ansi_count;
 use async_trait::async_trait;
+use lingxi_core::host::shell_support::format_duration_ms;
+use lingxi_core::host::ForegroundOutcome;
+use mobile_linux_api::{ProcessError, ProcessOutput};
 use once_cell::sync::Lazy;
 use permission::result::PermissionMetadata;
 use permission::{PermissionDecisionReason, PermissionResult};
@@ -35,6 +38,17 @@ pub const POWERSHELL_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 pub const POWERSHELL_MAX_TIMEOUT_MS: u64 = 600_000;
 /// Tool name byte-lock.
 pub const TOOL_NAME: &str = "PowerShell";
+
+/// What claude-code appends to every command: `pwsh -Command` alone turns each
+/// failure of a native program into exit code 1, and `grep` 2 or `robocopy` 8
+/// would read as success. `SetShouldExit` rather than `exit`, which drops
+/// output that is still being formatted.
+const KEEP_EXIT_CODE: &str = "\
+\n; $_ec = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($?) { 0 } else { 1 }\
+\n; if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { $host.SetShouldExit($_ec) } else { exit $_ec }";
+/// Without a profile: the exit code of a program it runs would count as the
+/// command's.
+const PWSH_FLAGS: [&str; 3] = ["-NoProfile", "-NonInteractive", "-Command"];
 
 /// Refusal surfaced on Windows when the sandbox is enabled but the policy
 /// disallows unsandboxed commands. Windows has no sandbox backend (PowerShell
@@ -353,31 +367,38 @@ impl Tool for PowerShellTool {
             None
         };
         let runner = runner.as_ref().unwrap_or(&self.ctx.sandbox_runner);
+        let script = format!("{cmd_str}{KEEP_EXIT_CODE}");
         let final_cmd = match decision {
             // HP-6: `sandbox.credentials` holds on the unsandboxed path too —
             // see the same arm in `bash.rs` for why `excludedCommands` and
             // `allowUnsandboxedCommands` must not double as credential consent.
-            SandboxDecision::NoSandbox if cfg!(windows) && sandbox_runtime.enabled => {
-                cmd_str.clone()
-            }
+            SandboxDecision::NoSandbox if cfg!(windows) && sandbox_runtime.enabled => script,
             SandboxDecision::NoSandbox => format!(
                 "{}{}",
                 sandbox::credentials::unset_prefix_for_shell(
                     &sandbox_runtime.credential_deny_env,
                     Some(bin.display().to_string().as_str()),
                 ),
-                cmd_str
+                script
             ),
             SandboxDecision::Sandbox { policy: _ } => {
+                // A sandbox starts `<shell> -c <command>`, so `sh` hands pwsh
+                // its flags. `-EncodedCommand` would turn errors into CLIXML.
+                let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+                let command = format!(
+                    "exec {} {} {}",
+                    quote(&bin.display().to_string()),
+                    PWSH_FLAGS.join(" "),
+                    quote(&script)
+                );
                 // Rooted at the directory the command runs in, like Bash.
-                let bin_shell = bin.display().to_string();
                 let rooted_runtime = self.ctx.sandbox_runtime_at(&run_dir, sandbox_scope);
                 match runner
                     .wrap(
-                        &cmd_str,
+                        &command,
                         &rooted_runtime,
                         self.ctx.platform,
-                        Some(&bin_shell),
+                        Some("/bin/sh"),
                         Some(run_dir.as_path()),
                     )
                     .await
@@ -393,13 +414,23 @@ impl Tool for PowerShellTool {
             }
         };
 
+        let flags: &[&str] = if wrapped {
+            &["-c"]
+        } else if cfg!(windows) && sandbox_runtime.enabled {
+            // The isolated shell has flags of its own and takes the script only.
+            &["-Command"]
+        } else {
+            &PWSH_FLAGS
+        };
+        let mut args: Vec<String> = flags.iter().map(ToString::to_string).collect();
+        args.push(final_cmd);
         let pcmd = SbxCommand {
             command: if wrapped {
                 "/bin/sh".into()
             } else {
                 bin.display().to_string()
             },
-            args: vec![if wrapped { "-c" } else { "-Command" }.into(), final_cmd],
+            args,
             cwd: Some(run_dir.clone()),
             env: HashMap::new(),
             timeout: Some(Duration::from_millis(timeout_ms)),
@@ -434,12 +465,34 @@ impl Tool for PowerShellTool {
                 .bypass_with_audit(pcmd, "powershell_tool_call")
         };
 
-        let run_result = self.ctx.process.run(&sandboxed).await;
+        // At its timeout the command is killed together with the programs it has
+        // started, like a Bash command that may not move to the background.
+        let sandboxed = sandboxed.with_auto_background_on_timeout(false);
+        let cancel = ctx.cancel.clone().unwrap_or_default();
+        let outcome = tokio::select! {
+            biased;
+            // Dropping the run kills the same programs.
+            () = cancel.cancelled() => None,
+            outcome = self.ctx.process.run_foreground(&sandboxed) => Some(outcome),
+        };
         // The wrapped command has finished: tear down any per-command sandbox
         // state. No-op for the default `LegacyWrapRunner`.
         if wrapped {
             runner.cleanup_after_command().await;
         }
+        let run_result = match outcome {
+            None => return Err(ToolError::Aborted),
+            Some(Ok(ForegroundOutcome::Completed(out))) => Ok(out),
+            Some(Ok(ForegroundOutcome::MovedToBackground(_))) => Err(ProcessError::Unsupported),
+            // A simple runner drops the output so far.
+            Some(Err(ProcessError::Timeout)) => Ok(ProcessOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: crate::command_semantics::TIMEOUT_EXIT_CODE,
+                timed_out: true,
+            }),
+            Some(Err(error)) => Err(error),
+        };
         match run_result {
             Ok(out) => {
                 // OTEL `claude_code.commit.count` / `claude_code.pull_request.count`
@@ -457,7 +510,12 @@ impl Tool for PowerShellTool {
                 }
 
                 let (stdout_clean, _ansi_out) = strip_ansi_count(&out.stdout);
-                let (stderr_clean, _ansi_err) = strip_ansi_count(&out.stderr);
+                let (mut stderr_clean, _ansi_err) = strip_ansi_count(&out.stderr);
+                if out.timed_out {
+                    let limit = format_duration_ms(timeout_ms);
+                    let told = format!("Command timed out after {limit} {stderr_clean}");
+                    stderr_clean = told.trim_end().to_owned();
+                }
                 // no-truncation: A1/STEP-4 — same contract as Bash. 2.1.220
                 // has no shell output truncator left; `maxResultSizeChars:30000`
                 // (BIN off 235536522) is a PERSISTENCE threshold consumed by
@@ -554,8 +612,9 @@ mod tests {
         checked_source(source).0
     }
 
-    use mobile_linux_api::ProcessOutput;
+    use lingxi_core::host::{ProcessHandle, ProcessRunner, SandboxedCommand};
     use std::ffi::OsString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use tool_api::test_support::{fresh_ctx, fresh_tx, shell_test_ctx};
 
@@ -887,6 +946,119 @@ echo stub
             assert_eq!(data_value(&r.data)["exit_code"], exit_code);
             assert_eq!(data_value(&r.data)["stdout"], "out\n");
         }
+        let stopped = ProcessOutput {
+            stdout: "so far\n".into(),
+            stderr: "careful\n".into(),
+            exit_code: 143,
+            timed_out: true,
+        };
+        for (end, stdout, stderr) in [
+            (
+                Err(ProcessError::Timeout),
+                "",
+                "Command timed out after 2m 0s",
+            ),
+            (
+                Ok(stopped.clone()),
+                "so far\n",
+                "Command timed out after 2m 0s careful",
+            ),
+        ] {
+            let mut ctx = shell_test_ctx(stopped.clone());
+            ctx.process = std::sync::Arc::new(Ends {
+                with: Some(end),
+                ..Default::default()
+            });
+            let r = PowerShellTool::new(ctx)
+                .call(source_json!({"command": "make"}), fresh_ctx(), fresh_tx())
+                .await
+                .unwrap();
+            let data = data_value(&r.data);
+            assert!(r.is_error, "{data}");
+            assert_eq!(data["exit_code"], 143);
+            assert_eq!(data["stdout"], stdout);
+            assert_eq!(data["stderr"], stderr);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_cancelled_turn_does_not_wait_for_the_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("pwsh");
+        std::fs::write(&fake, "#!/bin/sh\necho stub\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = PathOverride::set(dir.path());
+        let runner = std::sync::Arc::new(Ends::default());
+        let mut ctx = shell_test_ctx(ProcessOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+            timed_out: false,
+        });
+        ctx.process = runner.clone();
+        let tool = PowerShellTool::new(ctx);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let call = || {
+            let mut ctx = fresh_ctx();
+            ctx.cancel = Some(cancel.clone());
+            tool.call(source_json!({"command": "make"}), ctx, fresh_tx())
+        };
+        let stop = async {
+            while runner.starts.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            cancel.cancel();
+        };
+        let both = async { tokio::join!(call(), stop).0 };
+        let result = tokio::time::timeout(Duration::from_secs(60), both).await;
+        assert!(matches!(result, Ok(Err(ToolError::Aborted))), "{result:?}");
+        // Another one does not start any more.
+        assert!(matches!(call().await, Err(ToolError::Aborted)));
+        assert_eq!(runner.starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// Ends a command as `with` says. Without it a command goes on for ever.
+    #[derive(Default)]
+    struct Ends {
+        with: Option<Result<ProcessOutput, ProcessError>>,
+        starts: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ProcessRunner for Ends {
+        async fn run_foreground(
+            &self,
+            cmd: &SandboxedCommand,
+        ) -> Result<ForegroundOutcome, ProcessError> {
+            assert!(!cmd.auto_background_on_timeout());
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            let Some(end) = self.with.clone() else {
+                return std::future::pending().await;
+            };
+            end.map(ForegroundOutcome::Completed)
+        }
+
+        async fn run(&self, _: &SandboxedCommand) -> Result<ProcessOutput, ProcessError> {
+            Err(ProcessError::Unsupported)
+        }
+
+        async fn spawn_background(
+            &self,
+            _: &SandboxedCommand,
+        ) -> Result<ProcessHandle, ProcessError> {
+            Err(ProcessError::Unsupported)
+        }
+
+        async fn kill(&self, _: &ProcessHandle) -> Result<(), ProcessError> {
+            Err(ProcessError::Unsupported)
+        }
+
+        fn is_available(&self) -> bool {
+            true
+        }
     }
 
     /// Task 10 — assert the M2-04 locked sandbox-refusal literal is still in
@@ -983,12 +1155,12 @@ echo stub
         let calls = runner.wrap_calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "wrap should be called once");
         let call = &calls[0];
-        assert_eq!(call.command, "Get-Date");
-        // bin_shell is the resolved pwsh path.
-        assert_eq!(
-            call.bin_shell.as_deref(),
-            Some(fake.display().to_string().as_str())
+        let pwsh = format!(
+            "exec '{}' -NoProfile -NonInteractive -Command 'Get-Date\n;",
+            fake.display()
         );
+        assert!(call.command.starts_with(&pwsh), "{}", call.command);
+        assert_eq!(call.bin_shell.as_deref(), Some("/bin/sh"));
         assert_eq!(call.cwd.as_deref(), Some(std::path::Path::new("/tmp")));
         assert_eq!(
             runner.cleanups.load(std::sync::atomic::Ordering::SeqCst),

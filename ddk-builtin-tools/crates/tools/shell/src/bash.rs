@@ -3543,10 +3543,30 @@ impl Tool for BashTool {
         // runs in the SAME shell that expands the user's globs — inside the
         // sandbox wrap for the sandbox path, or directly in the login shell for
         // the no-sandbox path — mirroring the TS order `disableExtglob && <cmd>`.
-        let normalized_cmd = rewrite_windows_null_redirect(&cmd_str);
+        //
+        // The command is quoted for `eval`: a heredoc, a comment, a `;` or a
+        // `&` at its end must not run into what is appended below.
+        let eval_cmd = format!(
+            "eval '{}'",
+            rewrite_windows_null_redirect(&cmd_str).replace('\'', r"'\''")
+        );
         let spawn_cmd = match disable_extglob_command(&shell) {
-            Some(prefix) => format!("{prefix} && {normalized_cmd}"),
-            None => normalized_cmd,
+            Some(prefix) => format!("{prefix} && {eval_cmd}"),
+            None => eval_cmd,
+        };
+        // Background tasks never mutate the shared cwd, and a private
+        // invocation has none.
+        let tracks_cwd = !run_bg && self.ctx.isolated_shell.is_none();
+        let in_sandbox = matches!(&decision, SandboxDecision::Sandbox { .. });
+        // The readback of the cwd (`bashProvider.ts:185-187`); `&&` skips it
+        // when the user command fails (cwd left unchanged — correct). In a
+        // sandbox it goes to a descriptor of the tracking file, which is opened
+        // outside: the user's command can neither write nor replace that file.
+        // A runner that does not pass the descriptor on only loses the cwd.
+        let spawn_cmd = if tracks_cwd && in_sandbox {
+            format!("{spawn_cmd} 3>&- && {{ pwd -P >&3 || true; }} 2>/dev/null")
+        } else {
+            spawn_cmd
         };
 
         let cwd = if let Some(policy) = &self.ctx.isolated_shell {
@@ -3559,7 +3579,7 @@ impl Tool for BashTool {
         } else {
             cwd
         };
-        let command_runner = if matches!(&decision, SandboxDecision::Sandbox { .. }) {
+        let command_runner = if in_sandbox {
             let runner = self
                 .review_command_domains(&input, &ctx, &sandbox_runtime)
                 .await?
@@ -3641,9 +3661,8 @@ impl Tool for BashTool {
         };
 
         // ===== Background path (TS `!result.backgroundTaskId`) =====
-        // Background tasks never mutate the shared cwd, so they skip the
-        // `pwd -P` readback entirely — but they START in it, same as the
-        // foreground arm (see the shared `cwd` derivation above).
+        // Background tasks skip the `pwd -P` readback, but they START in the
+        // shared cwd, same as the foreground arm (see its derivation above).
         if run_bg {
             // bg-08: the oracle emits this the moment an explicit background
             // launch is taken (`i("tengu_bash_command_explicitly_backgrounded",
@@ -3874,21 +3893,17 @@ impl Tool for BashTool {
             };
         }
 
-        // Internal cwd-tracking temp file (not model-facing): the shell writes
-        // its physical cwd here via `pwd -P` once the user command succeeds.
+        // Internal cwd-tracking temp file (not model-facing).
         let cwd_file = std::env::temp_dir().join(format!("claude-{request_id}-cwd"));
         let q = format!(
             "'{}'",
             cwd_file.display().to_string().replace('\'', "'\\''")
         );
-        // Append the readback after the (possibly sandbox-wrapped) command
-        // (bashProvider.ts:185-187). `&&` skips the readback when the user
-        // command fails (cwd left unchanged — correct); `>|` overrides
-        // noclobber and is valid in both bash and zsh.
-        // The ordinary readback suffix runs OUTSIDE the sandbox. A private
-        // invocation must never write or read that attacker-replaceable file.
-        let fg_cmd = if self.ctx.isolated_shell.is_some() {
+        // `>|` overrides noclobber and is valid in both bash and zsh.
+        let fg_cmd = if !tracks_cwd {
             inner_cmd
+        } else if in_sandbox {
+            format!("{{ {inner_cmd}; }} 3>| {q}")
         } else {
             format!("{inner_cmd} && pwd -P >| {q}")
         };

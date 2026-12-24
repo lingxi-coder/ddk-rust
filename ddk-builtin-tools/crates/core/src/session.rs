@@ -140,12 +140,27 @@ impl GoalOrigin {
     }
 }
 
+/// Only a user interruption survives session restoration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalPause {
+    /// Explicit interruption by the user.
+    User,
+    /// A model request for more input, limited to the current session.
+    #[serde(skip)]
+    Model(String),
+}
+
+fn skip_transient_pause(pause: &Option<GoalPause>) -> bool {
+    !matches!(pause, Some(GoalPause::User))
+}
+
 /// Active session-scoped `/goal` state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveGoalState {
-    /// Model pause reason, scoped to the live session until a human submits input.
-    #[serde(skip)]
-    pub paused_reason: Option<String>,
+    /// Pauses automatic continuation until the next human message.
+    #[serde(default, skip_serializing_if = "skip_transient_pause")]
+    pub paused_reason: Option<GoalPause>,
     /// User-supplied goal condition.
     #[serde(with = "crate::types::utf16_json::raw_json_serde")]
     pub condition: Utf16JsonProjection,

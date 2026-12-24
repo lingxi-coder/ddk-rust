@@ -88,10 +88,16 @@ fn host_os() -> HostOs {
 
 /// Resolve the sandbox tmpdir ([`TMPDIR_ENV`](crate::product::TMPDIR_ENV) or
 /// [`DEFAULT_TMPDIR`](crate::product::DEFAULT_TMPDIR)), matching the TS env resolution baked into
-/// `generateProxyEnvVars`.
+/// `generateProxyEnvVars`, and create it if it is missing, as Claude Code does
+/// for each command (`Shell.ts`). A command may do without it, so that may fail.
 fn resolve_tmpdir() -> String {
-    std::env::var(crate::product::TMPDIR_ENV)
-        .unwrap_or_else(|_| crate::product::DEFAULT_TMPDIR.to_string())
+    let tmpdir = std::env::var(crate::product::TMPDIR_ENV)
+        .unwrap_or_else(|_| crate::product::DEFAULT_TMPDIR.to_string());
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    let _ = dir.recursive(true).create(&tmpdir);
+    tmpdir
 }
 
 /// Build-time workspace/package root used as the fallback search base for the

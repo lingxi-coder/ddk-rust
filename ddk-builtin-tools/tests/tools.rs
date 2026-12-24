@@ -3,7 +3,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -147,6 +147,36 @@ async fn a_shell_stays_in_the_folder_it_went_to() {
     assert_eq!(words(&answers[1]), desk.path("inner"));
 }
 
+/// The tool adds to a command to learn where the shell went.
+#[tokio::test]
+async fn a_command_may_end_with_anything() {
+    let confined = json!({"enabled": true, "failIfUnavailable": true});
+    for settings in [json!({}), confined] {
+        let desk = Desk::new();
+        let Ok(tools) = desk.tools().allow("Bash").sandbox(settings).build() else {
+            eprintln!("no sandbox here");
+            return;
+        };
+        let commands = [
+            "cat > made.txt <<'END'\nit's here\nEND",
+            "cat made.txt # all of it",
+            "echo one;",
+            "mkdir inner; cd inner # and stay",
+            "pwd\n",
+        ];
+        let script = commands.map(|command| call("Bash", json!({"command": command})));
+        let script = script.into_iter().chain([text("done")]).collect();
+        let work = Work::new(&tools, script).await;
+        work.run("go").await;
+        let answers = work.answers();
+        assert_eq!(desk.read("made.txt"), "it's here\n", "{answers:?}");
+        for (answer, output) in [(1, "it's here"), (2, "one"), (4, &desk.path("inner"))] {
+            let first = words(&answers[answer]).lines().next();
+            assert_eq!(first, Some(output), "{answers:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_failed_command_is_told_as_the_shell_says_it() {
     let desk = Desk::new();
@@ -170,6 +200,39 @@ async fn a_failed_command_is_told_as_the_shell_says_it() {
     let parts = events.iter().filter_map(|event| event.content()).flat_map(|c| &c.parts);
     let status: Vec<_> = parts.filter_map(Part::tool_result_status).collect();
     assert_eq!(status, [ToolResultStatus::Failed; 4]);
+}
+
+fn powershell_is_installed() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| dir.join("pwsh").is_file())
+}
+
+#[tokio::test]
+async fn powershell_tells_the_exit_code_of_a_program() {
+    if !powershell_is_installed() {
+        eprintln!("skipping: pwsh is not installed");
+        return;
+    }
+    let desk = Desk::new();
+    let tools = desk.tools().allow("PowerShell").build().unwrap();
+    let work = Work::new(
+        &tools,
+        vec![
+            call("PowerShell", json!({"command": "'it''s'"})),
+            call("PowerShell", json!({"command": "grep needle missing.txt"})),
+            call("PowerShell", json!({"command": "Start-Sleep 99", "timeout": 1000})),
+            text("done"),
+        ],
+    )
+    .await;
+    let events = work.run("go").await;
+    let answers = work.answers();
+    let data = |answer| serde_json::from_str::<Value>(words(answer)).unwrap();
+    let codes: Vec<_> = answers.iter().map(|answer| data(answer)["exit_code"].clone()).collect();
+    assert_eq!(codes, [0, 2, 143], "{answers:?}");
+    let parts = events.iter().filter_map(|event| event.content()).flat_map(|c| &c.parts);
+    let status: Vec<_> = parts.filter_map(Part::tool_result_status).collect();
+    assert_eq!(status, [ToolResultStatus::Failed; 2]);
 }
 
 #[tokio::test]
@@ -320,25 +383,42 @@ async fn closing_a_session_stops_its_commands() {
 }
 
 #[tokio::test]
-async fn a_cancelled_run_stops_the_command() {
-    let desk = Desk::new();
-    let tools = desk.tools().allow("Bash").build().unwrap();
-    let command = "touch started; sleep 30; touch ended";
-    let work = Work::new(&tools, vec![call("Bash", json!({"command": command}))]).await;
-    let begun = Instant::now();
-    let stop = async {
-        while !desk.root.join("started").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+async fn a_cancelled_run_moves_its_command_to_the_background() {
+    let counts = "for i in $(seq 200); do echo $i >> ticks; sleep 0.1; done";
+    let mut commands = vec![("Bash", counts.to_owned())];
+    if powershell_is_installed() {
+        commands.push(("PowerShell", format!("sh -c '{counts}'")));
+    }
+    for (tool, command) in commands {
+        let desk = Desk::new();
+        let tools = desk.tools().allow(tool).build().unwrap();
+        let work = Work::new(&tools, vec![call(tool, json!({"command": command}))]).await;
+        let stop = async {
+            while !desk.root.join("ticks").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(work.runner.interrupt("s1"));
+        };
+        let user = UserId::new("ana").unwrap();
+        let session = SessionId::new("s1").unwrap();
+        let events = work.runner.run(user, session, Content::new("user").with_text("go"));
+        let run = async { events.await.unwrap().collect::<Vec<_>>().await };
+        tokio::join!(run, stop);
+        let goes_on = async || {
+            let ticks = desk.read("ticks");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            desk.read("ticks") != ticks
+        };
+        if tool == "Bash" {
+            assert!(goes_on().await);
+            tools.close_session(&who()).await.unwrap();
+            assert!(!goes_on().await);
+        } else {
+            // There is no background for PowerShell. The command ends.
+            while goes_on().await {}
         }
-        assert!(work.runner.interrupt("s1"));
-    };
-    let user = UserId::new("ana").unwrap();
-    let session = SessionId::new("s1").unwrap();
-    let events = work.runner.run(user, session, Content::new("user").with_text("go"));
-    let run = async { events.await.unwrap().collect::<Vec<_>>().await };
-    tokio::join!(run, stop);
-    assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
-    assert!(!desk.root.join("ended").exists());
+        assert!(desk.read("ticks").lines().count() < 200, "{tool}");
+    }
 }
 
 #[tokio::test]
@@ -482,7 +562,8 @@ fn names(tools: &[Arc<dyn Tool>]) -> Vec<&str> {
 #[tokio::test]
 async fn the_application_chooses_the_tools() {
     let desk = Desk::new();
-    let all = listed(&desk.tools().build().unwrap()).await;
+    // Not every computer has PowerShell.
+    let all = listed(&desk.tools().without(["PowerShell"]).build().unwrap()).await;
     assert_eq!(
         names(&all),
         [

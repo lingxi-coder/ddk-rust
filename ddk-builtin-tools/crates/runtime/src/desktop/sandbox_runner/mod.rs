@@ -567,6 +567,33 @@ mod tests {
         runner.reset().await;
     }
 
+    /// Without a folder and a prefix of its own, zsh cannot keep a heredoc.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_sandboxed_command_can_make_temporary_files() {
+        let runner = SandboxRuntimeRunner::new();
+        let command = "cat <<END && rmdir \"$(mktemp -d \"$TMPDIR/test.XXXXXX\")\"\nhi\nEND";
+        let wrapped = runner
+            .wrap(
+                command,
+                &cfg_with_domains(&[]),
+                Platform::Mac,
+                Some("/bin/zsh"),
+                None,
+            )
+            .await
+            .unwrap();
+        let output = tokio::process::Command::new("/bin/zsh")
+            .args(["-c", &wrapped])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "hi\n");
+        assert!(output.status.success());
+        runner.reset().await;
+    }
+
     /// HP-6 end to end: a `sandbox.credentials` env var must actually be
     /// dropped from the command the sandbox runs.
     ///

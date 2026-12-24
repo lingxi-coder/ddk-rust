@@ -70,7 +70,9 @@ fn build(model: Arc<dyn ddk_core::Llm>) -> ddk_core::Result<()> {
 
 ## 后台命令
 
-`Bash` 可以把命令放到后台。命令结束后，agent 在下一次模型调用之前得到通知。被别的 agent 调用的 agent 可能已经结束，这时通知交给调用它的 agent，前提是它也有这些工具。
+`Bash` 可以把命令放到后台。命令超过时限，或者这一轮被停止时，还在运行的命令也会转到后台。`PowerShell` 没有后台，这两种情况下命令和它启动的程序都会停止。
+
+命令结束后，agent 在下一次模型调用之前得到通知。被别的 agent 调用的 agent 可能已经结束，这时通知交给调用它的 agent，前提是它也有这些工具。
 
 没有运行时，由应用等待：
 
@@ -109,7 +111,7 @@ runner.run(user, session_id, Content::new("user").with_text(news.join("\n"))).aw
 
 ## 引擎的来源
 
-`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `d75441d601d1d3deb627508300fa137f9e82682b`。`crates/SOURCES` 列出每个文件和它的校验值：
+`crates`、`third_party`、`docs` 和 `scripts` 复制自 LingXi `harness-runtime` 的 `4b8fa13b83806f16f5e0742883976259ebffeb5d`。`crates/SOURCES` 列出每个文件和它的校验值：
 
 - `=`：与来源逐字节相同，共 458 个。四个工具 crate（`tools/file`、`tools/shell`、`tools/web`、`tools/task`）全部在其中，只有测试 `web_fetch_test.rs` 换了目录名。
 - `-`：有改动，共 150 个，第一行写着改了什么。绝大多数是模块清单和公用文件，去掉了这些工具用不到的部分，留下的代码不变。其余是把产品目录 `.lingxi` 换成 `.ddk`，以及一处 TLS 设置：写明使用哪个加密库，否则宿主带来第二个时程序会崩溃。
