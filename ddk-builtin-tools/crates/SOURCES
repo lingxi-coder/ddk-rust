@@ -1,4 +1,4 @@
-# LingXi harness-runtime 84d237c668627bbdbef8e69e0c7d40c812db1b50
+# LingXi harness-runtime fd24a9740c10d518b047b0724035fe9a1d588ff6
 # `=` is byte for byte the same file, `-` is a reduced one, `+` is written for DDK. The sums are
 # SHA-256 of the files here.
 = 7268c57af07bdc1ec59869210a8156c04433f8fc4fc14d92a025f1dc1ee4506c crates/branding/Cargo.toml

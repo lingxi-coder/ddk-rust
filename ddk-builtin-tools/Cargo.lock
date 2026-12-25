@@ -2516,7 +2516,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-api"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=1bda9ebeb1623b463167a44e7f9b64c8e11e9d28#1bda9ebeb1623b463167a44e7f9b64c8e11e9d28"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=455b198a945b67bbfff0f9dbdceb1b629fdeb3e5#455b198a945b67bbfff0f9dbdceb1b629fdeb3e5"
 dependencies = [
  "async-trait",
  "getrandom 0.2.17",
