@@ -660,6 +660,8 @@ mod imp {
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
+    // The right to change a file, and in a folder the right to add a file.
+    const FILE_WRITE_DATA: u32 = 0x0000_0002;
     const FILE_TRAVERSE: u32 = 0x0000_0020;
     const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
     const FILE_SHARE_READ: u32 = 0x0000_0001;
@@ -683,6 +685,9 @@ mod imp {
     const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
     const OBJ_DONT_REPARSE: u32 = 0x0000_1000;
     const FILE_RENAME_INFORMATION: u32 = 10;
+    const FILE_RENAME_INFORMATION_EX: u32 = 65;
+    const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
+    const FILE_RENAME_POSIX_SEMANTICS: u32 = 0x0000_0002;
     const FILE_DISPOSITION_INFORMATION: u32 = 13;
 
     static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -802,15 +807,40 @@ mod imp {
         security_descriptor: *mut c_void,
     ) -> Result<std::fs::File, FsError> {
         let mut wide = wide_component(name, path)?;
+        nt_create(
+            parent,
+            &mut wide,
+            desired_access,
+            share_access,
+            create_disposition,
+            create_options,
+            file_attributes,
+            security_descriptor,
+        )
+        .map_err(|error| map_io(path, error))
+    }
+
+    /// Open `wide` relative to `parent`. An empty name means `parent` itself.
+    #[allow(clippy::too_many_arguments)]
+    fn nt_create(
+        parent: &std::fs::File,
+        wide: &mut [u16],
+        desired_access: u32,
+        share_access: u32,
+        create_disposition: u32,
+        create_options: u32,
+        file_attributes: u32,
+        security_descriptor: *mut c_void,
+    ) -> std::io::Result<std::fs::File> {
         let byte_len = u16::try_from(wide.len() * 2)
-            .map_err(|_| FsError::OutsideWorkspace(path.display().to_string()))?;
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
         let mut unicode = UnicodeString {
             length: byte_len,
             maximum_length: byte_len,
             buffer: wide.as_mut_ptr(),
         };
         let object_attributes_length = u32::try_from(std::mem::size_of::<ObjectAttributes>())
-            .map_err(|_| FsError::Io("OBJECT_ATTRIBUTES size exceeds ULONG".into()))?;
+            .map_err(|_| std::io::Error::other("OBJECT_ATTRIBUTES size exceeds ULONG"))?;
         let mut attributes = ObjectAttributes {
             length: object_attributes_length,
             root_directory: parent.as_raw_handle(),
@@ -842,13 +872,10 @@ mod imp {
             )
         };
         if status < 0 {
-            return Err(map_io(path, nt_error(status)));
+            return Err(nt_error(status));
         }
         if handle.is_null() {
-            return Err(FsError::Io(format!(
-                "{}: NtCreateFile returned a null handle",
-                path.display()
-            )));
+            return Err(std::io::Error::other("NtCreateFile returned a null handle"));
         }
         // SAFETY: NtCreateFile returned a uniquely owned HANDLE.
         Ok(unsafe { std::fs::File::from_raw_handle(handle as RawHandle) })
@@ -891,6 +918,41 @@ mod imp {
 
     pub(super) fn file_link_count(file: &std::fs::File) -> std::io::Result<u32> {
         Ok(file_information(file)?.number_of_links)
+    }
+
+    /// Open the file or folder of `file` once more, with the right to write.
+    /// The function of Windows for this, `ReOpenFile`, refuses folders.
+    fn reopen_for_write(file: &std::fs::File) -> std::io::Result<std::fs::File> {
+        nt_create(
+            file,
+            &mut [],
+            FILE_WRITE_DATA | SYNCHRONIZE,
+            SHARE_ALL,
+            FILE_OPEN,
+            0,
+            0,
+            std::ptr::null_mut(),
+        )
+    }
+
+    /// Windows flushes only through a handle with write access.
+    pub(super) fn sync_opened(file: &std::fs::File) -> std::io::Result<()> {
+        reopen_for_write(file)?.sync_all()
+    }
+
+    /// A handle that only appends may not move the end of the file.
+    pub(super) fn truncate_opened(file: &std::fs::File, length: u64) -> std::io::Result<()> {
+        reopen_for_write(file)?.set_len(length)
+    }
+
+    pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_DATA | SYNCHRONIZE)
+            .share_mode(SHARE_ALL)
+            // Windows opens a folder only with this flag.
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+            .sync_all()
     }
 
     pub(super) fn root_identity_from_file(
@@ -1270,6 +1332,8 @@ mod imp {
         (value + alignment - 1) & !(alignment - 1)
     }
 
+    /// With `overwrite`, a file that somebody has open is replaced as well, as
+    /// on Unix: the handles opened before keep the old content.
     fn rename_relative(
         source: &std::fs::File,
         parent: &std::fs::File,
@@ -1277,12 +1341,27 @@ mod imp {
         relative: &Path,
         overwrite: bool,
     ) -> Result<(), FsError> {
+        if overwrite {
+            let replaced = set_name_information(
+                source,
+                parent,
+                file_name,
+                relative,
+                FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS,
+                FILE_RENAME_INFORMATION_EX,
+            );
+            if replaced.is_ok() {
+                return Ok(());
+            }
+            // Older versions of Windows and file systems other than NTFS refuse
+            // this request. The one below replaces a file that nobody has open.
+        }
         set_name_information(
             source,
             parent,
             file_name,
             relative,
-            overwrite,
+            u32::from(overwrite),
             FILE_RENAME_INFORMATION,
         )
     }
@@ -1292,11 +1371,13 @@ mod imp {
         parent: &std::fs::File,
         file_name: &OsStr,
         relative: &Path,
-        overwrite: bool,
+        flags: u32,
         information_class: u32,
     ) -> Result<(), FsError> {
         let wide = wide_component(file_name, relative)?;
-        let root_offset = align_up(1, std::mem::align_of::<Handle>());
+        // The older classes have a BOOLEAN `ReplaceIfExists` where the newer ones
+        // have `Flags`; its value is the lowest bit of the flags.
+        let root_offset = align_up(std::mem::size_of::<u32>(), std::mem::align_of::<Handle>());
         let length_offset = root_offset + std::mem::size_of::<Handle>();
         let name_offset = length_offset + std::mem::size_of::<u32>();
         let name_bytes = wide.len() * std::mem::size_of::<u16>();
@@ -1311,7 +1392,8 @@ mod imp {
         // SAFETY: native-word storage is aligned and large enough for the
         // documented variable-sized FILE_RENAME_INFORMATION / FILE_LINK_INFORMATION layout.
         unsafe {
-            base.write(u8::from(overwrite));
+            let flag_bytes = flags.to_ne_bytes();
+            std::ptr::copy_nonoverlapping(flag_bytes.as_ptr(), base, flag_bytes.len());
             let root_handle = parent.as_raw_handle();
             std::ptr::copy_nonoverlapping(
                 std::ptr::from_ref(&root_handle).cast::<u8>(),
@@ -1569,7 +1651,9 @@ mod imp {
         // FileLinkInformation links the opened source object, never re-opens its
         // pathname. RootDirectory constrains the final name to the pinned parent.
         // Cross-volume installation fails here before a target is published.
-        if let Err(error) = set_name_information(&source, &parent, &name, relative, replace, 11) {
+        if let Err(error) =
+            set_name_information(&source, &parent, &name, relative, u32::from(replace), 11)
+        {
             // A competing retry may already have installed this exact object.
             if let Ok(current) = open_destination() {
                 if same_task_file(&source, &current, relative)? {
@@ -1936,7 +2020,7 @@ mod imp {
             &name,
             relative,
             GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            SHARE_ALL,
             FILE_OPEN,
             FILE_ATTRIBUTE_NORMAL,
         )
@@ -2545,7 +2629,7 @@ mod imp {
             FILE_ATTRIBUTE_NORMAL,
         )?;
         file.try_lock_exclusive().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::WouldBlock {
+            if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
                 FsError::AlreadyExists(relative.display().to_string())
             } else {
                 map_io(relative, error)
@@ -2600,7 +2684,7 @@ mod imp {
         expected: Option<&RootIdentity>,
     ) -> Result<(), FsError> {
         let (parent, _file_name) = open_parent_checked(root, relative, false, expected)?;
-        parent.sync_all().map_err(|error| map_io(relative, error))
+        sync_opened(&parent).map_err(|error| map_io(relative, error))
     }
 
     pub(super) fn truncate_file_pinned(
@@ -3050,6 +3134,49 @@ pub fn append_file_durable(root: &Path, relative: &Path, content: &str) -> Resul
     file.flush().map_err(|error| map_io(relative, error))?;
     file.sync_all().map_err(|error| map_io(relative, error))?;
     sync_parent_pinned(root, relative, Some(&pin))
+}
+
+/// Flush an opened file or folder, also through a handle that can only read.
+///
+/// Unix flushes through every handle. Windows demands write access, so the same
+/// file or folder is opened once more there.
+pub fn sync_opened(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        imp::sync_opened(file)
+    }
+    #[cfg(not(windows))]
+    {
+        file.sync_all()
+    }
+}
+
+/// Shorten an opened file, also through a handle that can only append.
+///
+/// Unix allows that. Windows demands the right to write anywhere in the file.
+pub fn truncate_opened(file: &std::fs::File, length: u64) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        imp::truncate_opened(file, length)
+    }
+    #[cfg(not(windows))]
+    {
+        file.set_len(length)
+    }
+}
+
+/// Flush a folder, so that the names created in it survive a crash.
+///
+/// `File::open(folder)?.sync_all()` does that only on Unix.
+pub fn sync_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        imp::sync_directory(path)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path)?.sync_all()
+    }
 }
 
 /// Synchronize an existing regular recovery handle under a pinned root.
@@ -6237,6 +6364,8 @@ mod tests {
         );
     }
 
+    // Windows does not rename a folder while a handle below it is open.
+    #[cfg(unix)]
     #[test]
     fn tree_removal_refuses_a_replaced_workspace_before_deleting_children() {
         let container = tempfile::tempdir().unwrap();
@@ -6696,6 +6825,82 @@ mod tests {
             open_append_file_pinned(&task_dir, Path::new("second.output"), Some(&identity));
         assert!(result.is_err(), "a replacement directory must fail the pin");
         assert!(!task_dir.join("second.output").exists());
+    }
+
+    #[test]
+    fn folders_and_read_only_handles_can_be_flushed() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("nested/deeper")).unwrap();
+        std::fs::write(root.path().join("nested/deeper/file"), b"content").unwrap();
+        let pin = root_identity(root.path()).unwrap();
+        for relative in ["nested", "nested/deeper", "nested/deeper/file"] {
+            sync_parent_pinned(root.path(), Path::new(relative), Some(&pin)).unwrap();
+        }
+        sync_directory(root.path()).unwrap();
+        sync_directory(&root.path().join("nested")).unwrap();
+        let file = open_read_file_pinned(root.path(), Path::new("nested/deeper/file"), Some(&pin))
+            .unwrap();
+        sync_opened(&file).unwrap();
+        append_file_durable(root.path(), Path::new("nested/deeper/file"), " more").unwrap();
+        append_file_durable(root.path(), Path::new("nested/new"), "first").unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("nested/deeper/file")).unwrap(),
+            b"content more"
+        );
+        assert!(sync_directory(&root.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_file_that_somebody_has_open_can_be_replaced() {
+        use std::io::Read;
+
+        let root = tempfile::tempdir().unwrap();
+        let name = Path::new("transcript");
+        std::fs::write(root.path().join(name), b"old").unwrap();
+        let pin = root_identity(root.path()).unwrap();
+        let reader = open_read_file_pinned(root.path(), name, Some(&pin)).unwrap();
+        let old = opened_file_identity(&reader).unwrap();
+        let recovery = open_recovery_file(root.path(), name, &pin, &old).unwrap();
+        let appender = open_append_file_pinned(root.path(), name, Some(&pin)).unwrap();
+        for content in ["new", "newer"] {
+            atomic_write_pinned(
+                root.path(),
+                name,
+                content.as_bytes(),
+                AtomicWriteOptions::default(),
+                &pin,
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(name)).unwrap(),
+                content
+            );
+        }
+        for mut file in [reader, recovery] {
+            let mut content = String::new();
+            file.read_to_string(&mut content).unwrap();
+            assert_eq!(content, "old");
+        }
+        assert_eq!(opened_file_identity(&appender).unwrap(), old);
+        assert!(open_recovery_file(root.path(), name, &pin, &old).is_err());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_append_can_be_rolled_back() {
+        use std::io::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        let pin = root_identity(root.path()).unwrap();
+        let mut file = open_append_file_pinned(root.path(), Path::new("log"), Some(&pin)).unwrap();
+        file.write_all(b"complete\nhalf").unwrap();
+        truncate_opened(&file, 9).unwrap();
+        file.sync_all().unwrap();
+        file.write_all(b"next\n").unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("log")).unwrap(),
+            b"complete\nnext\n"
+        );
     }
 
     #[cfg(windows)]

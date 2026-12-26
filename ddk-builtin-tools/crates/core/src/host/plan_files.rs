@@ -85,8 +85,9 @@ impl PlanFileIdentity {
     /// `ay(agentId)` — `<plansDir>/<slug>-agent-<agentId>.md`.
     #[must_use]
     pub fn agent_plan_file(&self, agent_id: &str) -> PathBuf {
+        let agent = crate::types::agent_id_in_file_name(agent_id);
         self.plans_dir
-            .join(format!("{}-agent-{agent_id}.md", self.slug))
+            .join(format!("{}-agent-{agent}.md", self.slug))
     }
 }
 

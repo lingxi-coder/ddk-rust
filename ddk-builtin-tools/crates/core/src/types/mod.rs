@@ -14,8 +14,8 @@ pub mod scope;
 pub mod transport;
 pub mod utf16_json;
 pub use ids::{
-    AgentId, HookId, McpConnectionId, MessageId, PluginId, PrefetchId, RequestId, SessionId,
-    SnapshotId, ToolUseId,
+    agent_id_in_file_name, AgentId, HookId, McpConnectionId, MessageId, PluginId, PrefetchId,
+    RequestId, SessionId, SnapshotId, ToolUseId,
 };
 pub use mcp_name::normalize_name_for_mcp;
 pub use messages::{

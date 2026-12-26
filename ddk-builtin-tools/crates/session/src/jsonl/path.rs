@@ -8,8 +8,21 @@ use std::path::{Path, PathBuf};
 /// `MAX_SANITIZED_LENGTH` from `sessionStoragePortable.ts:293`.
 pub const MAX_SANITIZED_LENGTH: usize = 200;
 
+/// The form in which people and git write a path.
+///
+/// Windows has a second one, `\\?\C:\…` for `C:\…`, and `std::fs::canonicalize`
+/// answers in it. Both mean one folder, so they must not lead to two project
+/// folders, and git finds no repository under the long form.
+pub(crate) fn short_form(path: &str) -> &str {
+    match path.strip_prefix(r"\\?\") {
+        Some(short) if cfg!(windows) && short.as_bytes().get(1) == Some(&b':') => short,
+        _ => path,
+    }
+}
+
 pub(crate) fn sanitized_cwd(cwd: &str) -> String {
-    cwd.encode_utf16()
+    short_form(cwd)
+        .encode_utf16()
         .map(|unit| {
             char::from_u32(u32::from(unit))
                 .filter(char::is_ascii_alphanumeric)
@@ -21,6 +34,7 @@ pub(crate) fn sanitized_cwd(cwd: &str) -> String {
 /// `cwd.replace(/[^a-zA-Z0-9]/g, '-')` then suffix with djb2-base36 if > 200 chars.
 #[must_use]
 pub fn project_dir_name(cwd: &str) -> String {
+    let cwd = short_form(cwd);
     let sanitized = sanitized_cwd(cwd);
     if sanitized.len() <= MAX_SANITIZED_LENGTH {
         return sanitized;

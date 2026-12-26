@@ -83,6 +83,28 @@ id_newtype!(PluginId, "plg");
 id_newtype!(SnapshotId, "snap");
 id_newtype!(PrefetchId, "pf");
 
+/// The form of an agent's id in the name of a file, as in `agent-<form>.jsonl`.
+///
+/// Windows allows no colon in a file name (what follows one names a hidden
+/// stream of the file before it), so the `agent:` in front is left out there.
+/// [`AgentId::parse_prefixed`] reads both forms.
+#[must_use]
+pub fn agent_id_in_file_name(agent_id: &str) -> &str {
+    if cfg!(windows) {
+        agent_id.strip_prefix("agent:").unwrap_or(agent_id)
+    } else {
+        agent_id
+    }
+}
+
+impl AgentId {
+    /// The name of this agent's transcript.
+    #[must_use]
+    pub fn transcript_file_name(&self) -> String {
+        format!("agent-{}.jsonl", agent_id_in_file_name(&self.to_string()))
+    }
+}
+
 /// Identifier for a tool-use / tool-call.
 ///
 /// Unlike the other id types, `ToolUseId` is a **String-backed** newtype that
@@ -157,6 +179,23 @@ mod tests {
     fn agent_id_display_prefixed() {
         let a = AgentId::from_uuid(Uuid::nil());
         assert_eq!(format!("{a}"), "agent:00000000-0000-0000-0000-000000000000");
+    }
+
+    #[test]
+    fn the_transcript_of_an_agent_has_a_name_that_leads_back_to_it() {
+        let id = AgentId::new();
+        let name = id.transcript_file_name();
+        if cfg!(windows) {
+            assert_eq!(name, format!("agent-{}.jsonl", id.as_uuid()));
+        } else {
+            assert_eq!(name, format!("agent-agent:{}.jsonl", id.as_uuid()));
+        }
+        let form = name
+            .strip_prefix("agent-")
+            .and_then(|rest| rest.strip_suffix(".jsonl"))
+            .unwrap();
+        assert_eq!(AgentId::parse_prefixed(form), Some(id));
+        assert_eq!(agent_id_in_file_name("a1"), "a1");
     }
 
     #[test]
